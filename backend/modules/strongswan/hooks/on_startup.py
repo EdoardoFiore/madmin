@@ -37,10 +37,20 @@ async def _clean_stale_state(session: AsyncSession) -> None:
     from modules.strongswan.service import CONN_PREFIX, conn_name, strongswan_service
 
     await strongswan_service.prune_orphan_firewall_objects(session)
-    await asyncio.to_thread(strongswan_service.load_all_connections)
 
     result = await session.execute(select(IpsecTunnel))
-    expected = {conn_name(t.id) for t in result.scalars().all()}
+    tunnels = result.scalars().all()
+
+    # The secrets file is rewritten from the database at every start, so the
+    # format of the current version applies right after an update: a file left
+    # by an older one (raw quoted PSKs: one bad key leaves swanctl with no
+    # connection at all) does not wait for the next save of a tunnel.
+    entries = strongswan_service.secrets_entries_for(tunnels)
+    await asyncio.to_thread(strongswan_service.update_secrets_file, entries)
+
+    await asyncio.to_thread(strongswan_service.load_all_connections)
+
+    expected = {conn_name(t.id) for t in tunnels}
 
     active = await asyncio.to_thread(strongswan_service.list_active_conn_names)
     for conn in active:
