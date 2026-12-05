@@ -10,6 +10,8 @@ from pydantic import BaseModel, field_validator
 from sqlalchemy import Column, BigInteger, Text
 from typing import List, Optional
 from datetime import datetime
+
+from config import MADMIN_VERSION
 import re
 
 
@@ -211,6 +213,8 @@ class SystemSettingsResponse(SQLModel):
     password_max_age_days: int = 0
     wan_protection_enabled: bool = False
     updated_at: datetime
+    # The running MADMIN version, shown in the footer (not a stored setting).
+    version: str = MADMIN_VERSION
 
 
 class SMTPSettingsUpdate(SQLModel):

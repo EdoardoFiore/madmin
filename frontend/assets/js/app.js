@@ -250,6 +250,12 @@ async function loadSystemSettings() {
 
         const settings = await response.json();
 
+        // Running version in the footer (from the backend, never hardcoded)
+        const versionEl = document.getElementById('version');
+        if (versionEl && typeof settings.version === 'string') {
+            versionEl.textContent = `v${settings.version}`;
+        }
+
         // Apply company name to browser title, sidebar, and mobile header
         if (settings.company_name) {
             document.title = `${settings.company_name} - Dashboard`;
