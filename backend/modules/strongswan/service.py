@@ -111,6 +111,10 @@ class StrongSwanService:
     # API so the user sees the real cause instead of generic plugin noise.
     last_initiate_error: str = ""
 
+    # Parse errors of the last `swanctl --load-all` ("" when it read the
+    # configuration): with them charon holds no connection at all.
+    last_load_error: str = ""
+
     # Tunnels already reported as childless by the watchdog, so the warning is
     # logged once per tunnel instead of once per reconciliation cycle.
     _childless_warned: set = set()
@@ -352,13 +356,17 @@ connections {{
         """
         label = secret_label(tunnel_id)
         secret_id = self._resolve_remote_id(remote_id, remote_address)
-        if any(ord(c) < 32 or ord(c) == 127 or c in ('"', '\\') for c in (psk or "")):
-            raise ValueError("PSK contains a quote, backslash or control character")
+        if not psk:
+            raise ValueError("empty PSK")
 
+        # Written in hex (swanctl's 0x prefix): any character of the key, quotes
+        # and backslashes included, reaches charon unchanged and none of them can
+        # end the value. A raw "..." string would let one bad key break the
+        # syntax of the whole swanctl configuration (every tunnel down).
         return f"""
     {label} {{
         id = {_conf_id(secret_id, "remote_id")}
-        secret = "{psk}"
+        secret = 0x{psk.encode("utf-8").hex()}
     }}
 """
     
@@ -458,7 +466,31 @@ connections {{
         """
         self._run_swanctl(['--load-creds', '--clear'])
         result = self._run_swanctl(['--load-all'])
-        return result.returncode == 0
+        output = self._clean_swanctl_output(f"{result.stdout}\n{result.stderr}")
+        # A file swanctl cannot parse invalidates the whole configuration (it
+        # reads swanctl.conf and conf.d/*.conf as one): it then loads nothing
+        # and may still exit 0, so the output is what tells.
+        self.last_load_error = self._extract_config_error(output)
+        if self.last_load_error:
+            logger.error(f"swanctl configuration not loaded: {self.last_load_error}")
+            return False
+        if result.returncode != 0:
+            logger.warning(f"swanctl --load-all exited {result.returncode}: {output}")
+            return False
+        return True
+
+    @staticmethod
+    def _extract_config_error(output: str) -> str:
+        """The parse errors in swanctl output (file:line: message), or "" when
+        the configuration was read."""
+        markers = ("invalid config file", "syntax error", "unterminated", "parsing")
+        lines = [
+            ln for ln in (output or "").splitlines()
+            if any(m in ln.lower() for m in markers)
+            and ("error" in ln.lower() or "invalid" in ln.lower()
+                 or "unterminated" in ln.lower() or "failed" in ln.lower())
+        ]
+        return "; ".join(lines)
 
     def build_vici_conn(
         self,
@@ -1688,6 +1720,13 @@ connections {{
 
         await asyncio.to_thread(self.save_tunnel_config, tunnel.id, config)
         await asyncio.to_thread(self.load_all_connections)
+        if self.last_load_error:
+            # Initiating now would only report "IKE_SA config not found".
+            self.last_initiate_error = (
+                f"Configurazione strongSwan non valida, nessuna connessione "
+                f"caricata: {self.last_load_error}"
+            )
+            return False
 
         # Rebuild firewall chains + (bidirectional) NAT exemptions from code on
         # every start/boot, so they never depend on iptables persistence.
