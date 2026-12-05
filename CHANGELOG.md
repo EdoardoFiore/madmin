@@ -8,6 +8,11 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [1.5.1] - 2026-12-05
+
+### Fixed
+- IPsec (module strongswan 1.3.2): `madmin_secrets.conf` is rewritten from the database at every start. It was rewritten only when a PSK tunnel was saved, so after an update a file from an older version (raw quoted PSKs) stayed in place, and with it the configuration that loads no tunnel.
+
 ## [1.5.0] - 2026-12-05
 
 ### Fixed
