@@ -8,6 +8,12 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [1.5.0] - 2026-12-05
+
+### Fixed
+- IPsec (module strongswan 1.3.1): PSKs are written in hex (`secret = 0x...`). A key with a quote or backslash written as a raw string broke the syntax of the whole swanctl configuration: swanctl reads `swanctl.conf` and `conf.d/*.conf` as one, so no tunnel loaded. Quotes and backslashes are accepted in the PSK again; keys skipped by older versions are written again.
+- IPsec: `swanctl --load-all` may exit 0 on a file it cannot parse. Its output is now checked: parse errors (file:line) are logged, and starting a tunnel reports them instead of `IKE_SA config 'madmin_x' not found`.
+
 ## [1.4.4] - 2026-11-19
 
 ### Fixed
