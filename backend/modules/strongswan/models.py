@@ -290,11 +290,12 @@ class _TunnelValidators(SQLModel):
     @field_validator('psk', mode='before', check_fields=False)
     @classmethod
     def validate_psk(cls, v):
-        # Written as secret = "<psk>": a quote or backslash ends the string
+        # Written in hex, so quotes and backslashes are fine; a control
+        # character in a key typed in a form is a paste mistake.
         if v in (None, ""):
             return v
-        if len(v) > 256 or any(ord(c) < 32 or ord(c) == 127 or c in ('"', '\\') for c in v):
-            raise ValueError('La PSK non può contenere virgolette, backslash o caratteri di controllo (max 256)')
+        if len(v) > 256 or any(ord(c) < 32 or ord(c) == 127 for c in v):
+            raise ValueError('La PSK non può contenere caratteri di controllo (max 256)')
         return v
 
     @field_validator('ike_lifetime', 'dpd_delay', mode='before', check_fields=False)
