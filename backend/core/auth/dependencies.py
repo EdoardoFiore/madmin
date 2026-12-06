@@ -14,6 +14,7 @@ from datetime import datetime
 from core.database import get_session
 from .models import User, TokenData
 from . import service
+from core.timeutil import utcnow
 
 # OAuth2 scheme for Bearer token authentication
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/token")
@@ -53,7 +54,7 @@ async def _resolve_user_from_payload(
         raise credentials_exception
     if not service.token_is_current(payload, user):
         raise credentials_exception
-    if user.expires_at is not None and user.expires_at <= datetime.utcnow():
+    if user.expires_at is not None and user.expires_at <= utcnow():
         raise credentials_exception
     if not user.is_active:
         raise HTTPException(

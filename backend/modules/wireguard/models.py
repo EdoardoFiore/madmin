@@ -12,6 +12,7 @@ from core.validation import ModuleRuleValidators, VpnInstanceValidators, check_c
 from sqlalchemy import Text
 from pydantic import field_validator
 import uuid
+from core.timeutil import utcnow
 
 
 def validate_allowed_ips(value: Optional[str]) -> Optional[str]:
@@ -94,8 +95,8 @@ class WgInstance(SQLModel, table=True):
     upstream_last_handshake: Optional[datetime] = None
     auto_restart: bool = Field(default=True)
 
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
     
     clients: List["WgClient"] = Relationship(
         back_populates="instance",
@@ -127,7 +128,7 @@ class WgClient(SQLModel, table=True):
     # Site-to-site: LANs reachable behind this specific client
     remote_lans: List[str] = Field(default=[], sa_column=Column(JSON))
 
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
     last_handshake: Optional[datetime] = None
 
     instance: "WgInstance" = Relationship(back_populates="clients")
@@ -199,7 +200,7 @@ class WgMagicToken(SQLModel, table=True):
     
     token: str = Field(primary_key=True)
     client_id: uuid.UUID = Field(foreign_key="wg_client.id", index=True)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
     expires_at: datetime
 
 

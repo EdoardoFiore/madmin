@@ -12,6 +12,7 @@ from pydantic import field_validator, model_validator
 import uuid
 
 from core import validation
+from core.timeutil import utcnow
 
 
 # --- Database Tables ---
@@ -33,7 +34,7 @@ class DhcpSubnet(SQLModel, table=True):
     max_lease_time: int = Field(default=172800)  # max-lease-time
     enabled: bool = Field(default=True)
     managed: bool = Field(default=False)         # managed LAN subnet — protected from tampering
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
 
     # Relationships
     hosts: List["DhcpHost"] = Relationship(
@@ -56,7 +57,7 @@ class DhcpHost(SQLModel, table=True):
     mac_address: str = Field(max_length=17)      # AA:BB:CC:DD:EE:FF
     ip_address: str = Field(max_length=50)
     description: str = Field(default="", max_length=255)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
 
     # Relationship
     subnet: "DhcpSubnet" = Relationship(back_populates="hosts")

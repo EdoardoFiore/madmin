@@ -13,6 +13,7 @@ from datetime import datetime
 import uuid
 from core.firewall import iptables as core_iptables
 from core.fsutil import atomic_write
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -314,7 +315,7 @@ class StrongSwanService:
         # Build main connection config
         config = f"""# MADMIN IPsec VPN - {name}
 # Tunnel ID: {tunnel_id}
-# Generated: {datetime.utcnow().isoformat()}
+# Generated: {utcnow().isoformat()}
 
 connections {{
     {conn} {{
@@ -1085,7 +1086,7 @@ connections {{
                     packets_out=total_packets_out,
                     bytes_in_delta=bytes_in_delta,
                     bytes_out_delta=bytes_out_delta,
-                    timestamp=datetime.utcnow()
+                    timestamp=utcnow()
                 )
                 db.add(stats)
                 collected += 1
@@ -1257,7 +1258,7 @@ connections {{
         }
         
         delta = period_map.get(period, timedelta(hours=24))
-        since = datetime.utcnow() - delta
+        since = utcnow() - delta
         
         try:
             result = await db.execute(
@@ -1294,7 +1295,7 @@ connections {{
         from modules.strongswan.models import IpsecTrafficStats
         from datetime import timedelta
         
-        cutoff = datetime.utcnow() - timedelta(days=days)
+        cutoff = utcnow() - timedelta(days=days)
         
         try:
             result = await db.execute(

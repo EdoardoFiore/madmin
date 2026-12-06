@@ -7,6 +7,7 @@ from typing import List, Optional
 from datetime import datetime
 from sqlmodel import SQLModel, Field
 from pydantic import BaseModel
+from core.timeutil import utcnow
 
 
 class ManagedLanSettings(SQLModel, table=True):
@@ -33,7 +34,7 @@ class ManagedLanSettings(SQLModel, table=True):
     dhcp_range_start: Optional[str] = Field(default=None, max_length=50)
     dhcp_range_end: Optional[str] = Field(default=None, max_length=50)
     dns_servers: str = Field(default="8.8.8.8, 1.1.1.1", max_length=255)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 # --- Pydantic Schemas ---

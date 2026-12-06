@@ -11,6 +11,7 @@ from pydantic import field_validator
 from sqlmodel import Field, SQLModel, Relationship, JSON, Column
 from sqlalchemy import Text
 import uuid
+from core.timeutil import utcnow
 
 
 class RevproxyHost(SQLModel, table=True):
@@ -41,8 +42,8 @@ class RevproxyHost(SQLModel, table=True):
     custom_nginx_config: str = Field(default="", sa_column=Column(Text))
 
     enabled: bool = Field(default=True)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
     # Relationships
     domains: List["RevproxyHostDomain"] = Relationship(
@@ -78,8 +79,8 @@ class RevproxyAccessList(SQLModel, table=True):
     # Forward Authorization header to backend
     pass_auth_to_upstream: bool = Field(default=False)
 
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
     auths: List["RevproxyAccessListAuth"] = Relationship(
         back_populates="access_list",
@@ -143,7 +144,7 @@ class RevproxyCertificate(SQLModel, table=True):
     last_renewal_status: Optional[str] = Field(default=None, max_length=255)
     auto_renew: bool = Field(default=True)
 
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
 
     host: Optional[RevproxyHost] = Relationship(back_populates="certificate")
 

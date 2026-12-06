@@ -13,6 +13,7 @@ from core.validation import ModuleRuleValidators, VpnInstanceValidators, check_c
 from sqlalchemy import Text
 from pydantic import field_validator
 import uuid
+from core.timeutil import utcnow
 
 
 class OvpnInstance(SQLModel, table=True):
@@ -72,8 +73,8 @@ class OvpnInstance(SQLModel, table=True):
     auth_username: Optional[str] = Field(default=None, max_length=255)
     auth_password: Optional[str] = Field(default=None, max_length=255)
 
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
     
     # Relationships
     clients: List["OvpnClient"] = Relationship(
@@ -108,7 +109,7 @@ class OvpnClient(SQLModel, table=True):
     revoked: bool = Field(default=False)
     revoked_at: Optional[datetime] = None
 
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
     last_connection: Optional[datetime] = None
 
     # Relationships
@@ -182,7 +183,7 @@ class OvpnMagicToken(SQLModel, table=True):
     
     token: str = Field(primary_key=True)
     client_id: uuid.UUID = Field(foreign_key="ovpn_client.id", index=True)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
     expires_at: datetime
 
 

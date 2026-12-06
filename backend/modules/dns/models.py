@@ -13,6 +13,7 @@ from pydantic import field_validator
 import uuid
 
 from core import validation
+from core.timeutil import utcnow
 
 
 # --- Database Tables ---
@@ -47,7 +48,7 @@ class DnsZone(SQLModel, table=True):
     soa_minimum: int = Field(default=86400)
     forward_servers: Optional[str] = Field(default=None, max_length=500)  # JSON array for forward zones
     description: str = Field(default="", max_length=500)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
 
     # Relationships
     records: List["DnsRecord"] = Relationship(
@@ -69,7 +70,7 @@ class DnsRecord(SQLModel, table=True):
     priority: Optional[int] = Field(default=None)  # MX priority / SRV priority
     weight: Optional[int] = Field(default=None)    # SRV weight
     port: Optional[int] = Field(default=None)      # SRV port
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
 
     # Relationship
     zone: "DnsZone" = Relationship(back_populates="records")

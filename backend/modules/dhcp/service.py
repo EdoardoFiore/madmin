@@ -26,6 +26,7 @@ from .models import (
 from core.network.service import NetworkService
 from core.services.service import SystemdService
 from core.fsutil import ConfigSnapshot, atomic_write
+from core.timeutil import as_utc, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -194,7 +195,7 @@ class DhcpService:
 
         # Render template
         config = DHCPD_CONF_TEMPLATE.render(
-            generated_at=datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC"),
+            generated_at=utcnow().strftime("%Y-%m-%d %H:%M:%S UTC"),
             global_options=global_options,
             subnets=subnet_data
         )
@@ -552,15 +553,16 @@ class DhcpService:
             lease_map[ip] = lease
 
         # Filter active leases
-        now = datetime.utcnow()
+        now = utcnow()
         for ip, lease in lease_map.items():
             if lease.state == "active":
                 # Check if expired
                 if lease.ends:
                     try:
-                        ends_dt = datetime.strptime(
+                        # dhcpd.leases times are UTC
+                        ends_dt = as_utc(datetime.strptime(
                             lease.ends, "%Y/%m/%d %H:%M:%S"
-                        )
+                        ))
                         if ends_dt < now:
                             lease.state = "expired"
                             continue

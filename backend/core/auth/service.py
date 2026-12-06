@@ -25,6 +25,7 @@ import logging
 from config import get_settings
 from core import secrets as data_secrets
 from .models import User, Permission, UserPermission, UserCreate, UserUpdate, CORE_PERMISSIONS
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -67,7 +68,7 @@ def _dummy_hash() -> str:
 
 def is_password_expired(user: User) -> bool:
     """True if the user has an expiry date that is already in the past."""
-    return user.password_expires_at is not None and datetime.utcnow() > user.password_expires_at
+    return user.password_expires_at is not None and utcnow() > user.password_expires_at
 
 
 def password_change_required(user: User) -> bool:
@@ -148,9 +149,9 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     to_encode = data.copy()
 
     if expires_delta:
-        expire = datetime.utcnow() + expires_delta
+        expire = utcnow() + expires_delta
     else:
-        expire = datetime.utcnow() + timedelta(minutes=settings.access_token_expire_minutes)
+        expire = utcnow() + timedelta(minutes=settings.access_token_expire_minutes)
 
     # iat to sub-second precision: a login right after a revocation must not
     # land in the same whole second and be refused (see token_is_current)
@@ -161,7 +162,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
 
 def revoke_sessions(user: User) -> None:
     """Invalidate every token issued to the user until now. Caller commits."""
-    user.tokens_valid_after = datetime.utcnow()
+    user.tokens_valid_after = utcnow()
 
 
 def token_is_current(payload: dict, user: User) -> bool:
@@ -272,7 +273,7 @@ async def create_user(session: AsyncSession, user_data: UserCreate) -> User:
     if existing:
         raise ValueError(f"Username '{user_data.username}' already exists")
 
-    now = datetime.utcnow()
+    now = utcnow()
     user = User(
         username=user_data.username,
         email=user_data.email,
@@ -315,7 +316,7 @@ async def update_user(session: AsyncSession, user_id: uuid.UUID, user_data: User
             raise ValueError(msg)
         user.hashed_password = get_password_hash(user_data.password)
         # Password changed: reset force-change flag and recompute expiry from policy
-        now = datetime.utcnow()
+        now = utcnow()
         user.password_changed_at = now
         user.must_change_password = False
         user.password_expires_at = await _compute_password_expiry(session, now)
@@ -361,7 +362,7 @@ async def delete_user(session: AsyncSession, user_id: uuid.UUID) -> bool:
 
 async def update_last_login(session: AsyncSession, user: User) -> None:
     """Update user's last login timestamp."""
-    user.last_login = datetime.utcnow()
+    user.last_login = utcnow()
     session.add(user)
 
 
@@ -421,7 +422,7 @@ async def apply_password_expiry_policy(session: AsyncSession, max_age_days: int)
     if max_age_days <= 0:
         return 0
 
-    now = datetime.utcnow()
+    now = utcnow()
     delta = timedelta(days=max_age_days)
 
     result = await session.execute(select(User).where(User.password_expires_at == None))
@@ -507,7 +508,7 @@ async def create_first_user(
     if result.scalar_one_or_none() is not None:
         raise ValueError("Setup already completed: users already exist")
 
-    now = datetime.utcnow()
+    now = utcnow()
     user = User(
         username=username,
         email=f"{username}@localhost",

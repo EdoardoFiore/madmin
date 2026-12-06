@@ -13,6 +13,7 @@ from datetime import datetime
 
 from config import MADMIN_VERSION
 import re
+from core.timeutil import utcnow
 
 
 class SystemStatsHistory(SQLModel, table=True):
@@ -23,7 +24,7 @@ class SystemStatsHistory(SQLModel, table=True):
     __tablename__ = "system_stats_history"
     
     id: Optional[int] = Field(default=None, primary_key=True)
-    timestamp: datetime = Field(default_factory=datetime.utcnow, index=True)
+    timestamp: datetime = Field(default_factory=utcnow, index=True)
     cpu_percent: float = Field(default=0.0)
     ram_percent: float = Field(default=0.0)
     ram_used: int = Field(default=0, sa_column=Column(BigInteger))
@@ -41,7 +42,7 @@ class NetworkTrafficHistory(SQLModel, table=True):
     __tablename__ = "network_traffic_history"
     
     id: Optional[int] = Field(default=None, primary_key=True)
-    timestamp: datetime = Field(default_factory=datetime.utcnow, index=True)
+    timestamp: datetime = Field(default_factory=utcnow, index=True)
     interface: str = Field(max_length=50, index=True)
     bytes_sent: int = Field(default=0, sa_column=Column(BigInteger))
     bytes_recv: int = Field(default=0, sa_column=Column(BigInteger))
@@ -70,7 +71,7 @@ class SystemSettings(SQLModel, table=True):
     # (set via installer flag --protect-wan). Default False = WAN freely editable.
     wan_protection_enabled: bool = Field(default=False)
 
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 class SMTPSettings(SQLModel, table=True):
@@ -90,7 +91,7 @@ class SMTPSettings(SQLModel, table=True):
     sender_name: str = Field(default="MADMIN", max_length=100)
     public_download_url: Optional[str] = Field(default=None, max_length=255)
 
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 class BackupSettings(SQLModel, table=True):
@@ -125,7 +126,7 @@ class BackupSettings(SQLModel, table=True):
     # Retention policy
     retention_days: int = Field(default=30)  # 0 = keep forever
 
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 class SyslogSettings(SQLModel, table=True):
@@ -155,7 +156,7 @@ class SyslogSettings(SQLModel, table=True):
     last_error: Optional[str] = Field(default=None, max_length=500)
     last_sent_at: Optional[datetime] = Field(default=None)
 
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 # --- Pydantic Schemas ---

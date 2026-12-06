@@ -10,6 +10,7 @@ import os
 from typing import Optional, List
 from datetime import datetime, timedelta
 from core.network.service import VIRTUAL_IFACE_PREFIXES
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -237,7 +238,7 @@ async def cleanup_old_stats(session):
     from sqlalchemy import delete
     from core.settings.models import SystemStatsHistory
     
-    cutoff = datetime.utcnow() - timedelta(hours=24)
+    cutoff = utcnow() - timedelta(hours=24)
     await session.execute(
         delete(SystemStatsHistory).where(SystemStatsHistory.timestamp < cutoff)
     )
@@ -258,7 +259,7 @@ async def get_stats_history(session, hours: int = 1) -> List[dict]:
     from sqlalchemy import select
     from core.settings.models import SystemStatsHistory
     
-    cutoff = datetime.utcnow() - timedelta(hours=hours)
+    cutoff = utcnow() - timedelta(hours=hours)
     
     result = await session.execute(
         select(SystemStatsHistory)
@@ -291,7 +292,7 @@ async def save_network_traffic(session):
     
     try:
         counters = psutil.net_io_counters(pernic=True)
-        now = datetime.utcnow()
+        now = utcnow()
         
         for iface, stats in counters.items():
             if iface.startswith(VIRTUAL_IFACE_PREFIXES):
@@ -318,7 +319,7 @@ async def cleanup_old_network_traffic(session):
     from sqlalchemy import delete
     from core.settings.models import NetworkTrafficHistory
     
-    cutoff = datetime.utcnow() - timedelta(hours=24)
+    cutoff = utcnow() - timedelta(hours=24)
     await session.execute(
         delete(NetworkTrafficHistory).where(NetworkTrafficHistory.timestamp < cutoff)
     )
@@ -338,7 +339,7 @@ async def get_network_traffic_history(session, hours: int = 1, interface: str = 
     from sqlalchemy import select
     from core.settings.models import NetworkTrafficHistory
     
-    cutoff = datetime.utcnow() - timedelta(hours=hours)
+    cutoff = utcnow() - timedelta(hours=hours)
     
     query = (
         select(NetworkTrafficHistory)
@@ -382,7 +383,7 @@ async def get_system_alerts(session) -> List[dict]:
     
     # --- CPU check: average of last 5 minutes ---
     try:
-        cutoff_5m = datetime.utcnow() - timedelta(minutes=5)
+        cutoff_5m = utcnow() - timedelta(minutes=5)
         result = await session.execute(
             select(SystemStatsHistory)
             .where(SystemStatsHistory.timestamp >= cutoff_5m)
@@ -433,7 +434,7 @@ async def get_system_alerts(session) -> List[dict]:
                 })
             
             if bk.last_run_time:
-                days_ago = (datetime.utcnow() - bk.last_run_time).days
+                days_ago = (utcnow() - bk.last_run_time).days
                 if days_ago > 7:
                     alerts.append({
                         "type": "backup_stale",

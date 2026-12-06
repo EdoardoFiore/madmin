@@ -28,6 +28,7 @@ from .service import (
     RemoteNotConfigured,
 )
 from .remote import HostKeyMismatch
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -277,7 +278,7 @@ async def update_backup_status(session: AsyncSession, success: bool, errors: Lis
     bk_settings = result.scalar_one_or_none()
     
     if bk_settings:
-        bk_settings.last_run_time = datetime.utcnow()
+        bk_settings.last_run_time = utcnow()
         bk_settings.last_run_status = "success" if success else f"failed: {', '.join(errors)}"
         session.add(bk_settings)
         await session.commit()

@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 from config import get_settings
 from core.fsutil import ConfigSnapshot, atomic_write
 from .models import CertificateInfo, NetworkSettingsResponse
+from core.timeutil import as_utc, utcnow
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -432,9 +433,9 @@ class NetworkService:
             
             # Parse dates
             fmt = "%b %d %H:%M:%S %Y %Z"
-            valid_from = datetime.strptime(info.get("notBefore", ""), fmt)
-            valid_to = datetime.strptime(info.get("notAfter", ""), fmt)
-            now = datetime.utcnow()
+            valid_from = as_utc(datetime.strptime(info.get("notBefore", ""), fmt))
+            valid_to = as_utc(datetime.strptime(info.get("notAfter", ""), fmt))
+            now = utcnow()
             days_remaining = (valid_to - now).days
             
             # Check if self-signed (issuer == subject roughly)

@@ -12,7 +12,7 @@ import shutil
 import urllib.request
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from ipaddress import IPv4Address, IPv4Network
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -22,6 +22,7 @@ from core.validation import check_client_name, check_endpoint, valid_ifaces
 from core.network.utils import get_public_ip, get_default_interface
 from core.firewall import iptables as core_iptables
 from core.fsutil import atomic_write
+from core.timeutil import as_utc, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -339,8 +340,8 @@ class OpenVPNService:
             match = re.search(r'nextUpdate=(.+)', result.stdout)
             if not match:
                 return None
-            next_update = datetime.strptime(match.group(1).strip(), "%b %d %H:%M:%S %Y %Z")
-            return (next_update - datetime.utcnow()).days
+            next_update = as_utc(datetime.strptime(match.group(1).strip(), "%b %d %H:%M:%S %Y %Z"))
+            return (next_update - utcnow()).days
         except Exception as e:
             logger.error(f"Failed to parse CRL nextUpdate for {instance_id}: {e}")
             return None
@@ -448,7 +449,7 @@ class OpenVPNService:
             match = re.search(r'notAfter=(.+)', result.stdout)
             if match:
                 date_str = match.group(1).strip()
-                return datetime.strptime(date_str, "%b %d %H:%M:%S %Y %Z")
+                return as_utc(datetime.strptime(date_str, "%b %d %H:%M:%S %Y %Z"))
         except Exception as e:
             logger.error(f"Failed to parse cert expiry: {e}")
         return None
@@ -474,7 +475,7 @@ class OpenVPNService:
         """Calculate days remaining until expiry."""
         if not expiry:
             return -1
-        delta = expiry - datetime.utcnow()
+        delta = expiry - utcnow()
         return max(0, delta.days)
     
     # =========================================================================
@@ -664,7 +665,7 @@ class OpenVPNService:
             "# OpenVPN Client Config",
             f"# Instance: {instance.name}",
             f"# Client: {client.name}",
-            f"# Generated: {datetime.utcnow().isoformat()}",
+            f"# Generated: {utcnow().isoformat()}",
             "",
             "client",
             "dev tun",
@@ -1143,12 +1144,13 @@ class OpenVPNService:
         """
         epoch = conn_info.get('connected_since_epoch')
         if epoch:
-            return datetime.fromtimestamp(epoch)
+            return datetime.fromtimestamp(epoch, timezone.utc)
 
         raw = (conn_info.get('connected_since') or "").strip()
         for fmt in ("%Y-%m-%d %H:%M:%S", "%a %b %d %H:%M:%S %Y"):
             try:
-                return datetime.strptime(raw, fmt)
+                # OpenVPN prints local time
+                return datetime.strptime(raw, fmt).astimezone(timezone.utc)
             except ValueError:
                 continue
         return None

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from sqlalchemy import text
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ def latest(directory: Path) -> int:
 async def _ensure_table(conn) -> None:
     await conn.execute(text(
         "CREATE TABLE IF NOT EXISTS schema_version ("
-        " component VARCHAR(64) PRIMARY KEY, version INTEGER NOT NULL, applied_at TIMESTAMP NOT NULL)"
+        " component VARCHAR(64) PRIMARY KEY, version INTEGER NOT NULL, applied_at TIMESTAMPTZ NOT NULL)"
     ))
 
 
@@ -65,7 +66,7 @@ async def _set(conn, component: str, version: int) -> None:
     await conn.execute(text(
         "INSERT INTO schema_version (component, version, applied_at) VALUES (:c, :v, :t) "
         "ON CONFLICT (component) DO UPDATE SET version = :v, applied_at = :t"
-    ), {"c": component, "v": version, "t": datetime.utcnow()})
+    ), {"c": component, "v": version, "t": utcnow()})
 
 
 async def _run(engine, component: str, directory: Path, fresh: bool) -> None:

@@ -18,9 +18,10 @@ Counters reset on successful login.
 import time
 import threading
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict
 from fastapi import HTTPException, status
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +71,7 @@ class LoginRateLimiter:
         from sqlalchemy import select
         from .models import LoginAttempt
 
-        now = datetime.utcnow()
+        now = utcnow()
         result = await session.execute(
             select(LoginAttempt).where(LoginAttempt.blocked_until > now)
         )
@@ -167,10 +168,10 @@ class LoginRateLimiter:
                     attempts=rec.attempts,
                     block_count=rec.block_count,
                     blocked_until=(
-                        datetime.utcfromtimestamp(rec.blocked_until)
+                        datetime.fromtimestamp(rec.blocked_until, timezone.utc)
                         if rec.blocked_until > time.time() else None
                     ),
-                    last_attempt=datetime.utcnow(),
+                    last_attempt=utcnow(),
                 )
             # Upsert: concurrent failures for the same key would otherwise
             # both insert and one would fail on the primary key
@@ -204,7 +205,7 @@ class LoginRateLimiter:
         from sqlalchemy import delete, or_
         from .models import LoginAttempt
 
-        now = datetime.utcnow()
+        now = utcnow()
         result = await session.execute(
             delete(LoginAttempt).where(
                 LoginAttempt.last_attempt < now - timedelta(days=1),

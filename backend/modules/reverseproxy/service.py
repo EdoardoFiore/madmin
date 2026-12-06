@@ -31,6 +31,7 @@ from .models import (
     RevproxyCertificate,
 )
 from core.fsutil import atomic_write
+from core.timeutil import as_utc, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -915,7 +916,7 @@ def issue_certificate(
         "cert_path": str(cert_path),
         "key_path": str(key_path),
         "expires_at": _read_cert_expiry(cert_path),
-        "issued_at": datetime.utcnow(),
+        "issued_at": utcnow(),
     }
     return True, "issued", info
 
@@ -946,9 +947,9 @@ def _read_cert_expiry(cert_path: Path) -> Optional[datetime]:
     try:
         cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
         try:
-            return cert.not_valid_after_utc.replace(tzinfo=None)
+            return cert.not_valid_after_utc
         except AttributeError:
-            return cert.not_valid_after  # cryptography < 42
+            return as_utc(cert.not_valid_after)  # cryptography < 42
     except Exception:
         return None
 

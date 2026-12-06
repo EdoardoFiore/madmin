@@ -39,6 +39,7 @@ from .archive_crypto import (
     PLAIN_SUFFIX, ENCRYPTED_SUFFIX,
 )
 from core import secrets as data_secrets
+from core.timeutil import as_utc, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -642,9 +643,8 @@ def backup_due(settings, now: datetime) -> bool:
     if settings.last_run_time is None:
         # Never ran: only today's slot, not a catch-up the moment backups are enabled
         return now - slot < timedelta(minutes=5)
-    # last_run_time is naive UTC; the schedule is in local time
-    slot_utc = slot.astimezone(timezone.utc).replace(tzinfo=None)
-    return settings.last_run_time < slot_utc
+    # last_run_time is UTC (naive in rows from 1.x); the schedule is in local time
+    return as_utc(settings.last_run_time) < slot.astimezone(timezone.utc)
 
 
 async def run_backup(session: AsyncSession, upload: bool = True, retention_days: int = 30) -> dict:
@@ -1203,7 +1203,7 @@ def _parse_dt(value):
     if not value:
         return None
     try:
-        return datetime.fromisoformat(value)
+        return as_utc(datetime.fromisoformat(value))
     except (TypeError, ValueError):
         return None
 
@@ -1822,7 +1822,7 @@ def _default_for_type(data_type: str):
     if dt in ("json", "jsonb"):
         return True, "{}"
     if dt.startswith("timestamp") or dt == "date":
-        return True, datetime.utcnow()
+        return True, utcnow()
     if dt == "uuid":
         return True, str(uuid.uuid4())
     return False, None
@@ -1855,7 +1855,8 @@ def _convert_value(v):
     if isinstance(v, str) and _DATETIME_RE.match(v):
         try:
             # Handle both "2026-03-01 14:52:36" and "2026-03-01T14:52:36" formats
-            return datetime.fromisoformat(v.replace(" ", "T"))
+            # Archives from 1.x carry naive UTC: timestamptz columns need it aware
+            return as_utc(datetime.fromisoformat(v.replace(" ", "T")))
         except (ValueError, TypeError):
             return v
     return v

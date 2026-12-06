@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, delete, and_, or_
 
 from .models import AuditLog
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -165,7 +166,7 @@ async def cleanup_old_logs(session: AsyncSession, retention_days: int = DEFAULT_
     Returns:
         Number of deleted records
     """
-    cutoff = datetime.utcnow() - timedelta(days=retention_days)
+    cutoff = utcnow() - timedelta(days=retention_days)
     
     result = await session.execute(
         delete(AuditLog).where(AuditLog.timestamp < cutoff)

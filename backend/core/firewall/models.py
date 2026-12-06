@@ -13,6 +13,7 @@ import uuid
 import re
 
 from .ports import parse_port_spec
+from core.timeutil import utcnow
 
 
 class MachineFirewallRule(SQLModel, table=True):
@@ -101,8 +102,8 @@ class MachineFirewallRule(SQLModel, table=True):
     order: int = Field(default=0, index=True)  # Lower = applied first
     enabled: bool = Field(default=True)
     
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 class ModuleChain(SQLModel, table=True):
@@ -123,7 +124,7 @@ class ModuleChain(SQLModel, table=True):
     priority: int = Field(default=50)  # Lower = processed first
     table_name: str = Field(default="filter", max_length=20)
     
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
 
 
 class RuleTrafficSample(SQLModel, table=True):
@@ -137,7 +138,7 @@ class RuleTrafficSample(SQLModel, table=True):
 
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
     rule_id: uuid.UUID = Field(index=True)
-    ts: datetime = Field(default_factory=datetime.utcnow, index=True)
+    ts: datetime = Field(default_factory=utcnow, index=True)
     packets: int = Field(default=0, sa_column=Column(BigInteger, nullable=False, default=0))
     bytes: int = Field(default=0, sa_column=Column(BigInteger, nullable=False, default=0))
 
@@ -197,8 +198,8 @@ class RuleCounter(SQLModel, table=True):
     last_packets: int = Field(default=0, sa_column=Column(BigInteger, nullable=False))
     last_bytes: int = Field(default=0, sa_column=Column(BigInteger, nullable=False))
 
-    window_start: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    window_start: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 # --- Pydantic Schemas ---
@@ -647,8 +648,8 @@ class AddressObject(SQLModel, table=True):
     enabled: bool = Field(default=True)
     resolved_ips: Optional[str] = Field(default=None)   # JSON list (fqdn/geo cache)
     resolved_at: Optional[datetime] = Field(default=None)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 class AddressGroup(SQLModel, table=True):
@@ -661,8 +662,8 @@ class AddressGroup(SQLModel, table=True):
     name: str = Field(max_length=64, unique=True, index=True)
     description: Optional[str] = Field(default=None, max_length=255)
     enabled: bool = Field(default=True)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 class AddressGroupMember(SQLModel, table=True):
@@ -802,8 +803,8 @@ class NatPool(SQLModel, table=True):
     value: str = Field(max_length=40)
     arp_reply: bool = Field(default=True)
     description: Optional[str] = Field(default=None, max_length=255)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 class _NatPoolValidators(SQLModel):

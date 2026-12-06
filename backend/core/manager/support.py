@@ -30,6 +30,7 @@ from sqlmodel import select
 
 from . import identity as ident, protocol, sshd
 from .commands import CommandArgs, CommandContext, CommandError, command
+from core.timeutil import as_utc, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +85,7 @@ async def _ui_open(args: UiOpenArgs, ctx: CommandContext) -> dict:
         if args.username:
             user = (await session.execute(select(User).where(
                 User.username == args.username, User.is_manager_support == True))).scalar_one_or_none()  # noqa: E712
-            if user is None or user.expires_at is None or user.expires_at <= datetime.utcnow():
+            if user is None or user.expires_at is None or user.expires_at <= utcnow():
                 raise CommandError("sessione di supporto non trovata o scaduta", protocol.ERR_PRECONDITION)
         else:
             name = ctx.operator.lower().replace("@", ".")[:30]
@@ -94,7 +95,7 @@ async def _ui_open(args: UiOpenArgs, ctx: CommandContext) -> dict:
                 is_active=True,
                 is_superuser=True,
                 is_manager_support=True,
-                expires_at=datetime.utcnow() + timedelta(minutes=args.minutes),
+                expires_at=utcnow() + timedelta(minutes=args.minutes),
             )
             session.add(user)
             await session.commit()
@@ -122,7 +123,7 @@ async def _delete_support_users(username: Optional[str] = None, only_expired: bo
         if username:
             query = query.where(User.username == username)
         if only_expired:
-            query = query.where(User.expires_at <= datetime.utcnow())
+            query = query.where(User.expires_at <= utcnow())
         users = (await session.execute(query)).scalars().all()
         names = [u.username for u in users]
         ids = {u.id for u in users}
@@ -152,7 +153,7 @@ def _grant_state() -> Optional[datetime]:
     if not raw:
         return None
     try:
-        return datetime.fromisoformat(json.loads(raw)["expires_at"])
+        return as_utc(datetime.fromisoformat(json.loads(raw)["expires_at"]))
     except (ValueError, KeyError):
         return None
 
@@ -207,7 +208,7 @@ async def support_state() -> dict:
 
     async with async_session_maker() as session:
         users = (await session.execute(select(User.username).where(
-            User.is_manager_support == True, User.expires_at > datetime.utcnow()  # noqa: E712
+            User.is_manager_support == True, User.expires_at > utcnow()  # noqa: E712
         ))).scalars().all()
     expires = await asyncio.to_thread(_grant_state)
     ssh_open = expires is not None and expires > datetime.now(timezone.utc)
@@ -223,7 +224,7 @@ async def ui_session_active() -> bool:
 
     async with async_session_maker() as session:
         row = (await session.execute(select(User.id).where(
-            User.is_manager_support == True, User.expires_at > datetime.utcnow()  # noqa: E712
+            User.is_manager_support == True, User.expires_at > utcnow()  # noqa: E712
         ).limit(1))).first()
     return row is not None
 

@@ -62,6 +62,7 @@ from .iptables import IptablesError
 from . import flowmatch
 from .protected_ports import validate_protected_port_collision, port_specs_overlap
 from . import addresses, geoip, natpool
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -818,7 +819,7 @@ def _implicit_deny_response() -> MachineFirewallRuleResponse:
     by apply_rules(). Informational only: not a DB rule, cannot be edited (the
     'auto-' id prefix locks it in both views).
     """
-    now = datetime.utcnow()
+    now = utcnow()
     return MachineFirewallRuleResponse(
         id="auto-implicit-deny",
         chain="FORWARD",
@@ -1139,7 +1140,7 @@ async def get_rule_traffic_history(
     Bytes per rule over the last `hours`, in `buckets` equal slots (oldest
     first), for the sparklines. Rules without traffic in the window are left out.
     """
-    since = datetime.utcnow() - timedelta(hours=hours)
+    since = utcnow() - timedelta(hours=hours)
     rows = (await session.execute(
         select(RuleTrafficSample.rule_id, RuleTrafficSample.ts, RuleTrafficSample.bytes)
         .where(RuleTrafficSample.ts >= since)
@@ -1964,7 +1965,7 @@ def _seed_fqdn_resolution(obj: AddressObject) -> None:
         ips = addresses._resolve_fqdn(obj.value)
         if ips:
             obj.resolved_ips = json.dumps(ips)
-            obj.resolved_at = datetime.utcnow()
+            obj.resolved_at = utcnow()
 
 
 def _object_to_response(o: AddressObject) -> AddressObjectResponse:
@@ -2168,7 +2169,7 @@ async def update_address_object(
     if "enabled" in data:
         obj.enabled = data["enabled"]
     value_changed = "type" in data or "value" in data
-    obj.updated_at = datetime.utcnow()
+    obj.updated_at = utcnow()
     session.add(obj)
     try:
         await session.flush()
@@ -2233,7 +2234,7 @@ async def refresh_address_object(
     if obj.type == "fqdn":
         if obj.ref_key in fresh:
             obj.resolved_ips = json.dumps(fresh[obj.ref_key])
-            obj.resolved_at = datetime.utcnow()
+            obj.resolved_at = utcnow()
         elif not obj.resolved_ips:
             # No fresh resolution and no last-good cache: surface the failure.
             raise HTTPException(
@@ -2241,7 +2242,7 @@ async def refresh_address_object(
                 detail=f"Risoluzione DNS fallita per '{obj.value}' e nessuna cache disponibile."
             )
     else:  # geo: timestamp only (set rebuilt in-thread above via force_reload)
-        obj.resolved_at = datetime.utcnow()
+        obj.resolved_at = utcnow()
 
     session.add(obj)
     await session.commit()
@@ -2348,7 +2349,7 @@ async def update_address_group(
             )
     if "enabled" in data:
         g.enabled = data["enabled"]
-    g.updated_at = datetime.utcnow()
+    g.updated_at = utcnow()
     session.add(g)
     try:
         await session.flush()
@@ -2495,7 +2496,7 @@ async def update_nat_pool(
         )).scalars().all()) if users else set()
         for rule in users:
             _validate_one_to_one_source(pool, rule.source, rule.id in with_refs)
-    pool.updated_at = datetime.utcnow()
+    pool.updated_at = utcnow()
     session.add(pool)
     await session.flush()
     await firewall_orchestrator.apply_rules(session)

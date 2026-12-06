@@ -27,6 +27,7 @@ from .models import (
 )
 from .service import strongswan_service
 from . import tasks
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -201,7 +202,7 @@ async def update_tunnel(
             value = ''
         setattr(tunnel, key, value)
     
-    tunnel.updated_at = datetime.utcnow()
+    tunnel.updated_at = utcnow()
 
     # Renaming is purely cosmetic: the connection name, the config file, the
     # firewall chains and the NAT exemptions all derive from the tunnel id, so

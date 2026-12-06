@@ -7,6 +7,7 @@ from sqlmodel import SQLModel, Field, Relationship
 from typing import Optional, List, Dict
 from datetime import datetime
 import uuid
+from core.timeutil import utcnow
 
 
 class InstalledModule(SQLModel, table=True):
@@ -22,7 +23,7 @@ class InstalledModule(SQLModel, table=True):
     author: Optional[str] = Field(default=None, max_length=100)
     
     # Installation info
-    installed_at: datetime = Field(default_factory=datetime.utcnow)
+    installed_at: datetime = Field(default_factory=utcnow)
     enabled: bool = Field(default=True)
     
     # Path to module directory
@@ -46,7 +47,7 @@ class ModuleDefaultGrant(SQLModel, table=True):
     user_id: uuid.UUID = Field(primary_key=True)
     permission_slug: str = Field(primary_key=True, max_length=100)
     module_id: str = Field(max_length=50)
-    granted_at: datetime = Field(default_factory=datetime.utcnow)
+    granted_at: datetime = Field(default_factory=utcnow)
 
 
 # --- Pydantic Schemas ---

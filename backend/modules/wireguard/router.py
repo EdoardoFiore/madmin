@@ -37,6 +37,7 @@ import ipaddress
 from .service import wireguard_service, WIREGUARD_CONFIG_DIR, WireGuardService, get_public_ip, check_wg_interface
 from core.network.service import NetworkService
 from core.fsutil import atomic_write
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -221,7 +222,7 @@ async def update_instance(
     if "endpoint" in data.model_dump(exclude_unset=True):
         instance.endpoint = data.endpoint
     
-    instance.updated_at = datetime.utcnow()
+    instance.updated_at = utcnow()
     await db.commit()
     await db.refresh(instance)
     
@@ -259,7 +260,7 @@ async def update_instance_routing(
     instance.routes = data.routes if data.tunnel_mode == "split" else []
     if data.dns_servers is not None:
         instance.dns_servers = data.dns_servers
-    instance.updated_at = datetime.utcnow()
+    instance.updated_at = utcnow()
     
     await db.commit()
     await db.refresh(instance)
@@ -327,7 +328,7 @@ async def update_instance_site_to_site(
 
     instance.site_to_site = data.enabled
     instance.site_to_site_lans = validated_lans
-    instance.updated_at = datetime.utcnow()
+    instance.updated_at = utcnow()
 
     await db.commit()
     await db.refresh(instance)
@@ -383,7 +384,7 @@ async def update_instance_defaults(
     if data.dns_servers is not None:
         instance.dns_servers = data.dns_servers
     
-    instance.updated_at = datetime.utcnow()
+    instance.updated_at = utcnow()
     await db.commit()
     await db.refresh(instance)
     
@@ -638,7 +639,7 @@ async def get_upstream_status(
     instance.upstream_status = status["state"]
     if status["connected"] and status.get("last_handshake"):
         from datetime import datetime
-        instance.upstream_last_handshake = datetime.utcnow()
+        instance.upstream_last_handshake = utcnow()
     await db.commit()
 
     return {
@@ -1122,11 +1123,11 @@ async def send_client_config_email(
     # every re-send left another live token behind.
     await db.execute(delete(WgMagicToken).where(
         (WgMagicToken.client_id == client.id)
-        | (WgMagicToken.expires_at < datetime.utcnow())  # opportunistic purge
+        | (WgMagicToken.expires_at < utcnow())  # opportunistic purge
     ))
 
     token = secrets.token_urlsafe(32)
-    expires_at = datetime.utcnow() + timedelta(hours=MAGIC_TOKEN_TTL_HOURS)
+    expires_at = utcnow() + timedelta(hours=MAGIC_TOKEN_TTL_HOURS)
 
     magic_token = WgMagicToken(
         token=token,
@@ -1200,7 +1201,7 @@ async def _validate_token(token: str, db: AsyncSession):
     if not magic_token:
         return None, None, None, ("Link non valido", "Questo link di download non esiste o è stato rimosso.")
     
-    if magic_token.expires_at < datetime.utcnow():
+    if magic_token.expires_at < utcnow():
         return None, None, None, ("Link scaduto", "Questo link di download è scaduto. Richiedi un nuovo link all'amministratore.")
     
     result = await db.execute(select(WgClient).where(WgClient.id == magic_token.client_id))
@@ -1213,7 +1214,7 @@ async def _validate_token(token: str, db: AsyncSession):
     if not instance:
         return None, None, None, ("Istanza non trovata", "L'istanza VPN associata non esiste più.")
     
-    grace = datetime.utcnow() + timedelta(minutes=MAGIC_TOKEN_GRACE_MINUTES)
+    grace = utcnow() + timedelta(minutes=MAGIC_TOKEN_GRACE_MINUTES)
     if magic_token.expires_at > grace:
         magic_token.expires_at = grace
         db.add(magic_token)

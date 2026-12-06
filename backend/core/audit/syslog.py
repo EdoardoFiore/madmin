@@ -23,6 +23,7 @@ import socket
 import ssl
 from datetime import datetime
 from typing import Optional
+from core.timeutil import utcnow
 
 logger = logging.getLogger("madmin.audit.syslog")
 
@@ -309,7 +310,7 @@ class SyslogForwarder:
                 row = res.scalar_one_or_none()
                 if row is not None and row.last_error is not None:
                     row.last_error = None
-                    row.last_sent_at = datetime.utcnow()
+                    row.last_sent_at = utcnow()
                     session.add(row)
                     await session.commit()
         except Exception:
@@ -365,7 +366,7 @@ class SyslogForwarder:
             facility=int(self._cfg.get("facility", 16)),
             app_name=self._cfg.get("app_name", "madmin"),
             hostname=self._hostname,
-            timestamp=datetime.utcnow(),
+            timestamp=utcnow(),
             username="madmin", method="TEST", path="/api/settings/syslog/test",
             status_code=200, duration_ms=0, client_ip="127.0.0.1", category="test",
         )

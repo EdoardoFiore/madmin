@@ -24,6 +24,7 @@ from .models import (
 )
 from . import iptables, addresses, natpool
 from core.concurrency import resource_lock, spawn_background
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -830,7 +831,7 @@ class FirewallOrchestrator:
             )).scalar()
             rule.order = (last if last is not None else -1) + 1
 
-        rule.updated_at = datetime.utcnow()
+        rule.updated_at = utcnow()
         session.add(rule)
         await session.flush()
         if moved:
@@ -943,7 +944,7 @@ class FirewallOrchestrator:
             await session.execute(
                 update(MachineFirewallRule)
                 .where(MachineFirewallRule.id == rule_id)
-                .values(order=item["order"], updated_at=datetime.utcnow())
+                .values(order=item["order"], updated_at=utcnow())
             )
         
         await session.flush()
@@ -1674,7 +1675,7 @@ class FirewallOrchestrator:
         # dropped, which is correct — nothing left in the UI to show it on.
         valid_ids = set((await session.execute(select(MachineFirewallRule.id))).scalars().all())
 
-        now = datetime.utcnow()
+        now = utcnow()
         for rule_id_str, (pkts, byte_count) in live.items():
             try:
                 rule_id = uuid.UUID(rule_id_str)

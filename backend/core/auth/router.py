@@ -41,6 +41,7 @@ from .dependencies import (
     oauth2_scheme
 )
 from .rate_limiter import login_rate_limiter, user_key
+from core.timeutil import utcnow
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 settings = get_settings()
@@ -349,7 +350,7 @@ async def manager_ticket_login(
 
     user_id = redeem_ticket(body.ticket)
     user = await service.get_user_by_id(session, user_id) if user_id else None
-    now = datetime.utcnow()
+    now = utcnow()
     if (not user or not user.is_manager_support or not user.is_active
             or user.expires_at is None or user.expires_at <= now):
         await login_rate_limiter.record_failure(session, client_ip)

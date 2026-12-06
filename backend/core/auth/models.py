@@ -10,6 +10,7 @@ from typing import Optional, List, Set, TYPE_CHECKING
 from datetime import datetime
 import re
 import uuid
+from core.timeutil import utcnow
 
 if TYPE_CHECKING:
     from core.modules.models import InstalledModule
@@ -88,7 +89,7 @@ class User(SQLModel, table=True):
     expires_at: Optional[datetime] = Field(default=None)  # None = permanent account
 
     # Metadata
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
     last_login: Optional[datetime] = Field(default=None)
 
     # What to grant this user on modules activated *later*. A module's slugs do
@@ -157,7 +158,7 @@ class LoginAttempt(SQLModel, table=True):
     attempts: int = Field(default=0)
     block_count: int = Field(default=0)
     blocked_until: Optional[datetime] = Field(default=None)
-    last_attempt: datetime = Field(default_factory=datetime.utcnow)
+    last_attempt: datetime = Field(default_factory=utcnow)
 
 
 # --- Pydantic Schemas for API ---

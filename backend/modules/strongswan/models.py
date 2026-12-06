@@ -13,6 +13,7 @@ from sqlalchemy import Column, BigInteger
 from pydantic import computed_field, field_validator
 import uuid
 import ipaddress
+from core.timeutil import utcnow
 
 
 def validate_cidr(value: str) -> str:
@@ -77,8 +78,8 @@ class IpsecTunnel(SQLModel, table=True):
     status: str = Field(default="disconnected")  # disconnected, connecting, established
     
     # Timestamps
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
     
     # Relationships
     child_sas: List["IpsecChildSa"] = Relationship(
@@ -158,7 +159,7 @@ class IpsecTrafficStats(SQLModel, table=True):
     bytes_out_delta: int = Field(default=0, sa_column=Column(BigInteger))
     
     # Timestamp for this data point
-    timestamp: datetime = Field(default_factory=datetime.utcnow, index=True)
+    timestamp: datetime = Field(default_factory=utcnow, index=True)
     
     # Relationship
     tunnel: "IpsecTunnel" = Relationship(back_populates="traffic_stats")
@@ -188,7 +189,7 @@ class IpsecTunnelFirewallRule(SQLModel, table=True):
     # Priority and state
     order: int = Field(default=0, index=True)
     enabled: bool = Field(default=True)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
     
     # Relationship
     child_sa: "IpsecChildSa" = Relationship(back_populates="firewall_rules")

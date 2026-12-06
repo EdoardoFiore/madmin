@@ -28,6 +28,7 @@ from .models import (
     RevproxyHostDomainRead, RevproxyCertificateRead,
 )
 from . import service as svc
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -385,7 +386,7 @@ async def update_host(
             setattr(host, field, v)
 
     from datetime import datetime
-    host.updated_at = datetime.utcnow()
+    host.updated_at = utcnow()
     await db.flush()
 
     # Apply (renders + `nginx -t`) BEFORE committing: on failure roll the DB back
@@ -717,7 +718,7 @@ async def update_access_list(
             ))
 
     from datetime import datetime
-    acl.updated_at = datetime.utcnow()
+    acl.updated_at = utcnow()
     await db.commit()
 
     ok, msg = await svc.apply_access_list(db, acl.id)

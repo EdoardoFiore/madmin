@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse
 import os
 
 from config import get_settings
+from core.timeutil import utcnow
 
 # Configure logging
 logging.basicConfig(
@@ -244,7 +245,7 @@ async def lifespan(app: FastAPI):
                         logger.info(f"Starting scheduled backup (frequency: {settings.frequency})")
                         # Marked before running: a backup that crashes the task
                         # must not be retried every minute
-                        settings.last_run_time = datetime.utcnow()
+                        settings.last_run_time = utcnow()
                         settings.last_run_status = "running"
                         session.add(settings)
                         await session.commit()
@@ -349,7 +350,7 @@ async def lifespan(app: FastAPI):
                         })
                     fresh = await asyncio.to_thread(fw_addresses.refresh_dynamic, obj_dicts)
                     if fresh:
-                        now = datetime.utcnow()
+                        now = utcnow()
                         for o in objs:
                             if o.ref_key in fresh:
                                 o.resolved_ips = _json.dumps(fresh[o.ref_key])
@@ -377,7 +378,7 @@ async def lifespan(app: FastAPI):
                 async with async_session_maker() as session:
                     await firewall_orchestrator.snapshot_counters(session)
                     await session.execute(sa_delete(RuleTrafficSample).where(
-                        RuleTrafficSample.ts < datetime.utcnow() - timedelta(days=7)))
+                        RuleTrafficSample.ts < utcnow() - timedelta(days=7)))
                     await session.commit()
             except asyncio.CancelledError:
                 break

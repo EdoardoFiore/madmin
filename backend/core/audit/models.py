@@ -8,6 +8,7 @@ from sqlmodel import SQLModel, Field
 from typing import Optional
 from datetime import datetime
 import uuid
+from core.timeutil import utcnow
 
 
 class AuditLog(SQLModel, table=True):
@@ -22,7 +23,7 @@ class AuditLog(SQLModel, table=True):
     __table_args__ = (Index("ix_audit_log_category_timestamp", "category", "timestamp"),)
     
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
-    timestamp: datetime = Field(default_factory=datetime.utcnow, index=True)
+    timestamp: datetime = Field(default_factory=utcnow, index=True)
     username: str = Field(max_length=100, index=True)  # From JWT, "anonymous" if unauthenticated
     method: str = Field(max_length=10)  # GET, POST, PUT, PATCH, DELETE
     path: str = Field(max_length=500)  # API path called

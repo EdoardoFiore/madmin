@@ -23,6 +23,7 @@ from .models import (
     NetworkSettingsResponse, PortChangeRequest, CertificateInfo
 )
 from .service import network_service
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +110,7 @@ async def update_system_settings(
             value = None
         setattr(settings, key, value)
     
-    settings.updated_at = datetime.utcnow()
+    settings.updated_at = utcnow()
     session.add(settings)
     await session.commit()
     await session.refresh(settings)
@@ -207,7 +208,7 @@ async def update_smtp_settings(
         elif value is not None:
             setattr(settings, key, value)
 
-    settings.updated_at = datetime.utcnow()
+    settings.updated_at = utcnow()
     session.add(settings)
     await session.commit()
     await session.refresh(settings)
@@ -359,7 +360,7 @@ async def update_backup_settings(
         if value is not None:
             setattr(settings, key, value)
 
-    settings.updated_at = datetime.utcnow()
+    settings.updated_at = utcnow()
     session.add(settings)
     await session.commit()
     await session.refresh(settings)
@@ -444,7 +445,7 @@ async def update_syslog_settings(
         if value is not None:
             setattr(settings, key, value)
 
-    settings.updated_at = datetime.utcnow()
+    settings.updated_at = utcnow()
     session.add(settings)
     await session.commit()
     await session.refresh(settings)

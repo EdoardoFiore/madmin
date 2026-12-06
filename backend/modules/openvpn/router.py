@@ -40,6 +40,7 @@ from fastapi import UploadFile, File, Form, Query
 from .service import openvpn_service, OPENVPN_BASE_DIR, OPENVPN_CLIENT_DIR, OpenVPNService, get_public_ip
 from core.network.service import NetworkService
 from core.fsutil import atomic_write
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -240,7 +241,7 @@ async def update_instance(
     if data.endpoint is not None:
         instance.endpoint = data.endpoint if data.endpoint else None
     
-    instance.updated_at = datetime.utcnow()
+    instance.updated_at = utcnow()
     await db.commit()
     
     return {"success": True, "message": "Instance updated"}
@@ -373,7 +374,7 @@ async def update_instance_routing(
     instance.routes = data.routes
     if data.dns_servers is not None:  # Allow empty list to clear DNS
         instance.dns_servers = data.dns_servers
-    instance.updated_at = datetime.utcnow()
+    instance.updated_at = utcnow()
     
     await db.commit()
     await db.refresh(instance)
@@ -431,7 +432,7 @@ async def update_instance_site_to_site(
 
     instance.site_to_site = data.enabled
     instance.site_to_site_lans = validated_lans
-    instance.updated_at = datetime.utcnow()
+    instance.updated_at = utcnow()
 
     await db.commit()
     await db.refresh(instance)
@@ -599,7 +600,7 @@ async def get_upstream_status(
     # Persist state
     instance.upstream_status = status["state"].lower()
     if status["connected"]:
-        instance.upstream_last_handshake = datetime.utcnow()
+        instance.upstream_last_handshake = utcnow()
     await db.commit()
 
     return {
@@ -704,7 +705,7 @@ async def renew_server_cert(
     
     # Update instance
     instance.server_cert_expiry = renew_result.get("expiry")
-    instance.updated_at = datetime.utcnow()
+    instance.updated_at = utcnow()
     await db.commit()
     
     # Restart instance if running
@@ -925,7 +926,7 @@ async def revoke_client(
 
     # Mark as revoked
     client.revoked = True
-    client.revoked_at = datetime.utcnow()
+    client.revoked_at = utcnow()
     await db.commit()
 
     # Reapply firewall rules (removes this client's jump rules)
@@ -1093,14 +1094,14 @@ async def get_client_qr(
     # every view of this QR used to mint a token that stayed valid for days.
     await db.execute(delete(OvpnMagicToken).where(
         (OvpnMagicToken.client_id == client.id)
-        | (OvpnMagicToken.expires_at < datetime.utcnow())  # opportunistic purge
+        | (OvpnMagicToken.expires_at < utcnow())  # opportunistic purge
     ))
 
     token = secrets.token_urlsafe(32)
     magic = OvpnMagicToken(
         token=token,
         client_id=client.id,
-        expires_at=datetime.utcnow() + timedelta(hours=MAGIC_TOKEN_TTL_HOURS)
+        expires_at=utcnow() + timedelta(hours=MAGIC_TOKEN_TTL_HOURS)
     )
     db.add(magic)
     await db.commit()
@@ -1220,11 +1221,11 @@ async def send_client_config_email(
     # every re-send left another live token behind.
     await db.execute(delete(OvpnMagicToken).where(
         (OvpnMagicToken.client_id == client.id)
-        | (OvpnMagicToken.expires_at < datetime.utcnow())  # opportunistic purge
+        | (OvpnMagicToken.expires_at < utcnow())  # opportunistic purge
     ))
 
     token = secrets.token_urlsafe(32)
-    expires_at = datetime.utcnow() + timedelta(hours=MAGIC_TOKEN_TTL_HOURS)
+    expires_at = utcnow() + timedelta(hours=MAGIC_TOKEN_TTL_HOURS)
 
     magic_token = OvpnMagicToken(
         token=token,
@@ -1298,7 +1299,7 @@ async def _validate_token(token: str, db: AsyncSession):
     if not magic_token:
         return None, None, None, ("Link non valido", "Questo link di download non esiste o è stato rimosso.")
     
-    if magic_token.expires_at < datetime.utcnow():
+    if magic_token.expires_at < utcnow():
         return None, None, None, ("Link scaduto", "Questo link di download è scaduto. Richiedi un nuovo link all'amministratore.")
     
     result = await db.execute(select(OvpnClient).where(OvpnClient.id == magic_token.client_id))
@@ -1314,7 +1315,7 @@ async def _validate_token(token: str, db: AsyncSession):
     if not instance:
         return None, None, None, ("Istanza non trovata", "L'istanza VPN associata non esiste più.")
     
-    grace = datetime.utcnow() + timedelta(minutes=MAGIC_TOKEN_GRACE_MINUTES)
+    grace = utcnow() + timedelta(minutes=MAGIC_TOKEN_GRACE_MINUTES)
     if magic_token.expires_at > grace:
         magic_token.expires_at = grace
         db.add(magic_token)
