@@ -96,3 +96,26 @@ def restart_madmin():
     sh("systemctl", "restart", "madmin")
     time.sleep(2)
     return wait_healthy()
+
+
+ENV_FILE = "/opt/madmin/etc/madmin.env"
+
+
+def set_engine(engine):
+    """FIREWALL_ENGINE in the install's env file, then MADMIN restarted
+    (madmind restarts with it, PartOf)."""
+    sh("sed", "-i", "/^FIREWALL_ENGINE=/d", ENV_FILE)
+    sh("sh", "-c", f"echo FIREWALL_ENGINE={engine} >> {ENV_FILE}")
+    return restart_madmin()
+
+
+def wait_for(check, timeout=60, interval=1.0, what="condition"):
+    """check() until it returns a truthy value; that value."""
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        last = check()
+        if last:
+            return last
+        time.sleep(interval)
+    raise AssertionError(f"{what} not reached within {timeout}s (last: {last!r})")

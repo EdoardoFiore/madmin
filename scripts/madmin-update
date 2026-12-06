@@ -378,6 +378,10 @@ def build_venv(target: str, manifest: dict) -> None:
         log(f"apt: installing {' '.join(missing)}")
         env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
         run(["apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confold", *missing], env=env, timeout=1800)
+    if "nftables" in (manifest.get("apt") or []):
+        # madmind runs nft; the distribution's nftables.service would load
+        # /etc/nftables.conf at boot, which starts with `flush ruleset`
+        run(["systemctl", "mask", "nftables.service"], check=False)
     venv = os.path.join(target, "venv")
     run(["python3", "-m", "venv", venv], timeout=300)
     # pip of the release (the one ensurepip brings is the OS's, often with

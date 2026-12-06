@@ -11,9 +11,25 @@
 # madmin and let it reapply, or restore the last-saved ruleset by hand:
 #   ipset restore -exist < /etc/iptables/ipsets.conf
 #   iptables-restore < /etc/iptables/rules.v4
+# or, with the nftables engine:
+#   nft -f /var/lib/madmind/firewall.nft
 set -u
 
 IPSETS=/etc/iptables/ipsets.conf
+NFT_STATE=/var/lib/madmind/firewall.nft
+MADMIND=/opt/madmin/current/native/madmind
+
+# nftables engine (FIREWALL_ENGINE=nftables): madmind keeps the last applied
+# ruleset in $NFT_STATE and loads it here, or a fail-closed table when it
+# does not load. The file exists only while that engine is in use (madmind
+# removes it when MADMIN goes back to iptables). Should madmind itself fail,
+# the iptables guard below still closes the machine.
+if [ -f "$NFT_STATE" ] && [ -x "$MADMIND" ]; then
+    if "$MADMIND" fw-boot --state "$NFT_STATE"; then
+        exit 0
+    fi
+    echo "madmin-firewall-boot: madmind fw-boot failed, closing with iptables" >&2
+fi
 
 # 1) Fail-closed default policy. OUTPUT stays ACCEPT so madmin can reach the
 #    local PostgreSQL socket, DNS and the geoip download endpoint once it runs.

@@ -360,6 +360,10 @@ class FirewallOrchestrator:
         Initialize core firewall chains.
         Should be called on application startup.
         """
+        from . import nft_engine
+        if not nft_engine.enabled():
+            # Back from the nftables engine: its table would filter too
+            await nft_engine.clear_nft()
         success = iptables.initialize_core_chains()
         self._initialized = success
         return success
@@ -1237,6 +1241,14 @@ class FirewallOrchestrator:
         unprotected. Raises IptablesError on failure; the previous ruleset
         stays in place.
         """
+        from . import nft_engine
+        if nft_engine.enabled():
+            # The same side effects (pool addresses, forward sections), then
+            # the IR loaded by madmind; no iptables command runs (_inert)
+            await self.build_ruleset(session, side_effects=True)
+            await nft_engine.apply(session, self)
+            return True
+
         chain_rules, subchain_map, rules, topo = await self.build_ruleset(session, side_effects=True)
 
         # --- Stale pair subchains (pairs no longer in use): flushed and deleted
@@ -1692,8 +1704,21 @@ class FirewallOrchestrator:
         async with resource_lock("firewall:counters"):
             await self._snapshot_counters(session, zero_baseline)
 
+    async def rebaseline_counters(self, session: AsyncSession) -> None:
+        """The kernel counters were just zeroed (nftables table replaced):
+        the next snapshot counts from 0."""
+        async with resource_lock("firewall:counters"):
+            for counter in (await session.execute(select(RuleCounter))).scalars().all():
+                counter.last_packets = 0
+                counter.last_bytes = 0
+            await session.flush()
+
     async def _snapshot_counters(self, session: AsyncSession, zero_baseline: bool) -> None:
-        live = await asyncio.to_thread(iptables.read_rule_counters)
+        from . import nft_engine
+        if nft_engine.enabled():
+            live = await nft_engine.read_counters()
+        else:
+            live = await asyncio.to_thread(iptables.read_rule_counters)
         if not live:
             return
 
@@ -1762,7 +1787,13 @@ class FirewallOrchestrator:
         chains. Used after address-object/group CRUD: the --match-set names
         referenced by rules are unchanged, only set membership/content changes,
         so a full apply_rules() (chain rebuild) is unnecessary.
+        With nftables the sets are part of the table: it is loaded again.
         """
+        from . import nft_engine
+        if nft_engine.enabled():
+            async with resource_lock("firewall:apply"):
+                await nft_engine.apply(session, self)
+            return True
         result = await session.execute(
             select(MachineFirewallRule).where(MachineFirewallRule.enabled == True)
         )

@@ -252,7 +252,11 @@ echo iptables-persistent iptables-persistent/autosave_v4 boolean true | debconf-
 echo iptables-persistent iptables-persistent/autosave_v6 boolean true | debconf-set-selections
 
 # Firewall (tcpdump: traffic capture from the firewall page)
-apt-get install -y iptables iptables-persistent ipset conntrack tcpdump
+apt-get install -y iptables iptables-persistent ipset conntrack tcpdump nftables
+# nft is run by madmind; the distribution's own nftables.service would load
+# /etc/nftables.conf, which starts with `flush ruleset`
+systemctl disable --now nftables.service 2>/dev/null || true
+systemctl mask nftables.service 2>/dev/null || true
 
 # Enable and start the cron daemon
 systemctl enable cron

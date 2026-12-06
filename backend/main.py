@@ -183,6 +183,11 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.error(f"Firewall apply_rules failed on startup: {e}", exc_info=True)
 
+    # nftables engine: modules' firewall calls (and every minute) rebuild the
+    # ruleset from the database; started before the modules' startup hooks
+    from core.firewall import nft_engine
+    nft_engine.start()
+
     # Restore services that were UP before the last restart (non-blocking).
     # Runs each module's on_startup hook after firewall rules are applied, so
     # module start logic can layer its dynamic chains on top of the base ruleset.
@@ -365,6 +370,7 @@ async def lifespan(app: FastAPI):
                                 o.resolved_at = now
                                 session.add(o)
                         await session.commit()
+                    nft_engine.request_reconcile()
                     logger.info(f"Address: refreshed {len(objs)} dynamic objects (fqdn/geo)")
             except asyncio.CancelledError:
                 break
@@ -450,6 +456,7 @@ async def lifespan(app: FastAPI):
     traffic_task.cancel()
     capture_task.cancel()
     restore_task.cancel()
+    await nft_engine.stop()
     await fw_capture.stop_all()
     try:
         await restore_task

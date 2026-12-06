@@ -87,7 +87,7 @@ def forward_subchain_name(in_if: str, out_if: str) -> str:
 
 def list_forward_subchains() -> List[str]:
     """List the MFWD_* pair subchains currently present in the filter table."""
-    if settings.mock_iptables:
+    if _inert():
         return []
     try:
         result = subprocess.run(
@@ -136,7 +136,7 @@ def read_rule_counters() -> Dict[str, Tuple[int, int]]:
     (orchestrator.snapshot_counters) treats that as "nothing to accumulate
     this round", never as a reset to zero.
     """
-    if settings.mock_iptables:
+    if _inert():
         return {}
     try:
         result = subprocess.run(
@@ -236,6 +236,21 @@ def parse_set(value: Optional[str]) -> Optional[str]:
 # LOW-LEVEL IPTABLES OPERATIONS
 # =============================================================================
 
+def _inert() -> bool:
+    """True when no iptables/ipset command may run: the development mock, or
+    the nftables engine (FIREWALL_ENGINE=nftables, until 2.11.0 removes this
+    file). With nftables the ruleset is built from the database as IR and
+    loaded by madmind (core.firewall.nft_engine): a module's iptables or
+    ipset call only asks for it to be built and loaded again."""
+    if settings.mock_iptables:
+        return True
+    if settings.firewall_engine == "nftables":
+        from . import nft_engine
+        nft_engine.request_reconcile()
+        return True
+    return False
+
+
 class IptablesError(Exception):
     """Custom exception for iptables errors."""
     pass
@@ -284,7 +299,7 @@ def _run_iptables(table: str, args: List[str], suppress_errors: bool = False) ->
     Raises:
         IptablesError: If command fails and suppress_errors is False
     """
-    if settings.mock_iptables:
+    if _inert():
         cmd_str = f"iptables -t {table} {' '.join(args)}"
         logger.debug(f"[MOCK] Would execute: {cmd_str}")
         return True, ""
@@ -483,7 +498,7 @@ def restore_chains(table: str, chain_rules: Dict[str, List[str]]) -> bool:
     eliminating any window where chains are empty and traffic is unprotected.
     Does not touch built-in chains (INPUT, FORWARD, OUTPUT) or module chains.
     """
-    if settings.mock_iptables:
+    if _inert():
         logger.debug(f"[MOCK] Would restore {len(chain_rules)} chains in table {table}")
         return True
 
@@ -578,7 +593,7 @@ def restore_all(
     _validate_restore_payload(tables)
     delete_chains = delete_chains or {}
 
-    if settings.mock_iptables:
+    if _inert():
         total = sum(len(chains) for chains in tables.values())
         logger.debug(f"[MOCK] Would restore {total} chains across {len(tables)} tables")
         return
@@ -643,7 +658,7 @@ def restore_parent_chain_jumps(
     All target_chains must already exist in iptables before calling this.
     Old jump rules are replaced atomically — no window where the chain is empty.
     """
-    if settings.mock_iptables:
+    if _inert():
         logger.debug(f"[MOCK] Would restore jumps in {parent_chain} ({table}): {target_chains}")
         return True
 
@@ -692,7 +707,7 @@ def ensure_jump_rule(
     If position is specified, insert at that position (1-indexed).
     Otherwise, insert before RETURN rule if present, or append.
     """
-    if settings.mock_iptables:
+    if _inert():
         logger.debug(f"[MOCK] ensure jump {source_chain} -> {target_chain}")
         return True
 
@@ -739,7 +754,7 @@ def purge_jumps_to(source_chain: str, target_chain: str, table: str = "filter") 
 
     Returns the number of rules deleted.
     """
-    if settings.mock_iptables:
+    if _inert():
         logger.debug(f"[MOCK] purge jumps {source_chain} -> {target_chain}")
         return 0
 
@@ -800,7 +815,7 @@ def _find_return_position(table: str, chain: str) -> Optional[int]:
     Returns the iptables rule position (1-indexed offset from -S output,
     where line 0 is the -N/-P declaration).
     """
-    if settings.mock_iptables:
+    if _inert():
         return None
     result = subprocess.run(
         ["iptables", "-w", "-t", table, "-S", chain],
@@ -823,7 +838,7 @@ def ensure_interface_jump_rule(
     output_interface: Optional[str] = None
 ) -> bool:
     """Ensure interface-filtered jump rule exists. Inserts before RETURN."""
-    if settings.mock_iptables:
+    if _inert():
         logger.debug(f"[MOCK] ensure interface jump {source_chain} -> {target_chain}")
         return True
 
@@ -857,7 +872,7 @@ def ensure_interface_rule(
     output_interface: Optional[str] = None
 ) -> bool:
     """Ensure interface-filtered rule exists (e.g. -o wg0 -j ACCEPT). Inserts before RETURN."""
-    if settings.mock_iptables:
+    if _inert():
         logger.debug(f"[MOCK] ensure interface rule {chain} -> {action}")
         return True
 
@@ -1157,7 +1172,7 @@ def delete_rule_by_spec(
 # PERSISTENCE
 # =============================================================================
 
-def save_rules() -> bool:
+def save_rules(force: bool = False) -> bool:
     """
     Persist the current firewall state (iptables rules + ipsets) to /etc/iptables
     so it can be restored after a reboot. The iptables rules reference ipsets via
@@ -1166,7 +1181,7 @@ def save_rules() -> bool:
     (scripts/madmin-firewall-boot.sh) restores ipsets.conf; netfilter-persistent
     restores rules.v4.
     """
-    if settings.mock_iptables:
+    if settings.mock_iptables or (_inert() and not force):
         logger.debug("[MOCK] Would save iptables rules + ipsets")
         return True
 
@@ -1211,7 +1226,7 @@ def ipset_name_for_iface(iface_name: str) -> str:
 
 def _run_ipset(args: List[str], suppress_errors: bool = False) -> bool:
     """Execute an ipset command. Returns bool. Never raises."""
-    if settings.mock_iptables:
+    if _inert():
         logger.debug(f"[MOCK ipset] Would execute: ipset {' '.join(args)}")
         return True
     try:
@@ -1268,7 +1283,7 @@ def ipset_restore_net(setname: str, cidrs: List[str]) -> bool:
 
     Creates the set if missing, flushes it, then adds every CIDR.
     """
-    if settings.mock_iptables:
+    if _inert():
         logger.debug(f"[MOCK ipset] Would restore {len(cidrs)} CIDRs into {setname}")
         return True
 
@@ -1318,7 +1333,7 @@ def ipset_restore_list(setname: str, member_sets: List[str]) -> bool:
 
     Creates the set if missing, flushes it, then adds every member set.
     """
-    if settings.mock_iptables:
+    if _inert():
         logger.debug(f"[MOCK ipset] Would restore {len(member_sets)} members into {setname}")
         return True
 
@@ -1401,7 +1416,7 @@ def build_gateway_protect_lines(
 def retire_chains() -> int:
     """Remove the retired MADMIN chains and every jump to them (idempotent).
     Returns how many chains were removed."""
-    if settings.mock_iptables:
+    if _inert():
         return 0
     removed = 0
     for table, chains in RETIRED_CHAIN_MAP.items():

@@ -122,6 +122,18 @@ class MockMadmindClient(MadmindClient):
                 "sets": len(sets),
                 "elements": sum(len(s.get("elements", [])) for s in sets),
             }
+        if method == "firewall_apply":
+            ruleset = params or {}
+            chains = ruleset.get("chains", [])
+            sets = ruleset.get("sets", [])
+            return {"changed": True, "chains": len(chains), "rules": sum(len(c.get("rules", [])) for c in chains),
+                    "sets": len(sets), "elements": sum(len(s.get("elements", [])) for s in sets)}
+        if method == "firewall_clear":
+            return {"removed": False}
+        if method == "firewall_counters":
+            return {"rules": []}
+        if method == "firewall_status":
+            return {"loaded": False, "managed": False, "applied_at": None, "repairs": 0, "last_error": None}
         raise MadmindError("bad_request", f"unknown method {method}")
 
 

@@ -216,7 +216,7 @@ def sync_referenced(plan: dict) -> None:
 def _destroy_unreferenced(keep: set) -> None:
     """Destroy MADMIN_AO_/AG_/RS_/RD_ sets not in `keep`. list:sets first so a
     stale list:set never blocks destruction of a member it references."""
-    if settings.mock_iptables:
+    if iptables._inert():
         return
     import subprocess
     try:

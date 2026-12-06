@@ -1097,6 +1097,23 @@ async def preview_nft(
     return out
 
 
+@router.get("/engine")
+async def firewall_engine_status(
+    current_user: User = Depends(require_permission("firewall.view")),
+):
+    """The engine loading the ruleset (FIREWALL_ENGINE) and, under nftables,
+    what madmind reports: table loaded, last apply, repairs, last error."""
+    from core.madmind.client import MadmindError, get_client
+    engine = get_settings().firewall_engine
+    out = {"engine": engine, "nftables": None}
+    if engine == "nftables":
+        try:
+            out["nftables"] = await get_client().call("firewall_status")
+        except MadmindError as e:
+            out["nftables"] = {"error": e.message}
+    return out
+
+
 @router.get("/sections", response_model=List[ForwardSectionResponse])
 async def list_forward_sections(
     current_user: User = Depends(require_permission("firewall.view")),
@@ -2292,6 +2309,9 @@ async def refresh_address_object(
     session.add(obj)
     await session.commit()
     await session.refresh(obj)
+    # nftables: the sets are in the table, loaded again with the new entries
+    from . import nft_engine
+    nft_engine.request_reconcile()
     return _object_to_response(obj)
 
 

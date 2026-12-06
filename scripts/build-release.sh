@@ -154,7 +154,8 @@ def last_step(directory):
             if (m := re.match(r"(\d{4})_", os.path.basename(f)))]
     return max(nums, default=0)
 
-modules, schema_modules, apt = {}, {}, []
+# nftables: the firewall engine madmind loads (nft), from 2.10.0
+modules, schema_modules, apt = {}, {}, ["nftables"]
 for path in sorted(glob.glob(os.path.join(backend, "modules", "*", "manifest.json"))):
     m = json.load(open(path))
     modules[m["id"]] = m["version"]
