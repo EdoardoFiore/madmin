@@ -8,6 +8,11 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.0.1] - 2026-12-06
+
+### Fixed
+- From 1.5.4: a non-string interface name (`null` in a stored LAN list) was turned into `None` instead of being skipped. Found by the first CI run.
+
 ## [2.0.0] - 2026-12-06
 
 First version of MADMIN 2: Ubuntu 26.04, a privileged reconciler (`madmind`, Rust) under an unprivileged backend, versioned commits with confirm and rollback. Design in `docs/madmin2/architettura.md`, starting point in `docs/madmin2/preanalisi.md`. Same code as 1.5.3 otherwise.
