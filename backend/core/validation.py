@@ -204,10 +204,41 @@ def ip_csv(v, field: str = "dns") -> str:
     return ", ".join(ip_address(i, field) for i in items)
 
 
+# Linux interface name: at most 15 bytes, no "/" or whitespace. "+" is refused
+# because iptables reads a trailing "+" as a wildcard (eth+ = every eth*).
+_IFACE_RE = re.compile(r'[A-Za-z0-9_.-]{1,15}')
+
+
+def iface_name(value, field: str = "interface") -> str:
+    v = _clean(value, field)
+    if not _IFACE_RE.fullmatch(v) or v in (".", ".."):
+        raise ValueError(f"{field}: nome interfaccia non valido: {v[:20]}")
+    return v
+
+
+def iface_list(values, field: str = "interfaces") -> list:
+    if not isinstance(values, list):
+        raise ValueError(f"{field}: deve essere una lista")
+    return [iface_name(v, field) for v in values if v]
+
+
+def valid_ifaces(values) -> list:
+    """The valid names of a stored list (rows written before validation): skip the rest."""
+    out = []
+    for v in values or []:
+        try:
+            out.append(iface_name(v))
+        except (ValueError, TypeError):
+            continue
+    return out
+
+
 def _check_routes(routes):
     for r in routes or []:
         net = r.get("network") if isinstance(r, dict) else r
         ip_network(net, "route", version=4)
+        if isinstance(r, dict) and r.get("interface"):
+            iface_name(r["interface"], "route interface")
     return routes
 
 
