@@ -8,6 +8,11 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.11.1] - 2026-12-07
+
+### Fixed
+- e2e `test_input_builtins`: the input chain starts with the IPv6 accept (`MADMIN_IPV6_UNMANAGED`) before the built-ins; the test now skips it like the jumps.
+
 ## [2.11.0] - 2026-12-06
 
 nftables is the only firewall engine. iptables, ipset and iptables-persistent are gone from MADMIN, modules included.
