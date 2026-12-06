@@ -1069,6 +1069,34 @@ async def preview_ruleset(
     return {"lines": lines, "tables": tables, "text": "\n".join(text_parts) + "\n"}
 
 
+@router.get("/preview/nft")
+async def preview_nft(
+    include_ir: bool = False,
+    current_user: User = Depends(require_permission("firewall.view")),
+    session: AsyncSession = Depends(get_session),
+):
+    """
+    The same ruleset as nftables: the typed IR (core/firewall/ir.py) compiled
+    by madmind into the script `nft -f` would load (table inet madmin).
+    Changes nothing. include_ir: the IR too, as sent to madmind.
+    """
+    from core.madmind.client import MadmindError, MadmindUnavailable, get_client
+    from . import ir
+    ruleset = await ir.build_ir(session, firewall_orchestrator)
+    try:
+        compiled = await get_client().firewall_compile(ruleset)
+    except MadmindUnavailable as e:
+        raise HTTPException(status_code=503, detail=f"madmind non raggiungibile: {e.message}")
+    except MadmindError as e:
+        # A ruleset madmind refuses is a bug of the IR builder, not of the user
+        logger.error(f"madmind refused the firewall IR: {e}")
+        raise HTTPException(status_code=500, detail=f"Ruleset rifiutato da madmind: {e.message}")
+    out = {"engine": get_settings().firewall_engine, **compiled}
+    if include_ir:
+        out["ir"] = ruleset
+    return out
+
+
 @router.get("/sections", response_model=List[ForwardSectionResponse])
 async def list_forward_sections(
     current_user: User = Depends(require_permission("firewall.view")),

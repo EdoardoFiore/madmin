@@ -19,23 +19,26 @@ const USAGE: &str = "\
 usage: madmind serve  [--socket PATH] [--allow-uid UID]... [--allow-gid GID]...
        madmind health [--socket PATH]
        madmind schema
+       madmind fw-compile [FILE]   (IR JSON from FILE or stdin, nft script on stdout)
        madmind --version";
 
 struct Args {
     command: String,
     socket: PathBuf,
     access: server::Access,
+    file: Option<PathBuf>,
 }
 
 fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args> {
     let command = argv.next().unwrap_or_default();
-    let mut args = Args { command, socket: PathBuf::from(SOCKET_PATH), access: server::Access::default() };
+    let mut args = Args { command, socket: PathBuf::from(SOCKET_PATH), access: server::Access::default(), file: None };
     while let Some(flag) = argv.next() {
         let mut value = || argv.next().with_context(|| format!("{flag} needs a value"));
         match flag.as_str() {
             "--socket" => args.socket = PathBuf::from(value()?),
             "--allow-uid" => args.access.uids.push(value()?.parse().context("--allow-uid: not a number")?),
             "--allow-gid" => args.access.gids.push(value()?.parse().context("--allow-gid: not a number")?),
+            other if !other.starts_with('-') && args.file.is_none() => args.file = Some(PathBuf::from(other)),
             other => bail!("unknown option {other}"),
         }
     }
@@ -59,6 +62,16 @@ fn main() -> ExitCode {
             println!("{:#}", madmind_api::schema());
             ExitCode::SUCCESS
         }
+        "fw-compile" => match fw_compile(args.file.as_deref()) {
+            Ok(script) => {
+                print!("{script}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("madmind: {e:#}");
+                ExitCode::FAILURE
+            }
+        },
         "serve" | "health" => {
             let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
                 Ok(r) => r,
@@ -126,6 +139,20 @@ async fn wait_for_signal() {
             let _ = tokio::signal::ctrl_c().await;
         }
     }
+}
+
+/// `madmind fw-compile`: the nft script of an IR document (tests, debugging).
+fn fw_compile(file: Option<&std::path::Path>) -> Result<String> {
+    use std::io::Read as _;
+    let mut text = String::new();
+    match file {
+        Some(path) => text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?,
+        None => {
+            std::io::stdin().read_to_string(&mut text).context("reading stdin")?;
+        }
+    }
+    let ruleset: madmind_api::firewall::Ruleset = serde_json::from_str(&text).context("invalid ruleset")?;
+    Ok(madmind_nft::compile(&ruleset)?)
 }
 
 /// `madmind health`: exit 0 when the running daemon answers ok (updater, e2e).

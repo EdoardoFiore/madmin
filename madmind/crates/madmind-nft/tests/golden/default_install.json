@@ -1,0 +1,32 @@
+{
+  "sets": [
+    {"name": "gw_ens19", "elements": ["192.168.10.1"]}
+  ],
+  "chains": [
+    {"name": "input", "hook": "input", "rules": [
+      {"action": {"type": "jump", "chain": "gw_excepts"}},
+      {"action": {"type": "jump", "chain": "gw_protect"}},
+      {"ct_state": ["established", "related"], "comment": "MADMIN_BUILTIN_ESTABLISHED", "action": {"type": "accept"}},
+      {"iif": "lo", "comment": "MADMIN_BUILTIN_LOOPBACK", "action": {"type": "accept"}},
+      {"iif": "ens18", "proto": "tcp", "dport": ["7443"], "counter": true, "comment": "ID_29ef01cb-a7f0-4238-a473-60229cc9490b", "action": {"type": "accept"}},
+      {"counter": true, "comment": "MADMIN_INPUT_IMPLICIT_DENY", "action": {"type": "drop"}}
+    ]},
+    {"name": "gw_excepts", "rules": []},
+    {"name": "gw_protect", "rules": [
+      {"iif": "ens19", "daddr": {"set": "gw_ens19", "not": true}, "daddr_local": true, "action": {"type": "drop"}}
+    ]},
+    {"name": "forward", "hook": "forward", "rules": [
+      {"ct_state": ["established", "related"], "comment": "MADMIN_BUILTIN_ESTABLISHED", "action": {"type": "accept"}},
+      {"oif": "ens18", "action": {"type": "jump", "chain": "mfwd_any_ens18"}},
+      {"counter": true, "comment": "MADMIN_IMPLICIT_DENY", "action": {"type": "drop"}}
+    ]},
+    {"name": "mfwd_any_ens18", "rules": [
+      {"oif": "ens18", "comment": "MADMIN_NATMARK_0b5c", "action": {"type": "set_ct_mark", "value": 65536, "mask": 16711680}},
+      {"oif": "ens18", "counter": true, "comment": "ID_0b5c1d2e-0000-4000-8000-000000000001", "action": {"type": "accept"}}
+    ]},
+    {"name": "prerouting", "hook": "prerouting", "rules": []},
+    {"name": "postrouting", "hook": "postrouting", "rules": [
+      {"oif": "ens18", "ct_mark": {"value": 65536, "mask": 16711680}, "counter": true, "comment": "MADMIN_AUTO_NAT_0b5c1d2e-0000-4000-8000-000000000001", "action": {"type": "masquerade"}}
+    ]}
+  ]
+}

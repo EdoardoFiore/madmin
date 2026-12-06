@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 madmind-api = { path = "../madmind-api" }
+madmind-nft = { path = "../madmind-nft" }
 anyhow = "1"
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time", "fs"] }

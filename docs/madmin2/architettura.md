@@ -43,7 +43,9 @@ Gli aggiornamenti automatici dei dati (set FQDN/geo) sono operazioni sui dati. N
 ## Sottosistemi di madmind
 
 - **Firewall**:
-  - `table inet madmin` caricata via libnftables (FFI, JSON) in una sola transazione;
+  - il core Python produce un IR tipizzato del ruleset (`core/firewall/ir.py`, schema in `madmind-api::firewall`); madmind ricontrolla ogni valore (nomi, indirizzi, interfacce, commenti, salti tra catene) e lo compila (`madmind-nft`) in uno script nft;
+  - `table inet madmin` caricata in una sola transazione (crea, cancella, ridefinisce): il vecchio ruleset resta finché il nuovo non è caricato tutto;
+  - IPv6 lasciato passare come oggi finché non c'è una policy IPv6 (`meta nfproto ipv6 accept` in testa agli hook);
   - solo quattro hook gestiti (dalla 2.7.0): input (raggiungibilità della macchina), forward (policy), prerouting dnat (port forward), postrouting snat; niente output, mangle o raw;
   - input: established/related e loopback del motore in cima, drop implicito in fondo, così l'applicazione raggiunge sempre sé stessa;
   - set e verdict map, contatori nominati persistenti;
@@ -85,7 +87,7 @@ I moduli Python diventano produttori di spec. Il manifest dichiara `spec_provide
 | F | Tabler 1.8.1 e vendor aggiornati | Viste verificate da Playwright |
 | 0 | Base 26.04: installer, Python 3.14, mTLS stretto, parser OS, Kea, wheels 26.04 | Installazione pulita, restore 1.5.x, re-enroll, update/rollback |
 | 1 | Fondamenta madmind: socket, health, client Python, commit/versioni nel DB | madmind nella release, health gate |
-| 2 | Firewall e sessioni in Rust, commit-confirm, boot, flowtable | Via iptables, ipset e iptables-persistent |
+| 2 | Firewall core e moduli su nftables insieme (IR tipizzato e compilatore Rust 2.8, moduli 2.9, applicazione con interruttore temporaneo 2.10, passaggio definitivo 2.11), poi commit-confirm, sessioni, boot, flowtable | Via iptables, ipset e iptables-persistent |
 | 3 | Moduli come spec, VPN native, segreti in madmind | Via `run_safe` e `core/firewall/iptables.py` |
 | 4 | Backend senza privilegi | GA |
 

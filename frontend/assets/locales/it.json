@@ -546,9 +546,10 @@
         "preview": {
             "button": "Anteprima iptables",
             "title": "Anteprima del ruleset iptables",
-            "intro": "Le righe che MADMIN carica con iptables-restore, generate dalle regole attuali e divise per tabella. Nessuna modifica viene applicata.",
+            "intro": "Le righe che MADMIN carica con iptables-restore, generate dalle regole attuali e divise per tabella, e lo stesso ruleset per nftables (MADMIN 2). Nessuna modifica viene applicata.",
             "filter": "Filtra righe (catena, porta, id regola…)",
-            "noLines": "Nessuna riga generata."
+            "noLines": "Nessuna riga generata.",
+            "nftTitle": "nftables · table inet madmin (compilato da madmind)"
         },
         "shadow": {
             "shadowed": "Mai raggiunta (#{n})",

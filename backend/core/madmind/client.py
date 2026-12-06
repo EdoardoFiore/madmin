@@ -20,7 +20,8 @@ logger = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = 1
 SOCKET_PATH = "/run/madmind/madmind.sock"
-MAX_LINE = 1 << 20
+# A firewall ruleset with large address sets (geo) is one long line
+MAX_LINE = 32 << 20
 DEFAULT_TIMEOUT = 10.0
 
 
@@ -59,6 +60,12 @@ class MadmindClient:
 
     async def health(self) -> dict:
         return await self.call("health")
+
+    async def firewall_compile(self, ruleset: dict) -> dict:
+        """The nft script of an IR ruleset (core/firewall/ir.py); changes nothing.
+        {script, chains, rules, sets, elements}; MadmindError "invalid" when
+        madmind refuses the ruleset."""
+        return await self.call("firewall_compile", ruleset, timeout=30.0)
 
     async def _call(self, method: str, params: Optional[dict]) -> Any:
         reader, writer = await asyncio.open_unix_connection(self.socket_path, limit=MAX_LINE + 1)
@@ -103,6 +110,18 @@ class MockMadmindClient(MadmindClient):
             return {"daemon": "mock", "protocol": PROTOCOL_VERSION}
         if method == "health":
             return {"status": "ok", "uptime_s": 0, "pid": os.getpid()}
+        if method == "firewall_compile":
+            # No compiler in process: the counts, and a script that says so
+            ruleset = params or {}
+            chains = ruleset.get("chains", [])
+            sets = ruleset.get("sets", [])
+            return {
+                "script": "# mock madmind: no nft script\n",
+                "chains": len(chains),
+                "rules": sum(len(c.get("rules", [])) for c in chains),
+                "sets": len(sets),
+                "elements": sum(len(s.get("elements", [])) for s in sets),
+            }
         raise MadmindError("bad_request", f"unknown method {method}")
 
 

@@ -10,6 +10,7 @@ import time
 import pytest
 
 import json
+import re
 import subprocess
 
 from madmin_client import login, request, restart_madmin, sh, upload, wait_healthy
@@ -199,6 +200,55 @@ def test_trace_loopback_and_implicit_drop(token):
     }, token=token)
     assert status == 200, out
     assert out["decision"] == {"auto": "loopback", "action": "ACCEPT"}, out
+
+
+def test_nft_preview(token):
+    """The real ruleset, with objects, policy NAT, a port forward with hairpin
+    and a REDIRECT, compiles for nftables and nft accepts the script."""
+    wan = sh("ip", "-4", "route", "show", "default").stdout.split(" dev ")[1].split()[0]
+    created = []
+    status, obj = request("POST", "/api/firewall/addresses",
+                          {"name": "e2e-nft-lan", "type": "cidr", "value": "10.67.0.0/24"}, token=token)
+    assert status in (200, 201), obj
+    rules = [
+        {"table_name": "filter", "chain": "FORWARD", "action": "ACCEPT", "protocol": "tcp", "port": "80,443",
+         "source_refs": [{"object_id": obj["id"]}], "out_interface": wan, "policy_nat": True,
+         "comment": "e2e-nft-nat"},
+        {"table_name": "nat", "chain": "PREROUTING", "action": "DNAT", "protocol": "tcp", "port": "8080",
+         "in_interface": wan, "to_destination": "10.67.0.10:80", "hairpin": True, "comment": "e2e-nft-dnat"},
+        {"table_name": "nat", "chain": "PREROUTING", "action": "REDIRECT", "protocol": "tcp", "port": "8081",
+         "in_interface": wan, "to_ports": "7443", "comment": "e2e-nft-rdr"},
+        {"table_name": "filter", "chain": "INPUT", "action": "REJECT", "protocol": "tcp", "port": "9000:9010",
+         "reject_with": "tcp-reset", "limit_rate": "10/minute", "comment": "e2e-nft-reject"},
+    ]
+    try:
+        for body in rules:
+            status, rule = request("POST", "/api/firewall/rules", {"enabled": True, **body}, token=token)
+            assert status in (200, 201), (body["comment"], rule)
+            created.append(rule["id"])
+        status, out = request("GET", "/api/firewall/preview/nft?include_ir=true", token=token)
+        assert status == 200, out
+        script = out["script"]
+        assert script.startswith("table inet madmin\ndelete table inet madmin\n"), script[:200]
+        assert 'iifname "lo" accept' in script
+        assert "MADMIN_INPUT_IMPLICIT_DENY" in script and "MADMIN_IMPLICIT_DENY" in script
+        for rid in created:
+            assert f"ID_{rid}" in script, rid
+        assert "ct mark set" in script and "masquerade" in script and "redirect to :7443" in script
+        assert "dnat ip to 10.67.0.10:80" in script
+        # Same ruleset as the iptables engine: every rule it tags is there
+        status, ipt = request("GET", "/api/firewall/preview", token=token)
+        assert status == 200, ipt
+        tags = set(re.findall(r"--comment (\S+)", ipt["text"]))
+        assert tags and not [t for t in tags if t not in script], sorted(t for t in tags if t not in script)
+        assert out["sets"] >= 1 and "10.67.0.0/24" in script
+        res = subprocess.run(["sudo", "-n", "unshare", "-n", "nft", "-c", "-f", "-"],
+                             input=script, capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr + "\n" + script
+    finally:
+        for rid in created:
+            request("DELETE", f"/api/firewall/rules/{rid}", token=token)
+        request("DELETE", f"/api/firewall/addresses/{obj['id']}", token=token)
 
 
 def test_config_versions(token):

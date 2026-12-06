@@ -1,0 +1,39 @@
+{
+  "sets": [
+    {"name": "ao_1a2b3c4d", "elements": ["10.0.0.0/24", "10.0.0.5", "10.1.0.1-10.1.0.9", "10.0.0.7/8"]},
+    {"name": "ag_5e6f7a8b", "elements": []},
+    {"name": "rs_0b5c1d2e0000", "elements": ["198.51.100.0/24", "203.0.113.9"]}
+  ],
+  "chains": [
+    {"name": "input", "hook": "input", "rules": [
+      {"iif": "eth+", "saddr": {"set": "ao_1a2b3c4d"}, "proto": "tcp", "dport": ["22", "80", "1000-2000"], "ct_state": ["new"], "limit": {"rate": 10, "per": "minute", "burst": 5}, "counter": true, "action": {"type": "accept"}},
+      {"proto": "icmp", "limit": {"rate": 2, "per": "second"}, "action": {"type": "accept"}},
+      {"proto": "47", "action": {"type": "drop"}},
+      {"proto": "tcp", "dport": ["25"], "action": {"type": "reject", "with": "tcp_reset"}},
+      {"proto": "udp", "dport": ["25"], "action": {"type": "reject", "with": "host_prohibited"}},
+      {"saddr": {"addr": "203.0.113.0/24", "not": true}, "action": {"type": "reject"}},
+      {"action": {"type": "log", "prefix": "[FW] DROP ", "level": "warn"}}
+    ]},
+    {"name": "forward", "hook": "forward", "rules": [
+      {"iif": "ens19", "oif": "wg0", "saddr": {"set": "rs_0b5c1d2e0000"}, "daddr": {"set": "ag_5e6f7a8b"}, "action": {"type": "jump", "chain": "mfwd_ens19_wg0"}},
+      {"ct_state": ["invalid"], "action": {"type": "drop"}}
+    ]},
+    {"name": "mfwd_ens19_wg0", "rules": [
+      {"daddr": {"addr": "10.8.0.0/24"}, "action": {"type": "return"}}
+    ]},
+    {"name": "prerouting", "hook": "prerouting", "rules": [
+      {"iif": "ens18", "proto": "tcp", "dport": ["8080"], "counter": true, "action": {"type": "dnat", "addr": "192.168.1.10", "port": "80"}},
+      {"iif": "ens18", "proto": "tcp", "dport": ["9000-9010"], "action": {"type": "dnat", "addr": "192.168.1.10", "port": "9000-9010"}},
+      {"iif": "ens18", "daddr": {"addr": "198.51.100.4"}, "action": {"type": "dnat", "addr": "192.168.1.11"}},
+      {"iif": "ens18", "proto": "tcp", "dport": ["8443"], "action": {"type": "redirect", "port": "443"}},
+      {"saddr": {"addr": "10.0.0.0/24"}, "action": {"type": "accept"}}
+    ]},
+    {"name": "postrouting", "hook": "postrouting", "rules": [
+      {"oif": "ens18", "ct_mark": {"value": 131072, "mask": 16711680}, "action": {"type": "snat", "addr": "198.51.100.7"}},
+      {"oif": "ens18", "ct_mark": {"value": 196608, "mask": 16711680}, "action": {"type": "snat", "addr": "198.51.100.8", "to": "198.51.100.20", "persistent": true}},
+      {"oif": "ens18", "ct_mark": {"value": 262144, "mask": 4294967295}, "action": {"type": "netmap", "net": "198.51.100.0/24"}},
+      {"saddr": {"addr": "10.0.0.0/24"}, "proto": "tcp", "dport": ["80"], "action": {"type": "masquerade", "port": "1024-2000"}},
+      {"action": {"type": "return"}}
+    ]}
+  ]
+}

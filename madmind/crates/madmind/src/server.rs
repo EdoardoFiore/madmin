@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use madmind_api::{
-    Call, ErrorCode, HealthReply, HealthStatus, HelloReply, MAX_LINE, PROTOCOL_VERSION, Response, parse_request,
+    Call, ErrorCode, FirewallCompileReply, HealthReply, HealthStatus, HelloReply, MAX_LINE, PROTOCOL_VERSION, Response,
+    parse_request,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -191,6 +192,21 @@ fn handle(text: &str, greeted: &mut bool, uid: u32, started: Instant) -> Respons
             request.id,
             &HealthReply { status: HealthStatus::Ok, uptime_s: started.elapsed().as_secs(), pid: std::process::id() },
         ),
+        _ if !*greeted => Response::err(request.id, ErrorCode::HelloRequired, "hello first"),
+        Call::FirewallCompile(ruleset) => match madmind_nft::compile(&ruleset) {
+            Ok(script) => Response::ok(request.id, &compile_reply(&ruleset, script)),
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e.to_string()),
+        },
+    }
+}
+
+pub fn compile_reply(ruleset: &madmind_api::firewall::Ruleset, script: String) -> FirewallCompileReply {
+    FirewallCompileReply {
+        script,
+        chains: ruleset.chains.len(),
+        rules: ruleset.chains.iter().map(|c| c.rules.len()).sum(),
+        sets: ruleset.sets.len(),
+        elements: ruleset.sets.iter().map(|s| s.elements.len()).sum(),
     }
 }
 
@@ -287,6 +303,24 @@ mod tests {
         let mut out = String::new();
         let _ = read.read_to_string(&mut out).await;
         assert!(out.is_empty(), "{out}");
+    }
+
+    #[tokio::test]
+    async fn firewall_compile_after_hello() {
+        let (_d, path, _tx) = start(me()).await;
+        let compile = r#"{"id":2,"method":"firewall_compile","params":{"chains":[{"name":"input","hook":"input","rules":[{"iif":"lo","action":{"type":"accept"}}]}]}}"#;
+        let r = exchange(&path, &[compile]).await;
+        assert_eq!(r[0]["error"]["code"], "hello_required");
+        let r = exchange(&path, &[r#"{"id":1,"method":"hello","params":{"client":"t","protocol":1}}"#, compile]).await;
+        let script = r[1]["result"]["script"].as_str().unwrap_or_default();
+        assert!(script.contains("iifname \"lo\" accept"), "{script}");
+        assert_eq!(r[1]["result"]["rules"], 1);
+        let bad = r#"{"id":3,"method":"firewall_compile","params":{"chains":[{"name":"input","hook":"input","rules":[{"action":{"type":"jump","chain":"x"}}]}]}}"#;
+        let r = exchange(&path, &[r#"{"id":1,"method":"hello","params":{"client":"t","protocol":1}}"#, bad]).await;
+        assert_eq!(r[1]["error"]["code"], "invalid");
+        let inject = r#"{"id":4,"method":"firewall_compile","params":{"chains":[{"name":"input","hook":"input","rules":[{"comment":"x\" ; flush ruleset ; \"","action":{"type":"accept"}}]}]}}"#;
+        let r = exchange(&path, &[r#"{"id":1,"method":"hello","params":{"client":"t","protocol":1}}"#, inject]).await;
+        assert_eq!(r[1]["error"]["code"], "bad_request");
     }
 
     #[test]

@@ -104,6 +104,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "madmind-api",
+ "madmind-nft",
  "sd-notify",
  "serde_json",
  "tempfile",
@@ -118,6 +119,14 @@ version = "0.1.0"
 dependencies = [
  "schemars",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "madmind-nft"
+version = "0.1.0"
+dependencies = [
+ "madmind-api",
  "serde_json",
 ]
 

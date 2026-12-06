@@ -1,0 +1,45 @@
+table inet madmin
+delete table inet madmin
+table inet madmin {
+	set gw_ens19 {
+		type ipv4_addr
+		flags interval
+		auto-merge
+		elements = { 192.168.10.1 }
+	}
+	chain input {
+		type filter hook input priority filter; policy accept;
+		meta nfproto ipv6 accept comment "MADMIN_IPV6_UNMANAGED"
+		jump gw_excepts
+		jump gw_protect
+		ct state established,related accept comment "MADMIN_BUILTIN_ESTABLISHED"
+		iifname "lo" accept comment "MADMIN_BUILTIN_LOOPBACK"
+		iifname "ens18" tcp dport 7443 counter accept comment "ID_29ef01cb-a7f0-4238-a473-60229cc9490b"
+		counter drop comment "MADMIN_INPUT_IMPLICIT_DENY"
+	}
+	chain gw_excepts {
+	}
+	chain gw_protect {
+		iifname "ens19" ip daddr != @gw_ens19 fib daddr type local drop
+	}
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		meta nfproto ipv6 accept comment "MADMIN_IPV6_UNMANAGED"
+		ct state established,related accept comment "MADMIN_BUILTIN_ESTABLISHED"
+		oifname "ens18" jump mfwd_any_ens18
+		counter drop comment "MADMIN_IMPLICIT_DENY"
+	}
+	chain mfwd_any_ens18 {
+		oifname "ens18" ct mark set ct mark and 0xff00ffff xor 0x00010000 comment "MADMIN_NATMARK_0b5c"
+		oifname "ens18" counter accept comment "ID_0b5c1d2e-0000-4000-8000-000000000001"
+	}
+	chain prerouting {
+		type nat hook prerouting priority dstnat; policy accept;
+		meta nfproto ipv6 accept comment "MADMIN_IPV6_UNMANAGED"
+	}
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		meta nfproto ipv6 accept comment "MADMIN_IPV6_UNMANAGED"
+		oifname "ens18" ct mark and 0x00ff0000 == 0x00010000 counter masquerade comment "MADMIN_AUTO_NAT_0b5c1d2e-0000-4000-8000-000000000001"
+	}
+}

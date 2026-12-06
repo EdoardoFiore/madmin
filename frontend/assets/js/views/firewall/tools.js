@@ -201,7 +201,7 @@ function snatHtml(s, ruleLink) {
 }
 
 // ---------------------------------------------------------------------------
-// iptables preview
+// Ruleset preview (iptables-restore, nftables)
 // ---------------------------------------------------------------------------
 
 export async function openPreview() {
@@ -213,17 +213,22 @@ export async function openPreview() {
         onShown: async (el) => {
             const content = el.querySelector('#pv-content');
             let tables;
-            try {
-                tables = (await apiGet('/firewall/preview')).tables || [];
-            } catch (err) {
-                content.innerHTML = `<div class="alert alert-danger">${escapeHtml(err.message)}</div>`;
+            const [ipt, nft] = await Promise.allSettled([apiGet('/firewall/preview'), apiGet('/firewall/preview/nft')]);
+            if (ipt.status === 'rejected') {
+                content.innerHTML = `<div class="alert alert-danger">${escapeHtml(ipt.reason?.message || '')}</div>`;
                 return;
             }
+            tables = (ipt.value.tables || []).map(tb => ({ ...tb, title: `iptables-restore · ${tb.table}`, lang: 'iptables' }));
+            // The same ruleset compiled by madmind for nftables (MADMIN 2):
+            // its own tab, an error there leaves the iptables tabs usable
+            tables.push(nft.status === 'fulfilled'
+                ? { table: 'nftables', rules: nft.value.rules, text: nft.value.script, title: t('firewall.preview.nftTitle'), lang: 'nft' }
+                : { table: 'nftables', rules: 0, text: `# ${nft.reason?.message || ''}\n`, title: t('firewall.preview.nftTitle'), lang: 'nft' });
             if (!tables.length) {
                 content.innerHTML = `<div class="text-muted">${t('firewall.preview.noLines')}</div>`;
                 return;
             }
-            // One tab per iptables table (filter, nat), each with
+            // One tab per iptables table (filter, nat) plus nftables, each with
             // its own copy button; the text filter applies to the active tab.
             content.innerHTML = `
                 <ul class="nav nav-tabs mb-2" role="tablist">
@@ -239,7 +244,7 @@ export async function openPreview() {
                 <div class="tab-content">
                     ${tables.map((tb, i) => `
                     <div class="tab-pane ${i === 0 ? 'active show' : ''}" id="pv-tab-${escapeHtml(tb.table)}" role="tabpanel">
-                        ${codeBlock({ id: `pv-text-${tb.table}`, title: `iptables-restore · ${tb.table}`, lang: 'iptables', scroll: '65vh', wrap: true })}
+                        ${codeBlock({ id: `pv-text-${tb.table}`, title: tb.title, lang: tb.lang, scroll: '65vh', wrap: true })}
                     </div>`).join('')}
                 </div>`;
             const filterInput = content.querySelector('#pv-filter');

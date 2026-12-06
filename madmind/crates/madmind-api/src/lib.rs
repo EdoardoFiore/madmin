@@ -19,11 +19,14 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub mod firewall;
+
 /// Version of this protocol. A client speaking another one is refused at hello.
 pub const PROTOCOL_VERSION: u32 = 1;
 
-/// Longest request line accepted, newline excluded.
-pub const MAX_LINE: usize = 1 << 20;
+/// Longest request line accepted, newline excluded (a ruleset with country
+/// sets runs to a few MiB).
+pub const MAX_LINE: usize = 32 << 20;
 
 /// Default socket path.
 pub const SOCKET_PATH: &str = "/run/madmind/madmind.sock";
@@ -44,6 +47,18 @@ pub enum Call {
     Hello(Hello),
     /// Liveness, allowed before hello (probes, the updater's health gate).
     Health,
+    /// Check a firewall ruleset and return its nft script; changes nothing.
+    FirewallCompile(firewall::Ruleset),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FirewallCompileReply {
+    /// The script `nft -f` would load (table `inet madmin`).
+    pub script: String,
+    pub chains: usize,
+    pub rules: usize,
+    pub sets: usize,
+    pub elements: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -101,6 +116,8 @@ pub enum ErrorCode {
     UnsupportedProtocol,
     /// A call other than hello/health before hello.
     HelloRequired,
+    /// Well-formed but refused (a ruleset that does not hold together).
+    Invalid,
     Internal,
 }
 
@@ -137,6 +154,7 @@ pub fn schema() -> serde_json::Value {
         "replies": {
             "hello": schemars::schema_for!(HelloReply),
             "health": schemars::schema_for!(HealthReply),
+            "firewall_compile": schemars::schema_for!(FirewallCompileReply),
         },
     })
 }

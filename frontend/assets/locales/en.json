@@ -546,9 +546,10 @@
         "preview": {
             "button": "iptables preview",
             "title": "iptables ruleset preview",
-            "intro": "The lines MADMIN loads with iptables-restore, generated from the current rules and split by table. Nothing is applied.",
+            "intro": "The lines MADMIN loads with iptables-restore, generated from the current rules and split by table, and the same ruleset for nftables (MADMIN 2). Nothing is applied.",
             "filter": "Filter lines (chain, port, rule id…)",
-            "noLines": "No lines generated."
+            "noLines": "No lines generated.",
+            "nftTitle": "nftables · table inet madmin (compiled by madmind)"
         },
         "shadow": {
             "shadowed": "Never reached (#{n})",
