@@ -167,18 +167,26 @@ SaveConfig = false
     def start_interface(interface: str) -> bool:
         """Start WireGuard interface."""
         try:
-            subprocess.run(['wg-quick', 'up', interface], check=True, capture_output=True, timeout=60)
+            subprocess.run(['wg-quick', 'up', interface], check=True, capture_output=True, text=True, timeout=60)
             return True
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        except subprocess.CalledProcessError as e:
+            logger.error(f"wg-quick up {interface} failed: {(e.stderr or '').strip()[-500:]}")
+            return False
+        except subprocess.TimeoutExpired:
+            logger.error(f"wg-quick up {interface} timed out")
             return False
     
     @staticmethod
     def stop_interface(interface: str) -> bool:
         """Stop WireGuard interface."""
         try:
-            subprocess.run(['wg-quick', 'down', interface], check=True, capture_output=True, timeout=60)
+            subprocess.run(['wg-quick', 'down', interface], check=True, capture_output=True, text=True, timeout=60)
             return True
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        except subprocess.CalledProcessError as e:
+            logger.error(f"wg-quick down {interface} failed: {(e.stderr or '').strip()[-500:]}")
+            return False
+        except subprocess.TimeoutExpired:
+            logger.error(f"wg-quick down {interface} timed out")
             return False
     
     @classmethod
