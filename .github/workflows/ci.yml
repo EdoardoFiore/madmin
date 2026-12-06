@@ -1,0 +1,71 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: ruff (syntax errors, undefined names)
+        run: |
+          pip install -q ruff
+          ruff check --select E9,F63,F7,F82 backend tests
+      - name: compile
+        run: |
+          python -m compileall -q backend tests
+          python -m py_compile scripts/madmin-update
+      - name: shell syntax
+        run: for f in scripts/*.sh; do bash -n "$f"; done
+
+  unit:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 1.x lock as shipped (Ubuntu 24.04 Python)
+          - python: "3.12"
+            lock: true
+          # Ubuntu 26.04 Python, newest packages
+          - python: "3.14"
+            lock: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: requirements (core + module pip dependencies)
+        run: |
+          python - <<'PY'
+          import glob, json
+          reqs = [l.strip() for l in open("backend/requirements.txt") if l.strip() and not l.startswith("#")]
+          for m in sorted(glob.glob("backend/modules/*/manifest.json")):
+              reqs += json.load(open(m)).get("system_dependencies", {}).get("pip", [])
+          open("requirements-all.txt", "w").write("\n".join(dict.fromkeys(reqs)) + "\n")
+          PY
+          cat requirements-all.txt
+      - name: install
+        run: |
+          python -m pip install -q --upgrade pip
+          if [ "${{ matrix.lock }}" = "true" ]; then
+            pip install -q -r requirements-all.txt -c backend/requirements.lock
+          else
+            pip install -q -r requirements-all.txt
+          fi
+          pip install -q pytest pytest-asyncio
+          pip freeze
+      - name: pytest unit
+        run: pytest tests/unit

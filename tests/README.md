@@ -1,0 +1,13 @@
+# Tests
+
+Run only in GitHub Actions, never on a workstation or on the test server.
+
+| Folder | What | Workflow |
+|---|---|---|
+| `unit/` | pure functions: validators, renderers, parsers, crypto | `ci.yml` |
+| `api/` | the backend against a PostgreSQL service, every router with right/wrong permissions | `ci.yml` |
+| `frontend/` | Playwright on the SPA served by the backend, CSP violations | `ci.yml` |
+| `e2e/` | `setup-madmin.sh` on a clean Ubuntu 26.04, traffic in netns, update/rollback, restore | `e2e.yml` |
+| `fuzz/` | cargo-fuzz on madmind's API and schema | `ci.yml` (short), scheduled (long) |
+
+Every security fix gets a regression test here.
