@@ -16,10 +16,14 @@ TimeoutStopSec=15
 # The socket lives here: 0750, root only until the backend runs unprivileged
 RuntimeDirectory=madmind
 RuntimeDirectoryMode=0750
+# Boot copy of the firewall (firewall.nft), loaded by madmin-firewall-boot
+StateDirectory=madmind
+StateDirectoryMode=0700
 Environment=RUST_LOG=info
 
-# Root, but it touches nothing yet: everything not needed for a unix socket
-# is taken away. Each phase opens only what its subsystem needs.
+# Root, with only what its subsystems need: the socket, and since 2.10.0 the
+# firewall (nft over netlink, CAP_NET_ADMIN). Each phase opens only what it
+# needs.
 User=root
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -32,7 +36,7 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
-RestrictAddressFamilies=AF_UNIX
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
@@ -41,7 +45,7 @@ MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
-CapabilityBoundingSet=
+CapabilityBoundingSet=CAP_NET_ADMIN
 UMask=0077
 
 [Install]

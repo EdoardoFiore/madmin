@@ -42,3 +42,17 @@ fn refused_before_compiling() {
     .unwrap_or_default();
     assert!(madmind_nft::compile(&bad).is_err());
 }
+
+/// The boot table is a golden file too, so CI checks it with `nft -c` as well.
+#[test]
+fn fail_closed_golden() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/fail_closed.nft");
+    let script = madmind_nft::fail_closed();
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        fs::write(&path, &script).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        return;
+    }
+    let expected = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert_eq!(script, expected);
+    assert!(script.contains("policy drop") && script.contains("iifname \"lo\" accept"));
+}

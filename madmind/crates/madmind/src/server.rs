@@ -8,9 +8,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use madmind_api::{
-    Call, ErrorCode, FirewallCompileReply, HealthReply, HealthStatus, HelloReply, MAX_LINE, PROTOCOL_VERSION, Response,
-    parse_request,
+    Call, ErrorCode, FirewallClearReply, FirewallCompileReply, FirewallCountersReply, HealthReply, HealthStatus,
+    HelloReply, MAX_LINE, PROTOCOL_VERSION, Response, parse_request,
 };
+
+use crate::firewall::{Firewall, FwError};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Semaphore, watch};
@@ -39,13 +41,14 @@ pub struct Server {
     listener: UnixListener,
     path: PathBuf,
     access: Arc<Access>,
+    firewall: Arc<Firewall>,
     started: Instant,
 }
 
 impl Server {
     /// Bind the socket, replacing a stale one. Mode 0660: the group is the
     /// directory's (systemd's RuntimeDirectory), the peer check decides.
-    pub fn bind(path: &Path, access: Access) -> Result<Self> {
+    pub fn bind(path: &Path, access: Access, firewall: Arc<Firewall>) -> Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
@@ -57,7 +60,7 @@ impl Server {
         let listener = UnixListener::bind(path).with_context(|| format!("binding {}", path.display()))?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))
             .with_context(|| format!("chmod {}", path.display()))?;
-        Ok(Self { listener, path: path.to_path_buf(), access: Arc::new(access), started: Instant::now() })
+        Ok(Self { listener, path: path.to_path_buf(), access: Arc::new(access), firewall, started: Instant::now() })
     }
 
     pub fn path(&self) -> &Path {
@@ -79,9 +82,10 @@ impl Server {
                     };
                     let Ok(permit) = slots.clone().acquire_owned().await else { break };
                     let access = self.access.clone();
+                    let firewall = self.firewall.clone();
                     let started = self.started;
                     tokio::spawn(async move {
-                        if let Err(e) = serve(stream, &access, started).await {
+                        if let Err(e) = serve(stream, &access, &firewall, started).await {
                             debug!("connection closed: {e:#}");
                         }
                         drop(permit);
@@ -94,7 +98,7 @@ impl Server {
     }
 }
 
-async fn serve(stream: UnixStream, access: &Access, started: Instant) -> Result<()> {
+async fn serve(stream: UnixStream, access: &Access, firewall: &Firewall, started: Instant) -> Result<()> {
     let cred = stream.peer_cred().context("peer credentials")?;
     let (uid, gid) = (cred.uid(), cred.gid());
     if !access.allows(uid, gid) {
@@ -120,7 +124,7 @@ async fn serve(stream: UnixStream, access: &Access, started: Instant) -> Result<
                 return Ok(());
             }
             Some(LineRead::Line) => match std::str::from_utf8(&line) {
-                Ok(text) => handle(text.trim_end_matches(['\r', '\n']), &mut greeted, uid, started),
+                Ok(text) => handle(text.trim_end_matches(['\r', '\n']), &mut greeted, uid, firewall, started).await,
                 Err(_) => Response::err(0, ErrorCode::BadRequest, "not UTF-8"),
             },
         };
@@ -165,7 +169,7 @@ async fn send<W: AsyncWriteExt + Unpin>(write: &mut W, response: &Response) -> R
     Ok(())
 }
 
-fn handle(text: &str, greeted: &mut bool, uid: u32, started: Instant) -> Response {
+async fn handle(text: &str, greeted: &mut bool, uid: u32, firewall: &Firewall, started: Instant) -> Response {
     let request = match parse_request(text) {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -197,6 +201,26 @@ fn handle(text: &str, greeted: &mut bool, uid: u32, started: Instant) -> Respons
             Ok(script) => Response::ok(request.id, &compile_reply(&ruleset, script)),
             Err(e) => Response::err(request.id, ErrorCode::Invalid, e.to_string()),
         },
+        Call::FirewallApply(ruleset) => match firewall.apply(&ruleset).await {
+            Ok(reply) => Response::ok(request.id, &reply),
+            Err(e) => fw_err(request.id, e),
+        },
+        Call::FirewallClear => match firewall.clear().await {
+            Ok(removed) => Response::ok(request.id, &FirewallClearReply { removed }),
+            Err(e) => fw_err(request.id, e),
+        },
+        Call::FirewallCounters => match firewall.counters().await {
+            Ok(rules) => Response::ok(request.id, &FirewallCountersReply { rules }),
+            Err(e) => fw_err(request.id, e),
+        },
+        Call::FirewallStatus => Response::ok(request.id, &firewall.status().await),
+    }
+}
+
+fn fw_err(id: u64, e: FwError) -> Response {
+    match e {
+        FwError::Invalid(m) => Response::err(id, ErrorCode::Invalid, m),
+        FwError::Failed(m) => Response::err(id, ErrorCode::Failed, m),
     }
 }
 
@@ -226,7 +250,8 @@ mod tests {
     async fn start(access: Access) -> (tempfile::TempDir, PathBuf, watch::Sender<bool>) {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
         let path = dir.path().join("m.sock");
-        let server = Server::bind(&path, access).unwrap_or_else(|e| panic!("bind: {e}"));
+        let firewall = Arc::new(Firewall::new(dir.path().join("no-nft"), dir.path().join("firewall.nft")));
+        let server = Server::bind(&path, access, firewall).unwrap_or_else(|e| panic!("bind: {e}"));
         let (tx, rx) = watch::channel(false);
         tokio::spawn(server.run(rx));
         (dir, path, tx)
@@ -321,6 +346,22 @@ mod tests {
         let inject = r#"{"id":4,"method":"firewall_compile","params":{"chains":[{"name":"input","hook":"input","rules":[{"comment":"x\" ; flush ruleset ; \"","action":{"type":"accept"}}]}]}}"#;
         let r = exchange(&path, &[r#"{"id":1,"method":"hello","params":{"client":"t","protocol":1}}"#, inject]).await;
         assert_eq!(r[1]["error"]["code"], "bad_request");
+    }
+
+    #[tokio::test]
+    async fn firewall_calls() {
+        let (_d, path, _tx) = start(me()).await;
+        let hello = r#"{"id":1,"method":"hello","params":{"client":"t","protocol":1}}"#;
+        let apply = r#"{"id":2,"method":"firewall_apply","params":{"chains":[{"name":"input","hook":"input","rules":[{"iif":"lo","action":{"type":"accept"}}]}]}}"#;
+        let r = exchange(&path, &[apply]).await;
+        assert_eq!(r[0]["error"]["code"], "hello_required");
+        // no nft here: refused as failed, nothing loaded
+        let r = exchange(&path, &[hello, apply, r#"{"id":3,"method":"firewall_status"}"#]).await;
+        assert_eq!(r[1]["error"]["code"], "failed");
+        assert_eq!(r[2]["result"]["loaded"], false);
+        assert_eq!(r[2]["result"]["managed"], false);
+        let r = exchange(&path, &[hello, r#"{"id":4,"method":"firewall_counters"}"#]).await;
+        assert_eq!(r[1]["result"]["rules"], serde_json::json!([]));
     }
 
     #[test]

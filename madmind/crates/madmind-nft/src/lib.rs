@@ -19,6 +19,32 @@ pub const TABLE: &str = "madmin";
 /// Comment of the first rule of every base chain.
 pub const IPV6_COMMENT: &str = "MADMIN_IPV6_UNMANAGED";
 
+/// Comment of the fail-closed rules ([`fail_closed`]).
+pub const FAIL_CLOSED_COMMENT: &str = "MADMIN_FAIL_CLOSED";
+
+/// The table loaded at boot when there is no ruleset to load, or it does not
+/// load: nothing reaches the machine or crosses it until MADMIN applies its
+/// own (loopback and established flows aside). IPv6 is let through, as by the
+/// managed ruleset.
+pub fn fail_closed() -> String {
+    format!(
+        "table inet {TABLE}\n\
+         delete table inet {TABLE}\n\
+         table inet {TABLE} {{\n\
+         \tchain input {{\n\
+         \t\ttype filter hook input priority filter; policy drop;\n\
+         \t\tmeta nfproto ipv6 accept comment \"{IPV6_COMMENT}\"\n\
+         \t\tiifname \"lo\" accept comment \"{FAIL_CLOSED_COMMENT}\"\n\
+         \t\tct state established,related accept comment \"{FAIL_CLOSED_COMMENT}\"\n\
+         \t}}\n\
+         \tchain forward {{\n\
+         \t\ttype filter hook forward priority filter; policy drop;\n\
+         \t\tmeta nfproto ipv6 accept comment \"{IPV6_COMMENT}\"\n\
+         \t}}\n\
+         }}\n"
+    )
+}
+
 /// The nft script for `ruleset`, after [`Ruleset::check`].
 pub fn compile(ruleset: &Ruleset) -> Result<String, RulesetError> {
     ruleset.check()?;

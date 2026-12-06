@@ -1,0 +1,14 @@
+table inet madmin
+delete table inet madmin
+table inet madmin {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		meta nfproto ipv6 accept comment "MADMIN_IPV6_UNMANAGED"
+		iifname "lo" accept comment "MADMIN_FAIL_CLOSED"
+		ct state established,related accept comment "MADMIN_FAIL_CLOSED"
+	}
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+		meta nfproto ipv6 accept comment "MADMIN_IPV6_UNMANAGED"
+	}
+}

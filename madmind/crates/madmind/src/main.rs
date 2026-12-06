@@ -3,10 +3,12 @@
 //! Phase 1: the socket, protocol negotiation and health. Firewall, network,
 //! VPN and services move here in the next phases.
 
+mod firewall;
 mod server;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use madmind_api::{PROTOCOL_VERSION, SOCKET_PATH};
@@ -16,10 +18,12 @@ use tokio::sync::watch;
 use tracing::{error, info};
 
 const USAGE: &str = "\
-usage: madmind serve  [--socket PATH] [--allow-uid UID]... [--allow-gid GID]...
+usage: madmind serve  [--socket PATH] [--allow-uid UID]... [--allow-gid GID]... [--state FILE] [--nft PATH]
        madmind health [--socket PATH]
        madmind schema
        madmind fw-compile [FILE]   (IR JSON from FILE or stdin, nft script on stdout)
+       madmind fw-boot [--state FILE] [--nft PATH]
+                                   (boot copy of the firewall, or the fail-closed table)
        madmind --version";
 
 struct Args {
@@ -27,15 +31,26 @@ struct Args {
     socket: PathBuf,
     access: server::Access,
     file: Option<PathBuf>,
+    state: PathBuf,
+    nft: PathBuf,
 }
 
 fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args> {
     let command = argv.next().unwrap_or_default();
-    let mut args = Args { command, socket: PathBuf::from(SOCKET_PATH), access: server::Access::default(), file: None };
+    let mut args = Args {
+        command,
+        socket: PathBuf::from(SOCKET_PATH),
+        access: server::Access::default(),
+        file: None,
+        state: PathBuf::from(firewall::STATE_PATH),
+        nft: PathBuf::from(firewall::NFT),
+    };
     while let Some(flag) = argv.next() {
         let mut value = || argv.next().with_context(|| format!("{flag} needs a value"));
         match flag.as_str() {
             "--socket" => args.socket = PathBuf::from(value()?),
+            "--state" => args.state = PathBuf::from(value()?),
+            "--nft" => args.nft = PathBuf::from(value()?),
             "--allow-uid" => args.access.uids.push(value()?.parse().context("--allow-uid: not a number")?),
             "--allow-gid" => args.access.gids.push(value()?.parse().context("--allow-gid: not a number")?),
             other if !other.starts_with('-') && args.file.is_none() => args.file = Some(PathBuf::from(other)),
@@ -65,6 +80,20 @@ fn main() -> ExitCode {
         "fw-compile" => match fw_compile(args.file.as_deref()) {
             Ok(script) => {
                 print!("{script}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("madmind: {e:#}");
+                ExitCode::FAILURE
+            }
+        },
+        "fw-boot" => match firewall::boot(&args.nft, &args.state) {
+            Ok(true) => {
+                println!("madmind: firewall loaded from {}", args.state.display());
+                ExitCode::SUCCESS
+            }
+            Ok(false) => {
+                println!("madmind: fail-closed firewall loaded");
                 ExitCode::SUCCESS
             }
             Err(e) => {
@@ -108,7 +137,18 @@ async fn serve(args: Args) -> Result<()> {
         .with_target(false)
         .init();
 
-    let server = server::Server::bind(&args.socket, args.access)?;
+    let fw = Arc::new(firewall::Firewall::new(args.nft.clone(), args.state.clone()));
+    fw.start().await;
+    let server = server::Server::bind(&args.socket, args.access, fw.clone())?;
+    let repairs = fw.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(firewall::REPAIR_INTERVAL);
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            repairs.repair().await;
+        }
+    });
     info!(socket = %server.path().display(), protocol = PROTOCOL_VERSION, "madmind {} ready", env!("CARGO_PKG_VERSION"));
     let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
 

@@ -49,6 +49,60 @@ pub enum Call {
     Health,
     /// Check a firewall ruleset and return its nft script; changes nothing.
     FirewallCompile(firewall::Ruleset),
+    /// Load a firewall ruleset (table `inet madmin`, one transaction) and keep
+    /// it as the one loaded at boot. Nothing changes when it is the ruleset
+    /// already loaded and the table was not touched since.
+    FirewallApply(firewall::Ruleset),
+    /// Remove table `inet madmin` and the boot copy (back to the iptables engine).
+    FirewallClear,
+    /// Packet and byte counters of the commented rules of the loaded table.
+    FirewallCounters,
+    /// What is loaded, since when, how often it was put back.
+    FirewallStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FirewallApplyReply {
+    /// False when the same ruleset was already loaded and intact.
+    pub changed: bool,
+    pub chains: usize,
+    pub rules: usize,
+    pub sets: usize,
+    pub elements: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FirewallClearReply {
+    /// False when there was no table to remove.
+    pub removed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RuleCounter {
+    pub chain: String,
+    pub comment: String,
+    pub packets: u64,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FirewallCountersReply {
+    pub rules: Vec<RuleCounter>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FirewallStatusReply {
+    /// Table `inet madmin` is in the kernel.
+    pub loaded: bool,
+    /// A ruleset was applied through madmind (since its start, or found at
+    /// start in the boot copy).
+    pub managed: bool,
+    /// Unix time of the last apply by madmind.
+    pub applied_at: Option<u64>,
+    /// Times the table was found changed or missing and loaded again.
+    pub repairs: u64,
+    /// The last failure (apply or repair), if any since the last success.
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -118,6 +172,8 @@ pub enum ErrorCode {
     HelloRequired,
     /// Well-formed but refused (a ruleset that does not hold together).
     Invalid,
+    /// The system refused the change (nft failed); nothing was changed.
+    Failed,
     Internal,
 }
 
@@ -155,6 +211,10 @@ pub fn schema() -> serde_json::Value {
             "hello": schemars::schema_for!(HelloReply),
             "health": schemars::schema_for!(HealthReply),
             "firewall_compile": schemars::schema_for!(FirewallCompileReply),
+            "firewall_apply": schemars::schema_for!(FirewallApplyReply),
+            "firewall_clear": schemars::schema_for!(FirewallClearReply),
+            "firewall_counters": schemars::schema_for!(FirewallCountersReply),
+            "firewall_status": schemars::schema_for!(FirewallStatusReply),
         },
     })
 }
