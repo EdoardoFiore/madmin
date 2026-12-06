@@ -1,0 +1,95 @@
+# MADMIN 2 — architettura
+
+MADMIN 2 gira su Ubuntu 26.04. Il passaggio da 1.x (Ubuntu 24.04) avviene sostituendo la VM: installazione pulita, restore dell'archivio di configurazione, nuova registrazione presso il manager. Non esiste un aggiornamento in place da 1.x (`MIN_UPGRADE_FROM = "2.0.0"`).
+
+Obiettivi, in ordine:
+- sicurezza del codice;
+- robustezza;
+- affidabilità dell'applicazione delle regole, con controllo completo sulle sessioni;
+- velocità del traffico.
+
+## Processi
+
+| Processo | Linguaggio | Utente | Ruolo |
+|---|---|---|---|
+| `madmin` | Python (FastAPI) | `madmin`, sandbox systemd | UI/API, DB, configurazione candidate, utenti/RBAC, audit applicativo, agente del manager. Non accede a `/etc` e non esegue comandi di sistema. Legge gli input non fidati (archivi, `.ovpn`, certificati). |
+| `madmind` | Rust | root, `ProtectSystem=strict` con `ReadWritePaths` dichiarati, nessuna porta di rete | È l'unico a riconciliare lo stato privilegiato. Ascolta su `/run/madmind/madmind.sock` (0660 root:madmin) e identifica il chiamante con SO_PEERCRED. `unsafe` è vietato, salvo nei crate FFI. |
+| `madmind-boot` | Rust (oneshot) | root | Gira prima di `network-pre.target`. Applica l'ultima versione confermata oppure un ruleset fail-closed. |
+
+Il confine di privilegio è l'API tipizzata del socket (crate `madmind-api`, JSON Schema). Il backend chiede uno stato e madmind decide come raggiungerlo.
+
+## Modello di configurazione
+
+1. La candidate vive nel DB.
+2. "Applica" mostra il diff (regole, NAT, VPN, servizi) e crea un **commit**: una versione numerata e immutabile dello stato tipizzato.
+3. madmind esegue questi passi:
+   - controlla schema e semantica, ricontrollando ogni valore, anche quelli di un restore;
+   - compila;
+   - fa un dry-run;
+   - applica in ordine: interfacce, VPN, firewall, servizi. Se un passo fallisce, ripristina a ritroso.
+4. **Commit-confirm**:
+   - `manual` se il commit tocca la raggiungibilità della gestione o la rete;
+   - `auto` (safe mode) negli altri casi.
+   
+   Allo scadere senza conferma torna alla versione precedente.
+5. Riconciliazione continua: la deriva viene corretta oppure segnalata.
+6. È possibile tornare a una qualunque versione precedente (`rollback N`). Lo storico delle versioni, con i diff, fa da audit della configurazione.
+7. L'anti-lockout appartiene a madmind (`/etc/madmin/madmind.toml`). Il backend non può disattivarlo.
+
+Un restore di backup è un commit dello stato importato. Passa per la stessa validazione, quindi un archivio manipolato non può iniettare nulla nei file di sistema.
+
+Gli aggiornamenti automatici dei dati (set FQDN/geo) sono operazioni sui dati. Non richiedono conferma e restano fuori dal versionamento delle regole.
+
+## Sottosistemi di madmind
+
+- **Firewall**:
+  - `table inet madmin` caricata via libnftables (FFI, JSON) in una sola transazione;
+  - set e verdict map, contatori nominati persistenti;
+  - priorità equivalenti a quelle di iptables (raw −300 … srcnat 100), così la semantica attuale resta invariata;
+  - policy IPv6 esplicita (ICMPv6 ND/RA);
+  - esenzione NAT per IPsec;
+  - flowtable sul forwarding LAN/WAN, con le VPN escluse all'inizio.
+- **Analisi**: tracer, regole oscurate o mai usate, anteprima nft, tutte calcolate sul modello compilato (una sola semantica).
+- **Sessioni**: ctnetlink (elenco, eventi, cancellazione). Dopo ogni commit valuta ogni sessione contro il nuovo ruleset e chiude quelle non più consentite. L'anteprima delle sessioni coinvolte si vede prima del commit.
+- **Rete**: indirizzi, rotte e /32 dei pool NAT via rtnetlink. Netplan resta per la base di sistema.
+- **VPN native**:
+  - WireGuard via netlink, senza wg-quick e senza `.conf`;
+  - strongSwan via VICI;
+  - OpenVPN via interfaccia di management più un renderer per la configurazione.
+- **Servizi**: renderer Rust per bind, Kea, nginx-revproxy e OpenVPN. Ogni renderer scrive in modo atomico, passa il file al validatore del servizio e fa rollback se fallisce. I servizi si gestiscono via systemd D-Bus, solo per le unit dichiarate.
+- **Segreti**: chiavi WireGuard, CA e chiavi OpenVPN, PSK IPsec restano in madmind, cifrati a riposo. Il backend vede solo dati pubblici.
+- **Sistema**:
+  - crontab root;
+  - capture (tcpdump con argv fisso);
+  - apt, needrestart, reboot e update tramite unit transitorie;
+  - CA e principals di sshd;
+  - file `irrecoverable_files` presi da un'allowlist dei manifest.
+
+## Moduli
+
+I moduli Python diventano produttori di spec. Il manifest dichiara `spec_provider`, che espone `async def spec(session) -> ModuleSpec`. I moduli non scrivono più file e non eseguono più comandi. Router e UI restano dove sono.
+
+## Versioni
+
+- `feat/madmin-2` → 2.x (primo blocco 2.0.0). Ogni blocco pushato porta un bump, una voce in CHANGELOG e un tag.
+- La linea 1.5.x (`feat/manager-agent`, 24.04) riceve solo fix. I fix vengono riportati in avanti su 2.x con cherry-pick.
+- madmind viaggia dentro la release firmata (`native/<os>/madmind`). Il manifest elenca i pacchetti apt richiesti.
+
+## Fasi
+
+| Fase | Contenuto | Uscita |
+|---|---|---|
+| T | `tests/` (unit, api, frontend, e2e, fuzz), GitHub Actions dal deploy al funzionamento, dipendenze all'ultima versione | CI verde a ogni push |
+| F | Tabler 1.8.1 e vendor aggiornati | Viste verificate da Playwright |
+| 0 | Base 26.04: installer, Python 3.14, mTLS stretto, parser OS, Kea, wheels 26.04 | Installazione pulita, restore 1.5.x, re-enroll, update/rollback |
+| 1 | Fondamenta madmind: socket, health, client Python, commit/versioni nel DB | madmind nella release, health gate |
+| 2 | Firewall e sessioni in Rust, commit-confirm, boot, flowtable | Via iptables, ipset e iptables-persistent |
+| 3 | Moduli come spec, VPN native, segreti in madmind | Via `run_safe` e `core/firewall/iptables.py` |
+| 4 | Backend senza privilegi | GA |
+
+Dopo il GA:
+- metriche conntrack per IP o utente;
+- XDP;
+- multi-WAN/FRR;
+- Suricata;
+- HA (keepalived + conntrackd).
