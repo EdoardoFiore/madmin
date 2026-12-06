@@ -8,6 +8,16 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.6.0] - 2026-12-06
+
+Phase 1 of MADMIN 2 is complete: configuration versions are in the database.
+
+### Added
+- Configuration versions (`core/versions`, table `config_version`): every firewall apply that changes the configuration records a numbered, immutable version with the typed state document (rules with object references by name, objects, groups, forward sections, IP pools), its sha256, the author (the logged-in user, `manager:<operator>` for manager commands, `system` at boot) and a summary of the diff against the previous one. An apply that changes nothing records nothing. The newest 500 versions are kept.
+- `GET /api/config/versions` (list, paged with `before`), `GET /api/config/versions/{n}` (with the state), `GET /api/config/versions/{n}/diff?against=m` (default: the parent), all `firewall.view`.
+- Backups carry the history (`core/config_versions.json`). A restore records the restored state as a version of its own; the archive's history is imported only into an instance nobody has configured yet (all its versions by `system`), every field checked, hash and summary recomputed.
+- Columns for the phase 2 commit-confirm (`status`, `confirm_mode`, `confirm_deadline`, `confirmed_at`): versions recorded now are `confirmed`.
+
 ## [2.5.0] - 2026-12-06
 
 Phase 1 of MADMIN 2: madmind, the privileged reconciler, is installed and running. It does nothing privileged yet: the firewall moves to it in phase 2.
