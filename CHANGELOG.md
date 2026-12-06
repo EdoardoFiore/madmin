@@ -8,6 +8,17 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [1.5.3] - 2026-12-06
+
+### Security
+- Restore of a crafted archive could run commands as root: the `post_restore` hooks of WireGuard (module 1.6.1) and OpenVPN (module 1.4.1) wrote the configuration files from the restored rows without the checks of the API, and wg-quick/openvpn run those files as root. Every value that reaches a file is now checked again (interface, keys, addresses, ports, allowed IPs, ids, client names, credentials); a row that fails is skipped and logged. WireGuard peers are no longer appended to the file: it is rewritten atomically (0600).
+- Interface names in VPN routes and client LAN interfaces are validated (`[A-Za-z0-9_.-]{1,15}`, no `+`: iptables reads a trailing `+` as a wildcard). Stored values that fail are skipped when the rules are built.
+- Reverse proxy (module 1.2.1): the custom nginx snippet is parsed like nginx does (quotes, escapes, comments only at the start of a word, braces). A `#` inside quotes used to hide the rest of the line from the check, and a `}` could close the server block. Braces must balance, directive names must be plain words, and logs, `*_file`, `*_path`, certificates, stores and scripting directives are refused. The snippet is checked again when the vhost is rendered (restored rows).
+
+### Fixed
+- Deactivating WireGuard or OpenVPN removed every `/etc/wireguard/*.conf`, brought down every WireGuard interface and deleted every `/etc/openvpn/*.conf`, MADMIN's or not. The hooks now receive the database session and touch only the interfaces, units and files of the module's instances.
+- `madmin-update rebuild-venv` removed the venv before checking that the release still had its wheels (removed after install): the release was left unable to start. The check comes first, and the lock is released on error.
+
 ## [1.5.2] - 2026-12-05
 
 ### Fixed
