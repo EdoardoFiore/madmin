@@ -8,6 +8,11 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.1.1] - 2026-12-06
+
+### Fixed
+- From 1.5.5: deactivating WireGuard (module 1.6.3) or OpenVPN (module 1.4.2) removes everything about them again, as if the module had never been activated (by design; 1.5.3 had limited it to MADMIN's own instances). Complete cleanup: interfaces, units, `/etc/wireguard`, `/etc/openvpn/{server,client}` with the PKI (kept in the export made before deactivating), `/etc/openvpn/*.conf`, logs, status files, sockets, sysctl files.
+
 ## [2.1.0] - 2026-12-06
 
 Phase 0 of MADMIN 2: dependencies at their newest versions, Tabler 1.8.1, first deploy and in-place update tested on the Ubuntu 26.04 staging VM.
