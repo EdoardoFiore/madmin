@@ -72,13 +72,19 @@ cp "$pkg/dist/css/tabler.min.css" "$pkg/dist/css/tabler-themes.min.css" "$pkg/di
 pkg="$(fetch @tabler/icons-webfont "$TABLER_ICONS_VERSION")"
 dest="$VENDOR_DIR/tabler-icons-$TABLER_ICONS_VERSION"
 mkdir -p "$dest/fonts"
-cp "$pkg/dist/fonts/tabler-icons.woff2" "$dest/fonts/"
-sed -E 's#src:url\("\./fonts/tabler-icons\.woff2\?v[0-9.]+"\) format\("woff2"\)[^;}]*#src:url("./fonts/tabler-icons.woff2") format("woff2")#' \
+# From 3.5x the CSS splits the font by category: one @font-face per subset
+# (tabler-icons.<subset>.woff2) with a unicode-range, so a page downloads only
+# the subsets of the icons it shows. Every subset the CSS names is copied; the
+# "?h<hash>" cache busters are dropped (the versioned folder already is one).
+sed -E 's#(\./fonts/tabler-icons[a-z0-9.-]*\.woff2)\?[a-z0-9]+"#\1"#g' \
     "$pkg/dist/tabler-icons.min.css" > "$dest/tabler-icons.min.css"
-if grep -qE '\.(woff|ttf)[?"]' "$dest/tabler-icons.min.css"; then
-    echo "ERROR: could not rewrite the @font-face of tabler-icons.min.css to woff2 only" >&2
+if grep -qE '\.(woff|ttf)[?"]|\.woff2\?' "$dest/tabler-icons.min.css"; then
+    echo "ERROR: tabler-icons.min.css still names a non-woff2 font or a query string" >&2
     exit 1
 fi
+for font in $(grep -oE '\./fonts/[A-Za-z0-9.-]+\.woff2' "$dest/tabler-icons.min.css" | sort -u); do
+    cp "$pkg/dist/fonts/${font#./fonts/}" "$dest/fonts/"
+done
 cp "$pkg/LICENSE" "$dest/"
 
 pkg="$(fetch apexcharts "$APEXCHARTS_VERSION")"
