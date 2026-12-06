@@ -230,6 +230,11 @@ apt-get install -y \
     curl \
     git
 
+# Rust toolchain of the distribution (1.93 on 26.04): madmind is built from
+# the checkout here; releases carry it already built
+log_info "Installing the Rust toolchain (madmind)..."
+apt-get install -y cargo rustc
+
 # PostgreSQL
 log_info "Installing PostgreSQL..."
 apt-get install -y postgresql postgresql-contrib libpq-dev
@@ -536,6 +541,7 @@ sysctl -p /etc/sysctl.d/99-madmin.conf
 
 # Don't start yet — install module dependencies first
 systemctl daemon-reload
+systemctl enable madmind.service
 systemctl enable madmin.service
 systemctl enable madmin-firewall-boot.service
 systemctl enable madmin-update-recover.service

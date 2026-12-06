@@ -69,3 +69,30 @@ jobs:
           pip freeze
       - name: pytest unit
         run: pytest tests/unit
+
+  madmind:
+    # the distribution's toolchain (1.93 on 26.04): what releases are built with
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: madmind
+    steps:
+      - uses: actions/checkout@v4
+      - name: toolchain
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q cargo rustc rustfmt rust-clippy
+          cargo --version
+      - name: fmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked
+      - name: build
+        run: cargo build --locked --release
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: cargo deny (advisories, licenses, sources)
+        run: cargo deny --locked check

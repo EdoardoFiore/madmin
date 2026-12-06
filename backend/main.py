@@ -84,6 +84,14 @@ async def lifespan(app: FastAPI):
     async with async_session_maker() as session:
         await login_rate_limiter.load_from_db(session)
     
+    # madmind (MADMIN 2): nothing depends on it yet, its absence is logged
+    from core.madmind import MadmindError, get_client as get_madmind
+    try:
+        md = await get_madmind().call("hello", {"client": f"madmin {MADMIN_VERSION}", "protocol": 1})
+        logger.info(f"madmind {md.get('daemon')} connected (protocol {md.get('protocol')})")
+    except MadmindError as e:
+        logger.warning(f"madmind not available: {e.message}")
+
     # Initialize firewall chains
     logger.info("Initializing firewall chains...")
     await firewall_orchestrator.initialize()

@@ -1,0 +1,300 @@
+//! The unix socket: who may connect, one task per connection, one JSON line
+//! per request.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use madmind_api::{
+    Call, ErrorCode, HealthReply, HealthStatus, HelloReply, MAX_LINE, PROTOCOL_VERSION, Response, parse_request,
+};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{Semaphore, watch};
+use tracing::{debug, info, warn};
+
+/// Connections served at once; the next ones wait.
+const MAX_CONNECTIONS: usize = 64;
+/// A connection idle this long is closed.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Who may talk to madmind: root, plus the uids and gids given on the
+/// command line (the backend's user once it runs unprivileged, MADMIN 2 phase 4).
+#[derive(Debug, Clone, Default)]
+pub struct Access {
+    pub uids: Vec<u32>,
+    pub gids: Vec<u32>,
+}
+
+impl Access {
+    pub fn allows(&self, uid: u32, gid: u32) -> bool {
+        uid == 0 || self.uids.contains(&uid) || self.gids.contains(&gid)
+    }
+}
+
+pub struct Server {
+    listener: UnixListener,
+    path: PathBuf,
+    access: Arc<Access>,
+    started: Instant,
+}
+
+impl Server {
+    /// Bind the socket, replacing a stale one. Mode 0660: the group is the
+    /// directory's (systemd's RuntimeDirectory), the peer check decides.
+    pub fn bind(path: &Path, access: Access) -> Result<Self> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        match std::fs::remove_file(path) {
+            Ok(()) => debug!("stale socket removed"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
+        }
+        let listener = UnixListener::bind(path).with_context(|| format!("binding {}", path.display()))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))
+            .with_context(|| format!("chmod {}", path.display()))?;
+        Ok(Self { listener, path: path.to_path_buf(), access: Arc::new(access), started: Instant::now() })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Serve until `shutdown` turns true.
+    pub async fn run(self, mut shutdown: watch::Receiver<bool>) -> Result<()> {
+        let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        loop {
+            tokio::select! {
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() { break; }
+                }
+                accepted = self.listener.accept() => {
+                    let (stream, _) = match accepted {
+                        Ok(a) => a,
+                        Err(e) => { warn!("accept: {e}"); continue; }
+                    };
+                    let Ok(permit) = slots.clone().acquire_owned().await else { break };
+                    let access = self.access.clone();
+                    let started = self.started;
+                    tokio::spawn(async move {
+                        if let Err(e) = serve(stream, &access, started).await {
+                            debug!("connection closed: {e:#}");
+                        }
+                        drop(permit);
+                    });
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&self.path);
+        Ok(())
+    }
+}
+
+async fn serve(stream: UnixStream, access: &Access, started: Instant) -> Result<()> {
+    let cred = stream.peer_cred().context("peer credentials")?;
+    let (uid, gid) = (cred.uid(), cred.gid());
+    if !access.allows(uid, gid) {
+        warn!(uid, gid, pid = ?cred.pid(), "connection refused: not allowed");
+        return Ok(());
+    }
+    let (read, mut write) = stream.into_split();
+    let mut reader = BufReader::new(read);
+    let mut greeted = false;
+    let mut line = Vec::with_capacity(512);
+    loop {
+        line.clear();
+        let n = match tokio::time::timeout(IDLE_TIMEOUT, read_line(&mut reader, &mut line)).await {
+            Ok(r) => r?,
+            Err(_) => return Ok(()), // idle
+        };
+        let response = match n {
+            None => return Ok(()), // EOF
+            Some(LineRead::TooLong) => {
+                // the rest of the line cannot be trusted: answer and close
+                let resp = Response::err(0, ErrorCode::BadRequest, format!("line longer than {MAX_LINE} bytes"));
+                send(&mut write, &resp).await?;
+                return Ok(());
+            }
+            Some(LineRead::Line) => match std::str::from_utf8(&line) {
+                Ok(text) => handle(text.trim_end_matches(['\r', '\n']), &mut greeted, uid, started),
+                Err(_) => Response::err(0, ErrorCode::BadRequest, "not UTF-8"),
+            },
+        };
+        send(&mut write, &response).await?;
+    }
+}
+
+enum LineRead {
+    Line,
+    TooLong,
+}
+
+/// One line into `buf`, at most MAX_LINE bytes. None at EOF.
+async fn read_line<R: AsyncBufReadExt + Unpin>(reader: &mut R, buf: &mut Vec<u8>) -> Result<Option<LineRead>> {
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(if buf.is_empty() { None } else { Some(LineRead::Line) });
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            if buf.len() + pos > MAX_LINE {
+                return Ok(Some(LineRead::TooLong));
+            }
+            buf.extend_from_slice(&available[..pos]);
+            reader.consume(pos + 1);
+            return Ok(Some(LineRead::Line));
+        }
+        let len = available.len();
+        if buf.len() + len > MAX_LINE {
+            return Ok(Some(LineRead::TooLong));
+        }
+        buf.extend_from_slice(available);
+        reader.consume(len);
+    }
+}
+
+async fn send<W: AsyncWriteExt + Unpin>(write: &mut W, response: &Response) -> Result<()> {
+    let mut out = serde_json::to_vec(response)?;
+    out.push(b'\n');
+    write.write_all(&out).await?;
+    write.flush().await?;
+    Ok(())
+}
+
+fn handle(text: &str, greeted: &mut bool, uid: u32, started: Instant) -> Response {
+    let request = match parse_request(text) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    match request.call {
+        Call::Hello(hello) => {
+            if hello.protocol != PROTOCOL_VERSION {
+                return Response::err(
+                    request.id,
+                    ErrorCode::UnsupportedProtocol,
+                    format!("protocol {} not supported (madmind speaks {PROTOCOL_VERSION})", hello.protocol),
+                );
+            }
+            if !*greeted {
+                info!(uid, client = %hello.client, "client connected");
+            }
+            *greeted = true;
+            Response::ok(
+                request.id,
+                &HelloReply { daemon: env!("CARGO_PKG_VERSION").to_string(), protocol: PROTOCOL_VERSION },
+            )
+        }
+        Call::Health => Response::ok(
+            request.id,
+            &HealthReply { status: HealthStatus::Ok, uptime_s: started.elapsed().as_secs(), pid: std::process::id() },
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    fn me() -> Access {
+        Access { uids: vec![current_uid()], gids: vec![] }
+    }
+
+    fn current_uid() -> u32 {
+        std::fs::metadata("/proc/self").map(|m| std::os::unix::fs::MetadataExt::uid(&m)).unwrap_or(0)
+    }
+
+    async fn start(access: Access) -> (tempfile::TempDir, PathBuf, watch::Sender<bool>) {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let path = dir.path().join("m.sock");
+        let server = Server::bind(&path, access).unwrap_or_else(|e| panic!("bind: {e}"));
+        let (tx, rx) = watch::channel(false);
+        tokio::spawn(server.run(rx));
+        (dir, path, tx)
+    }
+
+    async fn exchange(path: &Path, lines: &[&str]) -> Vec<serde_json::Value> {
+        let stream = UnixStream::connect(path).await.unwrap_or_else(|e| panic!("connect: {e}"));
+        let (read, mut write) = stream.into_split();
+        let mut reader = BufReader::new(read);
+        let mut out = Vec::new();
+        for l in lines {
+            let _ = write.write_all(format!("{l}\n").as_bytes()).await;
+            let mut resp = String::new();
+            let _ = reader.read_line(&mut resp).await;
+            out.push(serde_json::from_str(&resp).unwrap_or(serde_json::Value::Null));
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn hello_then_health() {
+        let (_d, path, _tx) = start(me()).await;
+        let r = exchange(
+            &path,
+            &[r#"{"id":1,"method":"hello","params":{"client":"test","protocol":1}}"#, r#"{"id":2,"method":"health"}"#],
+        )
+        .await;
+        assert_eq!(r[0]["id"], 1);
+        assert_eq!(r[0]["result"]["protocol"], 1);
+        assert_eq!(r[1]["id"], 2);
+        assert_eq!(r[1]["result"]["status"], "ok");
+    }
+
+    #[tokio::test]
+    async fn wrong_protocol_refused() {
+        let (_d, path, _tx) = start(me()).await;
+        let r = exchange(&path, &[r#"{"id":5,"method":"hello","params":{"client":"t","protocol":99}}"#]).await;
+        assert_eq!(r[0]["error"]["code"], "unsupported_protocol");
+    }
+
+    #[tokio::test]
+    async fn bad_lines_answered_connection_kept() {
+        let (_d, path, _tx) = start(me()).await;
+        let r = exchange(&path, &["{", r#"{"id":4,"method":"nope"}"#, r#"{"id":6,"method":"health"}"#]).await;
+        assert_eq!(r[0]["error"]["code"], "bad_request");
+        assert_eq!(r[1]["id"], 4);
+        assert_eq!(r[1]["error"]["code"], "bad_request");
+        assert_eq!(r[2]["result"]["status"], "ok");
+    }
+
+    #[tokio::test]
+    async fn too_long_line_closes() {
+        let (_d, path, _tx) = start(me()).await;
+        let stream = UnixStream::connect(&path).await.unwrap_or_else(|e| panic!("connect: {e}"));
+        let (mut read, mut write) = stream.into_split();
+        let big = vec![b'a'; MAX_LINE + 10];
+        let _ = write.write_all(&big).await;
+        let _ = write.write_all(b"\n").await;
+        let mut out = String::new();
+        let _ = read.read_to_string(&mut out).await;
+        assert!(out.contains("bad_request"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn stranger_refused() {
+        // only root and uid 4242 (not us, unless the tests run as root)
+        if current_uid() == 0 {
+            return;
+        }
+        let (_d, path, _tx) = start(Access { uids: vec![4242], gids: vec![] }).await;
+        let stream = UnixStream::connect(&path).await.unwrap_or_else(|e| panic!("connect: {e}"));
+        let (mut read, mut write) = stream.into_split();
+        let _ = write.write_all(b"{\"id\":1,\"method\":\"health\"}\n").await;
+        let mut out = String::new();
+        let _ = read.read_to_string(&mut out).await;
+        assert!(out.is_empty(), "{out}");
+    }
+
+    #[test]
+    fn access_rules() {
+        let a = Access { uids: vec![10], gids: vec![20] };
+        assert!(a.allows(0, 999));
+        assert!(a.allows(10, 999));
+        assert!(a.allows(999, 20));
+        assert!(!a.allows(999, 999));
+    }
+}

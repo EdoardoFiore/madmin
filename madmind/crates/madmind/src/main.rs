@@ -1,0 +1,149 @@
+//! madmind: MADMIN's privileged reconciler (MADMIN 2, docs/madmin2/architettura.md).
+//!
+//! Phase 1: the socket, protocol negotiation and health. Firewall, network,
+//! VPN and services move here in the next phases.
+
+mod server;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::{Context, Result, bail};
+use madmind_api::{PROTOCOL_VERSION, SOCKET_PATH};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::sync::watch;
+use tracing::{error, info};
+
+const USAGE: &str = "\
+usage: madmind serve  [--socket PATH] [--allow-uid UID]... [--allow-gid GID]...
+       madmind health [--socket PATH]
+       madmind schema
+       madmind --version";
+
+struct Args {
+    command: String,
+    socket: PathBuf,
+    access: server::Access,
+}
+
+fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args> {
+    let command = argv.next().unwrap_or_default();
+    let mut args = Args { command, socket: PathBuf::from(SOCKET_PATH), access: server::Access::default() };
+    while let Some(flag) = argv.next() {
+        let mut value = || argv.next().with_context(|| format!("{flag} needs a value"));
+        match flag.as_str() {
+            "--socket" => args.socket = PathBuf::from(value()?),
+            "--allow-uid" => args.access.uids.push(value()?.parse().context("--allow-uid: not a number")?),
+            "--allow-gid" => args.access.gids.push(value()?.parse().context("--allow-gid: not a number")?),
+            other => bail!("unknown option {other}"),
+        }
+    }
+    Ok(args)
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args(std::env::args().skip(1)) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("madmind: {e:#}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match args.command.as_str() {
+        "--version" | "version" => {
+            println!("madmind {} (protocol {PROTOCOL_VERSION})", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        "schema" => {
+            println!("{:#}", madmind_api::schema());
+            ExitCode::SUCCESS
+        }
+        "serve" | "health" => {
+            let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("madmind: runtime: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let result =
+                if args.command == "serve" { runtime.block_on(serve(args)) } else { runtime.block_on(health(args)) };
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("madmind: {e:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+async fn serve(args: Args) -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .without_time() // journald adds it
+        .with_ansi(false)
+        .with_target(false)
+        .init();
+
+    let server = server::Server::bind(&args.socket, args.access)?;
+    info!(socket = %server.path().display(), protocol = PROTOCOL_VERSION, "madmind {} ready", env!("CARGO_PKG_VERSION"));
+    let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
+
+    let (tx, rx) = watch::channel(false);
+    tokio::spawn(async move {
+        wait_for_signal().await;
+        let _ = sd_notify::notify(&[sd_notify::NotifyState::Stopping]);
+        let _ = tx.send(true);
+    });
+    if let Err(e) = server.run(rx).await {
+        error!("{e:#}");
+        return Err(e);
+    }
+    info!("madmind stopped");
+    Ok(())
+}
+
+async fn wait_for_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    match (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) {
+        (Ok(mut term), Ok(mut int)) => {
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = int.recv() => {}
+            }
+        }
+        _ => {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+}
+
+/// `madmind health`: exit 0 when the running daemon answers ok (updater, e2e).
+async fn health(args: Args) -> Result<()> {
+    let call = async {
+        let stream = UnixStream::connect(&args.socket)
+            .await
+            .with_context(|| format!("connecting to {}", args.socket.display()))?;
+        let (read, mut write) = stream.into_split();
+        write.write_all(b"{\"id\":1,\"method\":\"health\"}\n").await?;
+        let mut line = String::new();
+        BufReader::new(read).read_line(&mut line).await?;
+        let reply: serde_json::Value = serde_json::from_str(&line).context("reply is not JSON")?;
+        if reply["result"]["status"] != "ok" {
+            bail!("unhealthy: {}", line.trim());
+        }
+        println!("{}", line.trim());
+        Ok(())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), call).await.context("no answer within 5s")?
+}

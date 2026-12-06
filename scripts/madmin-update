@@ -487,6 +487,17 @@ def healthy() -> bool:
         return False
 
 
+def madmind_healthy() -> bool:
+    """madmind answers, when the current release has it (MADMIN 2)."""
+    binary = os.path.join(CURRENT, "native", "madmind")
+    if not os.path.exists(binary):
+        return True
+    try:
+        return subprocess.run([binary, "health"], capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def enrolled() -> bool:
     state = read_json(f"{DATA}/manager/state.json")
     return bool(state) and not state.get("revoked")
@@ -501,7 +512,7 @@ def health_gate(release_id: str, deadline: float, need_manager: bool) -> None:
     while time.monotonic() < end:
         if restarts() - restarts0 >= 3:
             raise UpdateError("service restarting in a loop (does not start)")
-        ok = unit_active() and healthy()
+        ok = unit_active() and healthy() and madmind_healthy()
         stable_since = (stable_since or time.monotonic()) if ok else None
         confirmed = not need_manager or _read(CONFIRM) == release_id
         if ok and confirmed and time.monotonic() - stable_since >= 20:
@@ -512,6 +523,8 @@ def health_gate(release_id: str, deadline: float, need_manager: bool) -> None:
         what.append("service not active")
     elif not healthy():
         what.append("/api/health not answering")
+    elif not madmind_healthy():
+        what.append("madmind not answering")
     if need_manager and _read(CONFIRM) != release_id:
         what.append("no confirmation from the manager")
     raise UpdateError(f"not healthy within {int(deadline)}s: {', '.join(what) or 'unstable'}")
@@ -1075,6 +1088,25 @@ def cmd_rebuild_venv(args) -> None:
         os.close(fd)
 
 
+def build_madmind(src: str, target: str) -> None:
+    """madmind from the checkout (cargo of the distribution, crates pinned by
+    Cargo.lock) into <release>/native/madmind. A signed release carries it
+    already built (build-release.sh)."""
+    manifest = os.path.join(src, "madmind", "Cargo.toml")
+    if not os.path.exists(manifest):
+        return
+    cache = "/var/cache/madmin"
+    env = dict(os.environ, CARGO_HOME=f"{cache}/cargo", CARGO_TARGET_DIR=f"{cache}/madmind-target")
+    os.makedirs(cache, mode=0o700, exist_ok=True)
+    r = subprocess.run(["cargo", "build", "--release", "--locked", "--manifest-path", manifest],
+                       env=env, capture_output=True, text=True, timeout=3600)
+    if r.returncode != 0:
+        raise UpdateError(f"madmind build failed:\n{r.stderr[-3000:]}")
+    os.makedirs(f"{target}/native", mode=0o755, exist_ok=True)
+    shutil.copy2(f"{cache}/madmind-target/release/madmind", f"{target}/native/madmind")
+    os.chmod(f"{target}/native/madmind", 0o755)
+
+
 def cmd_bootstrap(args) -> None:
     """First install from a checkout (setup-madmin.sh): the code of the
     checkout and a venv from PyPI pinned by requirements.lock. No signature:
@@ -1101,6 +1133,7 @@ def cmd_bootstrap(args) -> None:
         timeout=600)
     run([f"{target}/venv/bin/pip", "install", "-q", "-r", f"{target}/requirements-all.txt",
          "-c", f"{target}/backend/requirements.lock"], timeout=1800)
+    build_madmind(src, target)
     write_json(f"{target}/manifest.json", {"format": 1, "version": version, "build": args.build or "dev",
                                            "release_id": rid, "layout": LAYOUT, "os": [os_id()],
                                            "created": now_iso()})

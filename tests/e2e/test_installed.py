@@ -10,6 +10,7 @@ import time
 import pytest
 
 import json
+import subprocess
 
 from madmin_client import login, request, restart_madmin, sh, upload, wait_healthy
 
@@ -54,9 +55,26 @@ def smoke(token):
 
 # -- install ---------------------------------------------------------------
 
-@pytest.mark.parametrize("unit", ["madmin", "nginx", "postgresql"])
+@pytest.mark.parametrize("unit", ["madmin", "madmind", "nginx", "postgresql"])
 def test_unit_active(unit):
     assert sh("systemctl", "is-active", unit, check=False).stdout.strip() == "active"
+
+
+def test_madmind_answers():
+    """madmind (MADMIN 2) runs, answers on its socket, and the backend sees it."""
+    out = sh("/opt/madmin/current/native/madmind", "health").stdout
+    assert '"status":"ok"' in out, out
+    mode = sh("stat", "-c", "%a %U", "/run/madmind/madmind.sock").stdout.split()
+    assert mode == ["660", "root"], mode
+    status, info = request("GET", "/api/system/madmind", token=login())
+    assert status == 200 and info["available"] is True, info
+
+
+def test_madmind_refuses_other_users():
+    """Only root (and the uids/gids given to it) may talk to madmind."""
+    res = subprocess.run(["sudo", "-n", "-u", "nobody", "/opt/madmin/current/native/madmind", "health"],
+                         capture_output=True, text=True)
+    assert res.returncode != 0
 
 
 def test_health():

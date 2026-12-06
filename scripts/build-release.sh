@@ -66,6 +66,13 @@ echo "Building MADMIN $RELEASE_ID for $OS_ID"
 # Code: committed files only
 git -c safe.directory="$PROJECT_DIR" archive HEAD backend frontend scripts | tar -x -C "$STAGE"
 
+# madmind, built here for this OS (the distribution's cargo, crates pinned by
+# Cargo.lock): the instance never compiles a signed release
+if [ -f madmind/Cargo.toml ]; then
+    CARGO_TARGET_DIR="$WORK/madmind-target" cargo build --release --locked --manifest-path madmind/Cargo.toml
+    install -D -m 0755 "$WORK/madmind-target/release/madmind" "$STAGE/native/madmind"
+fi
+
 # Wheels: core requirements and every module's pip dependencies, pinned by
 # requirements.lock, so an update never depends on PyPI
 python3 - "$STAGE/backend" > "$WORK/requirements.txt" <<'PY'

@@ -1,0 +1,193 @@
+//! Wire protocol between the MADMIN backend and madmind.
+//!
+//! One JSON object per line over the unix socket (`/run/madmind/madmind.sock`).
+//! The client opens a connection, sends `hello` with the protocol version it
+//! speaks, then any number of calls; every request carries an `id` that the
+//! response repeats.
+//!
+//! ```text
+//! -> {"id":1,"method":"hello","params":{"client":"madmin 2.5.0","protocol":1}}
+//! <- {"id":1,"result":{"daemon":"0.1.0","protocol":1}}
+//! -> {"id":2,"method":"health"}
+//! <- {"id":2,"result":{"status":"ok","uptime_s":12,"pid":801}}
+//! ```
+//!
+//! Unknown methods, unknown fields and malformed lines are answered with an
+//! error, never ignored. `backend/core/madmind/client.py` is the Python side;
+//! `madmind schema` prints the JSON Schema of this file.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Version of this protocol. A client speaking another one is refused at hello.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Longest request line accepted, newline excluded.
+pub const MAX_LINE: usize = 1 << 20;
+
+/// Default socket path.
+pub const SOCKET_PATH: &str = "/run/madmind/madmind.sock";
+
+/// A request: an id chosen by the client and the call.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Request {
+    pub id: u64,
+    #[serde(flatten)]
+    pub call: Call,
+}
+
+/// The calls madmind answers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "method", content = "params", rename_all = "snake_case")]
+pub enum Call {
+    /// First call of a connection: protocol negotiation.
+    Hello(Hello),
+    /// Liveness, allowed before hello (probes, the updater's health gate).
+    Health,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Hello {
+    /// Who is calling, for the log (e.g. "madmin 2.5.0").
+    pub client: String,
+    pub protocol: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HelloReply {
+    /// madmind's own version.
+    pub daemon: String,
+    pub protocol: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HealthReply {
+    pub status: HealthStatus,
+    pub uptime_s: u64,
+    pub pid: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HealthStatus {
+    Ok,
+    Degraded,
+}
+
+/// A response: `result` or `error`, never both.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Response {
+    /// The request's id; 0 when the request could not be read.
+    pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ApiError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ApiError {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    /// Not JSON, not a known call, wrong fields, line too long.
+    BadRequest,
+    /// Hello with another protocol version.
+    UnsupportedProtocol,
+    /// A call other than hello/health before hello.
+    HelloRequired,
+    Internal,
+}
+
+impl Response {
+    pub fn ok<T: Serialize>(id: u64, result: &T) -> Self {
+        match serde_json::to_value(result) {
+            Ok(value) => Self { id, result: Some(value), error: None },
+            Err(e) => Self::err(id, ErrorCode::Internal, format!("reply not serializable: {e}")),
+        }
+    }
+
+    pub fn err(id: u64, code: ErrorCode, message: impl Into<String>) -> Self {
+        Self { id, result: None, error: Some(ApiError { code, message: message.into() }) }
+    }
+}
+
+/// Parse one request line. The error is the response to send back.
+pub fn parse_request(line: &str) -> Result<Request, Response> {
+    // The id first, so that a request with a bad call is answered with its id
+    let id = serde_json::from_str::<serde_json::Value>(line)
+        .ok()
+        .and_then(|v| v.get("id").and_then(serde_json::Value::as_u64))
+        .unwrap_or(0);
+    serde_json::from_str::<Request>(line)
+        .map_err(|e| Response::err(id, ErrorCode::BadRequest, format!("invalid request: {e}")))
+}
+
+/// JSON Schema of the requests and responses (`madmind schema`).
+pub fn schema() -> serde_json::Value {
+    serde_json::json!({
+        "protocol": PROTOCOL_VERSION,
+        "request": schemars::schema_for!(Request),
+        "response": schemars::schema_for!(Response),
+        "replies": {
+            "hello": schemars::schema_for!(HelloReply),
+            "health": schemars::schema_for!(HealthReply),
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hello_round_trip() {
+        let req = Request { id: 7, call: Call::Hello(Hello { client: "t".into(), protocol: 1 }) };
+        let line = serde_json::to_string(&req).unwrap_or_default();
+        assert_eq!(line, r#"{"id":7,"method":"hello","params":{"client":"t","protocol":1}}"#);
+        assert_eq!(parse_request(&line), Ok(req));
+    }
+
+    #[test]
+    fn health_without_params() {
+        assert_eq!(parse_request(r#"{"id":2,"method":"health"}"#), Ok(Request { id: 2, call: Call::Health }));
+    }
+
+    #[test]
+    fn unknown_method_keeps_the_id() {
+        let err = parse_request(r#"{"id":9,"method":"rm_rf"}"#).err();
+        let err = err.and_then(|r| r.error.map(|e| (r.id, e.code)));
+        assert_eq!(err, Some((9, ErrorCode::BadRequest)));
+    }
+
+    #[test]
+    fn unknown_field_refused() {
+        let line = r#"{"id":3,"method":"hello","params":{"client":"t","protocol":1,"admin":true}}"#;
+        assert!(parse_request(line).is_err());
+    }
+
+    #[test]
+    fn garbage_gets_id_zero() {
+        let resp = parse_request("not json").err();
+        assert_eq!(resp.map(|r| r.id), Some(0));
+    }
+
+    #[test]
+    fn response_has_result_or_error() {
+        let ok = serde_json::to_string(&Response::ok(1, &HealthStatus::Ok)).unwrap_or_default();
+        assert_eq!(ok, r#"{"id":1,"result":"ok"}"#);
+        let err = serde_json::to_string(&Response::err(2, ErrorCode::HelloRequired, "x")).unwrap_or_default();
+        assert_eq!(err, r#"{"id":2,"error":{"code":"hello_required","message":"x"}}"#);
+    }
+
+    #[test]
+    fn schema_lists_the_calls() {
+        let text = schema().to_string();
+        assert!(text.contains("hello") && text.contains("health"));
+    }
+}

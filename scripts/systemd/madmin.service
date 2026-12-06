@@ -1,7 +1,7 @@
 [Unit]
 Description=MADMIN Backend (FastAPI)
-Wants=network-online.target postgresql.service
-After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service madmind.service
+After=network-online.target postgresql.service madmind.service
 
 [Service]
 # READY=1 once startup is done; watchdog pings come from the event loop, so a

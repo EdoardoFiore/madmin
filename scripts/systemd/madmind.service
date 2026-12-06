@@ -1,0 +1,48 @@
+[Unit]
+Description=MADMIN privileged reconciler (madmind)
+Documentation=file:///opt/madmin/current/docs/madmin2/architettura.md
+# Started and stopped with MADMIN (an update restarts both on the new
+# release). From phase 2 it starts on its own, before the network.
+PartOf=madmin.service
+Before=madmin.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/opt/madmin/current/native/madmind serve --socket /run/madmind/madmind.sock
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+# The socket lives here: 0750, root only until the backend runs unprivileged
+RuntimeDirectory=madmind
+RuntimeDirectoryMode=0750
+Environment=RUST_LOG=info
+
+# Root, but it touches nothing yet: everything not needed for a unix socket
+# is taken away. Each phase opens only what its subsystem needs.
+User=root
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

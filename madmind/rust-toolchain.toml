@@ -1,0 +1,4 @@
+# The rustc of Ubuntu 26.04 (1.93.1): releases are built there, CI uses the same
+[toolchain]
+channel = "1.93"
+components = ["rustfmt", "clippy"]

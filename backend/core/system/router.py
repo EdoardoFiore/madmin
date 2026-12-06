@@ -128,6 +128,20 @@ async def get_uptime(
     return system_service.get_uptime()
 
 
+@router.get("/madmind")
+async def get_madmind_status(
+    _user: User = Depends(require_permission("settings.view")),
+):
+    """madmind (MADMIN 2's privileged reconciler): running and answering."""
+    from core.madmind import MadmindError, get_client
+
+    try:
+        health = await get_client().health()
+        return {"available": True, **health}
+    except MadmindError as e:
+        return {"available": False, "error": e.message}
+
+
 @router.get("/network")
 async def get_network_traffic(
     _user: User = Depends(get_current_user)

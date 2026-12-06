@@ -1,0 +1,31 @@
+# cargo deny check (CI): known vulnerabilities, licenses, sources
+[graph]
+all-features = true
+
+[advisories]
+# every RustSec advisory fails the build; a waiver needs a reason here
+ignore = []
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+# our own crates are unpublished (publish = false): not checked
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
