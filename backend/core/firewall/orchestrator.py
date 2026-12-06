@@ -66,6 +66,12 @@ def effective_to_destination(rule, obj_value: Optional[str] = None) -> Optional[
     return rule.to_destination
 
 
+def translated_port(dest_port: Optional[str]) -> Optional[str]:
+    """A DNAT target's port ("80" or "8000-8010") as a match port spec: a
+    range is written 8000:8010 in --dport (and in ports.parse_port_spec)."""
+    return dest_port.replace("-", ":") if dest_port else dest_port
+
+
 def dnat_forward_fields(rule, to_destination: Optional[str] = None) -> Dict[str, Optional[str]]:
     """
     Compute the FORWARD ACCEPT match for a DNAT rule's companion forward.
@@ -84,7 +90,7 @@ def dnat_forward_fields(rule, to_destination: Optional[str] = None) -> Dict[str,
         "protocol": rule.protocol,
         "source": rule.source,
         "destination": dest_ip,
-        "port": dest_port or rule.port,
+        "port": translated_port(dest_port) or rule.port,
         "in_interface": rule.in_interface,
     }
 
@@ -123,7 +129,7 @@ def dnat_input_fields(rule, to_destination: Optional[str] = None) -> Dict[str, O
     dest_ip, dest_port = iptables.split_ip_port(to_destination if to_destination is not None else rule.to_destination)
     return {
         "protocol": rule.protocol,
-        "port": dest_port or rule.port,
+        "port": translated_port(dest_port) or rule.port,
         "source": rule.source,
         "destination": dest_ip,
         "in_interface": rule.in_interface,
@@ -216,7 +222,7 @@ def hairpin_masq_fields(rule, to_destination: Optional[str] = None) -> Dict[str,
     return {
         "protocol": rule.protocol,
         "destination": dest_ip,
-        "port": dest_port or rule.port,
+        "port": translated_port(dest_port) or rule.port,
     }
 
 
@@ -1572,7 +1578,7 @@ class FirewallOrchestrator:
                 continue
 
             dest_ip, dest_port = iptables.split_ip_port(target)
-            int_port = dest_port or rule.port
+            int_port = translated_port(dest_port) or rule.port
 
             eff = eff_map.get(rule.id)
             eff_dest = eff[1] if (eff and eff[1] is not None) else rule.destination
