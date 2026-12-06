@@ -8,6 +8,14 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.3.0] - 2026-12-06
+
+### Changed
+- Firewall, FortiGate style: Source and Destination of policies, port forwards and advanced rules take address objects and groups only. A "+" beside each field creates a missing object in a modal stacked on the editor: the rule being edited is kept and the new object is selected at once (and listed in the other direction too). The "Select entries" side panel is gone; the policy editor is narrower.
+- A rule written with an address (older versions, the API) keeps it: the editor shows it apart, with a shortcut to make it an object, and saving from the policy editor turns it into one (reusing an object with the same value). The advanced editor offers the IP / CIDR mode only for such rules. The backend still accepts written addresses (API, backups, manager); madmind's schema will decide in Phase 2.
+- Address picker: an FQDN shows the addresses it resolves to, a group its members.
+- iptables previews (advanced editor, full ruleset) use the Tabler 1.8 code block, with a copy button.
+
 ## [2.2.0] - 2026-12-06
 
 ### Added
