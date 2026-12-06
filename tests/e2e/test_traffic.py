@@ -1,5 +1,4 @@
-"""Real traffic through the firewall, on the engine in use
-(MADMIN_E2E_ENGINE: iptables, nftables; the workflow runs this file on both).
+"""Real traffic through the firewall (nftables, loaded by madmind).
 
 Two network namespaces hang off the machine on veth pairs:
 
@@ -8,7 +7,6 @@ Two network namespaces hang off the machine on veth pairs:
 wan has no route back to 10.77.1.0/24: a reply from wan reaches lan only
 when the machine NATs it. The servers answer with the client address they see.
 """
-import os
 import subprocess
 import time
 
@@ -16,7 +14,6 @@ import pytest
 
 from madmin_client import login, request, sh, wait_healthy
 
-ENGINE = os.environ.get("MADMIN_E2E_ENGINE", "iptables").replace("-again", "")
 LAN, WAN = "10.77.1.1", "10.77.2.1"
 LAN_HOST, WAN_HOST = "10.77.1.2", "10.77.2.2"
 
@@ -96,13 +93,8 @@ def delete_rule(token, rule):
 
 def test_engine_in_use(token):
     status, out = request("GET", "/api/firewall/engine", token=token)
-    assert status == 200 and out["engine"] == ENGINE, out
-    if ENGINE == "nftables":
-        assert out["nftables"]["loaded"] and out["nftables"]["managed"], out
-        assert not sh("iptables-save", check=False).stdout.count(":MADMIN_INPUT"), "iptables still has MADMIN"
-    else:
-        assert "MADMIN_INPUT" in sh("iptables-save", "-t", "filter").stdout
-        assert sh("nft", "list", "table", "inet", "madmin", check=False).returncode != 0
+    assert status == 200 and out["engine"] == "nftables", out
+    assert out["nftables"]["loaded"] and out["nftables"]["managed"], out
 
 
 def test_input_closed_then_opened(token):

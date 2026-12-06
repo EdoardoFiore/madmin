@@ -3,7 +3,7 @@ MADMIN shared input validators.
 
 Values typed in the UI end up in config files read by root daemons
 (swanctl.conf, named.conf, zone files, dhcpd.conf, .ovpn profiles) or in
-iptables arguments. In those formats a newline, a quote, a brace or a ';'
+the nft ruleset. In those formats a newline, a quote, a brace or a ';'
 starts a directive of the caller's choosing, so each value is checked against
 the grammar of what it is (an IP, a hostname, a port…) rather than escaped
 after the fact. Every helper returns the normalised value or raises
@@ -130,9 +130,9 @@ RULE_PROTOCOLS = ("tcp", "udp", "icmp", "all")
 class ModuleRuleValidators(SQLModel):
     """
     Validators for the rule schemas of the VPN modules (OpenVPN/WireGuard group
-    rules, strongSwan child-SA rules). Their fields go straight into iptables
-    argv: a bad value was not an injection, but iptables rejected the rule,
-    run_safe swallowed the error, and a rule shown as saved was never applied.
+    rules, strongSwan child-SA rules). Their fields go into the module's
+    firewall IR: a bad value is refused here, at save time, instead of
+    leaving the rule out of the ruleset (or the module's chain empty) later.
     """
 
     @field_validator('action', mode='before', check_fields=False)

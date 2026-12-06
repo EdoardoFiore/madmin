@@ -541,7 +541,7 @@ async def update_management_port(
     WARNING: This will disconnect the current session.
     """
     from core.firewall import mgmt_access
-    from core.firewall.iptables import IptablesError
+    from core.firewall.naming import FirewallError
     from core.firewall.orchestrator import firewall_orchestrator
 
     touches_firewall = bool(data.clone_rule_ids or data.create_rule or data.old_rules == "disable")
@@ -572,7 +572,7 @@ async def update_management_port(
         if created:
             await firewall_orchestrator.apply_rules(session)
         await session.commit()
-    except IptablesError as e:
+    except FirewallError as e:
         await session.rollback()
         raise HTTPException(status_code=400, detail=f"Regole firewall non applicate, porta invariata: {e}")
 
@@ -594,7 +594,7 @@ async def update_management_port(
         try:
             await firewall_orchestrator.apply_rules(session)
             await session.commit()
-        except IptablesError as e:
+        except FirewallError as e:
             await session.rollback()
             notes.append(f"Regole della porta precedente non modificate: {e}")
     return {"status": "success", "message": f"Port changed to {data.port}. Service reloaded.",

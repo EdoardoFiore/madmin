@@ -8,7 +8,7 @@ import json
 import os
 from pydantic_settings import BaseSettings
 from pydantic import Field, field_validator
-from typing import List, Literal
+from typing import List
 from functools import lru_cache
 
 # Versione MADMIN (usata per export/import config cross-versione)
@@ -101,18 +101,10 @@ class Settings(BaseSettings):
         )
     )
     
-    # Firewall engine during the move to nftables (MADMIN 2 phase 2): until
-    # 2.10.0 the ruleset is always loaded with iptables and nftables is only
-    # compiled for the preview; the switch goes away in 2.11.0
-    firewall_engine: Literal["iptables", "nftables"] = Field(
-        default="iptables",
-        description="Firewall engine (FIREWALL_ENGINE): iptables or nftables",
-    )
-
     # Feature flags
     mock_iptables: bool = Field(
         default=False,
-        description="Mock iptables commands (for development)"
+        description="Mock firewall and network commands, no madmind (for development)"
     )
     
     @property
@@ -127,6 +119,9 @@ class Settings(BaseSettings):
         env_file = (os.path.join(INSTALL_ROOT, "etc", "madmin.env"), ".env")
         env_file_encoding = "utf-8"
         case_sensitive = False
+        # A setting that no longer exists (FIREWALL_ENGINE up to 2.10) left in
+        # the env file must not stop MADMIN from starting
+        extra = "ignore"
 
 
 @lru_cache()

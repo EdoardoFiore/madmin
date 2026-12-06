@@ -19,7 +19,7 @@ wireguard/
 ├── __init__.py          # Module metadata (name, version, permissions)
 ├── models.py            # Database models (WgInstance, WgClient, WgGroup, etc.)
 ├── router.py            # FastAPI routes
-├── service.py           # Business logic & iptables management
+├── service.py           # Business logic
 └── static/
     └── views/
         ├── main.js      # Instance listing and management
@@ -183,7 +183,7 @@ curl -X POST /api/modules/wireguard/instances/wg_office/groups/wg_office_restric
 ## 📋 Requirements
 
 - Linux with WireGuard kernel module
-- Root access (for iptables and wg commands)
+- Root access (for wg commands)
 - `wg` and `wg-quick` utilities installed
 
 ```bash
@@ -207,11 +207,11 @@ systemctl status wg-quick@wg_instance
 
 ### Firewall rules not applied
 ```bash
-# View current iptables rules
-iptables -L -n -v
+# View the loaded ruleset (table inet madmin)
+nft list table inet madmin
 
-# Check specific chains
-iptables -L MOD_WG_FORWARD -n -v
+# Check the module chain
+nft list chain inet madmin mod_wg_forward
 ```
 
 ### Client can't connect
@@ -221,7 +221,7 @@ iptables -L MOD_WG_FORWARD -n -v
 
 ## 🔗 Core Integration
 
-- Uses `core.firewall.iptables` for chain management and per-group firewall rules
+- Its firewall (chains, per-group rules) is built by `hooks/firewall_ir.py` into the core's nftables ruleset
 - Uses `core.firewall.orchestrator` for chain registration
 - Uses `core.auth.dependencies.require_permission()` for API access control
 - Uses `core.database.get_session` for async database sessions

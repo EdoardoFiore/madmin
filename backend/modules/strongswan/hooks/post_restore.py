@@ -88,6 +88,6 @@ async def run(session: AsyncSession):
 
     # Config files of tunnels that no longer exist in the restored DB would keep
     # resurrecting their connections at every reload.
-    await service.prune_orphan_firewall_objects(session)
+    await service.prune_orphan_configs(session)
 
     logger.info(f"strongSwan post_restore complete: {len(tunnels)} tunnels regenerated")

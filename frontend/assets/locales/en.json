@@ -462,13 +462,13 @@
         "outInterface": "Interface Out",
         "connectionState": "Connection State",
         "rateLimit": "Rate Limit",
-        "rateLimitHint": "Limit connections (iptables -m limit)",
+        "rateLimitHint": "Limit connections (nft limit rate)",
         "burst": "Burst",
         "enabledLabel": "Enabled",
         "ruleActive": "Rule active",
         "comment": "Comment",
         "commentPlaceholder": "Rule description",
-        "iptablesPreview": "iptables Command Preview",
+        "rulePreview": "nftables preview of the rule",
         "dropInfo": "To <strong>immediately</strong> close already established connections that would be blocked, first position the rule in the correct position, then use the <strong><i class=\"ti ti-plug-x\"></i> Terminate sessions</strong> button on the row.",
         "importRules": "Import Firewall Rules",
         "importFile": "Configuration file (JSON)",
@@ -544,9 +544,9 @@
             "natException": "none: Advanced NAT rule {rule} exempts it before the port forwards"
         },
         "preview": {
-            "button": "iptables preview",
-            "title": "iptables ruleset preview",
-            "intro": "The lines MADMIN loads with iptables-restore, generated from the current rules and split by table, and the same ruleset for nftables (MADMIN 2). Nothing is applied.",
+            "button": "Ruleset preview",
+            "title": "nftables ruleset preview",
+            "intro": "The script madmind loads (table inet madmin), compiled from the current rules and the active modules. Nothing is applied.",
             "filter": "Filter lines (chain, port, rule id…)",
             "noLines": "No lines generated.",
             "nftTitle": "nftables · table inet madmin (compiled by madmind)"

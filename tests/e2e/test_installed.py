@@ -13,7 +13,7 @@ import json
 import re
 import subprocess
 
-from madmin_client import login, request, restart_madmin, sh, upload, wait_healthy
+from madmin_client import login, request, restart_madmin, sh, upload, wait_for, wait_healthy
 
 MODULES = ["dns", "dhcp", "wireguard", "openvpn", "strongswan", "reverseproxy"]
 
@@ -25,6 +25,20 @@ SKIP_PARTS = ("stream", "download", "export", "logout", "/qr", "/ws", "/manager-
 def token():
     wait_healthy()
     return login()
+
+
+def input_chain():
+    return sh("nft", "list", "chain", "inet", "madmin", "input").stdout
+
+
+def input_rules():
+    """The rule lines of the input chain, in order (counters dropped)."""
+    out = []
+    for line in input_chain().splitlines():
+        text = re.sub(r"counter packets \d+ bytes \d+ ", "", line.strip())
+        if text and not text.startswith(("table ", "chain ", "type ", "}", "policy ")):
+            out.append(f" {text} ")
+    return out
 
 
 # 400 by design on a fresh install (nothing configured yet)
@@ -106,7 +120,7 @@ def test_smoke_core(token):
 def test_firewall_apply(token):
     status, out = request("POST", "/api/firewall/apply", token=token)
     assert status == 200, out
-    rules = sh("iptables", "-S", "MADMIN_INPUT").stdout
+    rules = input_chain()
     assert "7443" in rules, rules
 
 
@@ -124,10 +138,8 @@ def test_firewall_object_and_policy(token):
     assert status in (200, 201), rule
     status, out = request("POST", "/api/firewall/apply", token=token)
     assert status == 200, out
-    saved = sh("iptables-save", "-t", "filter").stdout
-    assert "443" in saved and "match-set" in saved, saved[-2000:]
-    status, out = request("GET", "/api/firewall/preview", token=token)
-    assert status == 200 and out["tables"], out
+    table = sh("nft", "list", "table", "inet", "madmin").stdout
+    assert "dport 443" in table and "@ao_" in table and "10.66.0.0/24" in table, table[-2000:]
     request("DELETE", f"/api/firewall/rules/{rule['id']}", token=token)
     request("DELETE", f"/api/firewall/addresses/{obj['id']}", token=token)
 
@@ -159,13 +171,14 @@ def test_imported_written_address_becomes_object(token):
 
 
 def test_input_builtins():
-    """MADMIN_INPUT: established, loopback, ..., implicit drop; the app always reaches itself."""
-    lines = [l for l in sh("iptables", "-S", "MADMIN_INPUT").stdout.splitlines() if l.startswith("-A")]
+    """input: the jumps (gateway, modules), established, loopback, ..., implicit
+    drop; the app always reaches itself."""
+    lines = [l for l in input_rules() if not l.startswith(" jump ")]
     assert "MADMIN_BUILTIN_ESTABLISHED" in lines[0], lines
-    assert "-i lo" in lines[1] and "MADMIN_BUILTIN_LOOPBACK" in lines[1] and lines[1].endswith("-j ACCEPT"), lines
-    assert "MADMIN_INPUT_IMPLICIT_DENY" in lines[-1] and lines[-1].endswith("-j DROP"), lines
+    assert 'iifname "lo"' in lines[1] and "MADMIN_BUILTIN_LOOPBACK" in lines[1] and " accept " in lines[1], lines
+    assert "MADMIN_INPUT_IMPLICIT_DENY" in lines[-1] and " drop " in lines[-1], lines
     # the defaults no longer carry a loopback rule or a final DROP of their own
-    assert sum("-i lo" in l for l in lines) == 1, lines
+    assert sum('iifname "lo"' in l for l in lines) == 1, lines
 
 
 def test_input_rules_listing(token):
@@ -188,10 +201,9 @@ def test_retired_chains_refused(token, table, chain, action):
 
 
 def test_retired_chains_absent():
-    for table, chain in (("filter", "MADMIN_OUTPUT"), ("nat", "MADMIN_OUTPUT_NAT"),
-                         ("mangle", "MADMIN_PREROUTING_MANGLE"), ("raw", "MADMIN_PREROUTING_RAW")):
-        saved = sh("iptables-save", "-t", table).stdout
-        assert chain not in saved, (table, chain)
+    """Only the four managed hooks have a base chain in table inet madmin."""
+    hooks = set(re.findall(r"type \w+ hook (\w+)", sh("nft", "list", "table", "inet", "madmin").stdout))
+    assert hooks == {"input", "forward", "prerouting", "postrouting"}, hooks
 
 
 def test_trace_loopback_and_implicit_drop(token):
@@ -236,11 +248,6 @@ def test_nft_preview(token):
             assert f"ID_{rid}" in script, rid
         assert "ct mark set" in script and "masquerade" in script and "redirect to :7443" in script
         assert "dnat ip to 10.67.0.10:80" in script
-        # Same ruleset as the iptables engine: every rule it tags is there
-        status, ipt = request("GET", "/api/firewall/preview", token=token)
-        assert status == 200, ipt
-        tags = set(re.findall(r"--comment (\S+)", ipt["text"]))
-        assert tags and not [t for t in tags if t not in script], sorted(t for t in tags if t not in script)
         assert out["sets"] >= 1 and "10.67.0.0/24" in script
         res = subprocess.run(["sudo", "-n", "unshare", "-n", "nft", "-c", "-f", "-"],
                              input=script, capture_output=True, text=True)
@@ -294,22 +301,6 @@ def _nft_ident(name):
     return out if out and not out[0].isdigit() else f"x_{out}"[:64]
 
 
-def _module_chains_iptables():
-    """{nft name: (rule count, sorted jump targets)} of the module chains in
-    iptables (MOD_*, and the per-instance/group/client/Child SA chains)."""
-    chains = {}
-    for table in ("filter", "nat"):
-        for line in sh("iptables-save", "-t", table).stdout.splitlines():
-            m = re.match(r"-A ((?:MOD|WG|OVPN|IPSEC)_\S+) (.*)", line)
-            if not m or m.group(2) == "-j RETURN":
-                continue
-            name = _nft_ident(m.group(1))
-            count, jumps = chains.get(name, (0, []))
-            target = re.search(r"-j ((?:MOD|WG|OVPN|IPSEC)_\S+)", m.group(2))
-            chains[name] = (count + 1, sorted(jumps + ([_nft_ident(target.group(1))] if target else [])))
-    return chains
-
-
 def _module_chains_nft(script):
     chains, current = {}, None
     for line in script.splitlines():
@@ -328,8 +319,10 @@ def _module_chains_nft(script):
 
 
 def test_module_firewall_ir(token):
-    """2.9.0: the modules' firewall as IR is what their iptables code loads:
-    same chains, same number of rules, same jumps, and nft accepts it."""
+    """The modules' firewall (hooks/firewall_ir.py) compiles, nft accepts it,
+    and the module changes reach the loaded table without an apply: same
+    chains, same number of rules, same jumps as the preview. (Up to 2.10
+    this compared with the modules' iptables code: identical.)"""
     created = []
     base = "/api/modules/wireguard/instances"
     status, inst = request("POST", base, {"name": "e2e", "port": 51999, "subnet": "10.199.0.0/24"}, token=token)
@@ -351,6 +344,28 @@ def test_module_firewall_ir(token):
     status, out = request("POST", f"{base}/{iid}/groups/{group['id']}/members?client_id={client['id']}", token=token)
     assert status == 201, out
 
+    ovpn = "/api/modules/openvpn/instances"
+    status, oinst = request("POST", ovpn, {"name": "e2eo", "port": 51194, "subnet": "10.198.0.0/24",
+                                           "tunnel_mode": "split", "routes": [{"network": "192.168.77.0/24"}]},
+                            token=token, timeout=600)
+    assert status == 201, oinst
+    oid = oinst["id"]
+    created.append(f"{ovpn}/{oid}")
+    status, out = request("POST", f"{ovpn}/{oid}/start", token=token)
+    print("openvpn start:", status, out)
+    status, oclient = request("POST", f"{ovpn}/{oid}/clients", {"name": "e2eoc", "remote_lans": ["172.31.0.0/24"]},
+                              token=token, timeout=300)
+    assert status == 201, oclient
+    status, ogroup = request("POST", f"{ovpn}/{oid}/groups", {"name": "ops"}, token=token)
+    assert status == 201, ogroup
+    status, out = request("POST", f"{ovpn}/{oid}/groups/{ogroup['id']}/rules",
+                          {"action": "DROP", "protocol": "tcp", "port": "3389", "destination": "192.168.77.0/24"},
+                          token=token)
+    assert status == 201, out
+    status, out = request("POST", f"{ovpn}/{oid}/groups/{ogroup['id']}/members?client_id={oclient['id']}",
+                          token=token)
+    assert status == 201, out
+
     ipsec = "/api/modules/strongswan/tunnels"
     status, tunnel = request("POST", ipsec, {"name": "e2e", "remote_address": "203.0.113.9",
                                              "psk": "e2e-psk-0123456789abcdef"}, token=token)
@@ -370,17 +385,22 @@ def test_module_firewall_ir(token):
         res = subprocess.run(["sudo", "-n", "unshare", "-n", "nft", "-c", "-f", "-"],
                              input=script, capture_output=True, text=True)
         assert res.returncode == 0, res.stderr + "\n" + script
-        ipt, nft = _module_chains_iptables(), _module_chains_nft(script)
+        nft = _module_chains_nft(script)
         assert "mod_ipsec_forward" in nft and "mod_ipsec_nat" in nft, sorted(nft)
-        diff = {k: (ipt.get(k), nft.get(k)) for k in set(ipt) | set(nft) if ipt.get(k) != nft.get(k)}
-        assert not diff, diff
+        assert any(k.startswith("ovpn_") for k in nft), sorted(nft)
+        assert any(k.startswith("wg_") for k in nft), sorted(nft)
+
+        def live_matches():
+            live = _module_chains_nft(sh("nft", "list", "table", "inet", "madmin").stdout)
+            return live == nft or None
+        wait_for(live_matches, timeout=20, what="module chains loaded as in the preview")
     finally:
         for path in reversed(created):
             request("DELETE", path, token=token)
 
 
 def test_restart_keeps_firewall():
-    before = sh("iptables", "-S", "MADMIN_INPUT").stdout
+    before = input_rules()
     restart_madmin()
     time.sleep(2)
-    assert sh("iptables", "-S", "MADMIN_INPUT").stdout == before
+    assert input_rules() == before

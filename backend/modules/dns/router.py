@@ -83,8 +83,6 @@ async def start_service(
     if not valid:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
 
-    dns_service.apply_firewall_rules()
-
     ok, msg = await asyncio.to_thread(dns_service.start_service)
     if not ok:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=msg)

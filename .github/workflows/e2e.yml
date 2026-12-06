@@ -46,26 +46,14 @@ jobs:
           /tmp/e2e/bin/pip install -q pytest pytest-asyncio pytest-playwright
           /tmp/e2e/bin/playwright install --with-deps chromium
 
-      - name: System and API (tests/e2e, iptables engine)
+      # Install checks, API, firewall, modules, the nftables engine (repair,
+      # boot), then real traffic in network namespaces
+      - name: System and API (tests/e2e)
         run: /tmp/e2e/bin/pytest -p no:cacheprovider -v tests/e2e
-
-      # 2.10.0: the same MADMIN switched to nftables (madmind loads the
-      # ruleset), real traffic again; the frontend then runs on it
-      - name: nftables engine (switch, traffic)
-        if: ${{ !cancelled() }}
-        env:
-          MADMIN_E2E_ENGINE: nftables
-        run: /tmp/e2e/bin/pytest -p no:cacheprovider -v tests/e2e/test_nftables.py tests/e2e/test_traffic.py
 
       - name: Frontend (tests/frontend)
         if: ${{ !cancelled() }}
         run: /tmp/e2e/bin/pytest -p no:cacheprovider -v tests/frontend --browser chromium --screenshot only-on-failure --output /tmp/e2e-results
-
-      - name: Back to iptables (switch, traffic)
-        if: ${{ !cancelled() }}
-        env:
-          MADMIN_E2E_ENGINE: iptables-again
-        run: /tmp/e2e/bin/pytest -p no:cacheprovider -v tests/e2e/test_engine_back.py tests/e2e/test_traffic.py
 
       - name: Collect logs
         if: ${{ failure() }}
@@ -74,7 +62,6 @@ jobs:
           sudo journalctl -u madmin --no-pager -n 2000 > /tmp/e2e-results/logs/madmin.log || true
           sudo journalctl -b --no-pager -p warning -n 500 > /tmp/e2e-results/logs/warnings.log || true
           sudo cp /var/log/nginx/error.log /tmp/e2e-results/logs/nginx-error.log || true
-          sudo iptables-save > /tmp/e2e-results/logs/iptables.txt || true
           sudo nft list ruleset > /tmp/e2e-results/logs/nft.txt || true
           sudo journalctl -u madmind --no-pager -n 1000 > /tmp/e2e-results/logs/madmind.log || true
           sudo chmod -R a+r /tmp/e2e-results

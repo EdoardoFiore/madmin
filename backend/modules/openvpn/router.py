@@ -264,11 +264,6 @@ async def delete_instance(
     if instance.direction == "client":
         # Stop the systemd client unit
         await asyncio.to_thread(openvpn_service.stop_client_instance, instance_id)
-        # Remove client-mode firewall rules
-        openvpn_service.remove_instance_firewall_rules(
-            instance_id, instance.interface,
-            client_lan_interfaces=instance.client_lan_interfaces,
-        )
         # Delete /etc/openvpn/client/{id}.conf
         client_conf = OPENVPN_CLIENT_DIR / f"{instance_id}.conf"
         if client_conf.exists():
@@ -280,10 +275,6 @@ async def delete_instance(
     else:
         # Stop instance
         await asyncio.to_thread(openvpn_service.stop_instance, instance_id)
-        # Remove group chains first (needs DB access)
-        await OpenVPNService.remove_all_group_chains(instance.id, db)
-        # Remove instance firewall rules
-        openvpn_service.remove_instance_firewall_rules(instance_id, instance.interface)
         # Delete server config file
         config_path = OPENVPN_BASE_DIR / f"{instance_id}.conf"
         if config_path.exists():
@@ -384,17 +375,6 @@ async def update_instance_routing(
     config_path = OPENVPN_BASE_DIR / f"{instance_id}.conf"
     atomic_write(config_path, config)
     
-    # Reapply firewall if running
-    if openvpn_service.get_instance_status(instance_id):
-        openvpn_service.apply_instance_firewall_rules(
-            instance_id, instance.port, instance.protocol,
-            instance.interface, instance.subnet,
-            instance.tunnel_mode, instance.routes,
-            instance.firewall_default_policy,
-            site_to_site=instance.site_to_site,
-            site_to_site_lans=instance.site_to_site_lans,
-        )
-    
     return {
         "success": True,
         "message": "Routing aggiornato. Le nuove rotte saranno attive alla prossima connessione dei client.",
@@ -441,17 +421,6 @@ async def update_instance_site_to_site(
     config = openvpn_service.create_server_config(instance)
     config_path = OPENVPN_BASE_DIR / f"{instance_id}.conf"
     atomic_write(config_path, config)
-
-    # Reapply firewall if running so the new NAT-exempt / MASQUERADE branch takes effect
-    if openvpn_service.get_instance_status(instance_id):
-        openvpn_service.apply_instance_firewall_rules(
-            instance_id, instance.port, instance.protocol,
-            instance.interface, instance.subnet,
-            instance.tunnel_mode, instance.routes,
-            instance.firewall_default_policy,
-            site_to_site=instance.site_to_site,
-            site_to_site_lans=instance.site_to_site_lans,
-        )
 
     return {
         "success": True,
@@ -563,13 +532,6 @@ async def import_client_instance(
         raise HTTPException(500, f"Errore scrittura file di configurazione: {e}")
 
     started = await asyncio.to_thread(OpenVPNService.start_client_instance, instance.id)
-    if started:
-        OpenVPNService.apply_instance_firewall_rules(
-            instance.id, None, instance.protocol, instance.interface, None,
-            instance.tunnel_mode, instance.routes,
-            direction="client",
-            client_lan_interfaces=instance.client_lan_interfaces,
-        )
 
     return {
         "id": instance.id,
@@ -627,9 +589,6 @@ async def reconnect_instance(
         raise HTTPException(400, "Endpoint disponibile solo per istanze client")
 
     await asyncio.to_thread(OpenVPNService.stop_client_instance, instance.id)
-    OpenVPNService.remove_instance_firewall_rules(
-        instance.id, instance.interface, instance.client_lan_interfaces
-    )
 
     # Re-materialize from stored config
     if instance.imported_config:
@@ -637,13 +596,6 @@ async def reconnect_instance(
         openvpn_service.materialize_client_instance(instance, parsed)
 
     started = await asyncio.to_thread(OpenVPNService.start_client_instance, instance.id)
-    if started:
-        OpenVPNService.apply_instance_firewall_rules(
-            instance.id, None, instance.protocol, instance.interface, None,
-            instance.tunnel_mode, instance.routes,
-            direction="client",
-            client_lan_interfaces=instance.client_lan_interfaces,
-        )
 
     instance.upstream_status = "unknown"
     await db.commit()
@@ -853,10 +805,6 @@ async def create_client(
             atomic_write(config_path, config_text)
             logger.info(f"Regenerated server config with remote routes: {aggregated_routes}")
 
-    # Add FORWARD chain ACCEPT rules for remote_lans so split-tunnel doesn't drop their traffic
-    if remote_lans and openvpn_service.get_instance_status(instance_id):
-        OpenVPNService.apply_client_remote_lan_rules(instance_id, data.name, remote_lans)
-    
     # If group_id is provided, assign client to group
     if data.group_id:
         # Validate group exists and belongs to this instance
@@ -872,10 +820,6 @@ async def create_client(
             member = OvpnGroupMember(group_id=data.group_id, client_id=client.id)
             db.add(member)
             await db.commit()
-            
-            # Apply group firewall rules if instance is running
-            if openvpn_service.get_instance_status(instance_id):
-                await OpenVPNService.apply_group_firewall_rules(instance_id, db)
     
     return OvpnClientRead(
         id=client.id,
@@ -915,10 +859,6 @@ async def revoke_client(
     # Delete CCD file
     openvpn_service.delete_ccd_file(instance_id, client_name)
 
-    # Remove remote_lan ACCEPT rules from FORWARD chain
-    if client.remote_lans:
-        OpenVPNService.remove_client_remote_lan_rules(instance_id, client_name, client.remote_lans)
-
     # Remove from any group memberships (revoked clients shouldn't have firewall rules)
     await db.execute(
         OvpnGroupMember.__table__.delete().where(OvpnGroupMember.client_id == client.id)
@@ -928,9 +868,6 @@ async def revoke_client(
     client.revoked = True
     client.revoked_at = utcnow()
     await db.commit()
-
-    # Reapply firewall rules (removes this client's jump rules)
-    await openvpn_service.apply_group_firewall_rules(instance_id, db)
 
 
 @router.delete("/instances/{instance_id}/clients/{client_name}/permanent", status_code=204)
@@ -1458,7 +1395,7 @@ async def create_group(
     group_id = f"{instance_id}_{sanitized_name}"
     
     # No truncation guard needed: chain names carry a hash of the full name
-    # (iptables.hashed_chain_name), so two groups sharing a prefix stay distinct.
+    # (naming.hashed_chain_name), so two groups sharing a prefix stay distinct.
 
     # Get next order value for this instance
     max_order_result = await db.execute(
@@ -1495,12 +1432,6 @@ async def delete_group(
     if not group:
         raise HTTPException(404, "Group not found")
     
-    # IMPORTANT: Remove firewall rules BEFORE deleting from DB
-    # so we still have member info to remove jump rules
-    # Use sanitized name from group.id (same as creation) to ensure chain name matches
-    sanitized_group_name = group.id.replace(instance_id + '_', '')
-    await openvpn_service.remove_group_firewall_rules(instance_id, group_id, sanitized_group_name, db)
-    
     await db.delete(group)
     await db.commit()
 
@@ -1518,7 +1449,7 @@ async def reorder_groups(
     db: AsyncSession = Depends(get_session),
     _user: User = Depends(require_permission("openvpn.groups"))
 ):
-    """Update group order for an instance. Lower order = higher priority in iptables."""
+    """Update group order for an instance. Lower order = evaluated first."""
     for item in orders:
         result = await db.execute(
             select(OvpnGroup).where(
@@ -1529,10 +1460,6 @@ async def reorder_groups(
         if group:
             group.order = item.order
     await db.commit()
-    
-    # Re-apply firewall rules to reflect new order
-    await OpenVPNService.apply_group_firewall_rules(instance_id, db)
-    
     return {"status": "ok"}
 
 
@@ -1597,10 +1524,6 @@ async def add_member(
     member = OvpnGroupMember(group_id=group_id, client_id=uuid_mod.UUID(client_id))
     db.add(member)
     await db.commit()
-    
-    # Apply firewall rules for this instance
-    await openvpn_service.apply_group_firewall_rules(instance_id, db)
-    
     return {"success": True}
 
 
@@ -1627,9 +1550,6 @@ async def remove_member(
     
     await db.delete(member)
     await db.commit()
-    
-    # Reapply firewall rules
-    await openvpn_service.apply_group_firewall_rules(instance_id, db)
 
 
 # =========================================================================
@@ -1684,10 +1604,6 @@ async def create_rule(
     db.add(rule)
     await db.commit()
     await db.refresh(rule)
-    
-    # Apply firewall rules
-    await openvpn_service.apply_group_firewall_rules(instance_id, db)
-    
     return OvpnGroupRuleRead(**rule.model_dump())
 
 
@@ -1716,10 +1632,6 @@ async def update_rule(
     
     await db.commit()
     await db.refresh(rule)
-    
-    # Apply firewall rules
-    await openvpn_service.apply_group_firewall_rules(instance_id, db)
-    
     return OvpnGroupRuleRead(**rule.model_dump())
 
 
@@ -1743,9 +1655,6 @@ async def delete_rule(
     
     await db.delete(rule)
     await db.commit()
-    
-    # Reapply firewall rules
-    await openvpn_service.apply_group_firewall_rules(instance_id, db)
 
 
 @router.put("/instances/{instance_id}/groups/{group_id}/rules/order")
@@ -1766,10 +1675,6 @@ async def reorder_rules(
             rule.order = order_update.order
     
     await db.commit()
-    
-    # Reapply firewall rules with new order
-    await openvpn_service.apply_group_firewall_rules(instance_id, db)
-    
     return {"success": True}
 
 
@@ -1795,8 +1700,4 @@ async def update_firewall_policy(
     
     instance.firewall_default_policy = data.policy
     await db.commit()
-    
-    # Reapply firewall rules with new policy
-    await openvpn_service.apply_group_firewall_rules(instance_id, db)
-    
     return {"success": True, "policy": data.policy}

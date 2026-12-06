@@ -44,10 +44,11 @@ Gli aggiornamenti automatici dei dati (set FQDN/geo) sono operazioni sui dati. N
 
 - **Firewall**:
   - il core Python produce un IR tipizzato del ruleset (`core/firewall/ir.py`, schema in `madmind-api::firewall`); madmind ricontrolla ogni valore (nomi, indirizzi, interfacce, commenti, salti tra catene) e lo compila (`madmind-nft`) in uno script nft;
-  - i moduli danno la loro parte con un hook `firewall_ir` (catene costruite dalle loro tabelle, nessun effetto collaterale); il core le aggancia dove iptables le aggancia oggi, e lascia fuori intero un modulo la cui parte non è autonoma;
+  - i moduli danno la loro parte con un hook `firewall_ir` (catene costruite dalle loro tabelle, nessun effetto collaterale); il core le aggancia dove le agganciava iptables, e lascia fuori intero un modulo la cui parte non è autonoma;
   - `table inet madmin` caricata in una sola transazione (crea, cancella, ridefinisce): il vecchio ruleset resta finché il nuovo non è caricato tutto;
-  - dalla 2.10.0 (con `FIREWALL_ENGINE=nftables`) madmind la carica con `nft -f` (`firewall_apply`, `CAP_NET_ADMIN` e `AF_NETLINK` nella unit), la tiene come copia di boot (`/var/lib/madmind/firewall.nft`, 0600) e ogni 30 s la confronta con quanto ha caricato: cambiata o sparita, la ricarica e conta la riparazione; al boot `madmind fw-boot` carica la copia, o una tabella fail-closed se manca o non si carica;
-  - le chiamate iptables/ipset dei moduli, con quel motore, non eseguono nulla e chiedono al core di ricostruire l'IR e ricaricarlo se è cambiato (anche ogni minuto, per lo stato che i moduli cambiano senza toccare il firewall); al passaggio le catene MADMIN di iptables vengono tolte, così due motori non filtrano gli stessi pacchetti;
+  - madmind la carica con `nft -f` (dalla 2.11.0 l'unico motore; 2.10.0 con `FIREWALL_ENGINE=nftables`) (`firewall_apply`, `CAP_NET_ADMIN` e `AF_NETLINK` nella unit), la tiene come copia di boot (`/var/lib/madmind/firewall.nft`, 0600) e ogni 30 s la confronta con quanto ha caricato: cambiata o sparita, la ricarica e conta la riparazione; al boot `madmind fw-boot` carica la copia, o una tabella fail-closed se manca o non si carica;
+  - i moduli non chiamano il firewall: un commit che scrive le tabelle di un modulo, `module_chain` o `installed_module` (listener SQLAlchemy, `core/firewall/triggers.py`) chiede al core di ricostruire l'IR e ricaricarlo se è cambiato (dopo 1 s, e comunque ogni minuto per lo stato fuori dal DB: indirizzi delle interfacce, servizi fermati); le modifiche del core passano da `apply_rules`, che carica subito e riporta gli errori;
+  - dalla 2.11.0 non ci sono iptables, ipset né iptables-persistent: un'istanza aggiornata da un motore iptables perde al primo caricamento le catene MADMIN e i set di ipset (`nft_engine.release_iptables`), così due motori non filtrano gli stessi pacchetti; la parità delle catene dei moduli tra il vecchio codice iptables e gli hook `firewall_ir` è stata verificata in e2e prima della rimozione;
   - IPv6 lasciato passare come oggi finché non c'è una policy IPv6 (`meta nfproto ipv6 accept` in testa agli hook);
   - solo quattro hook gestiti (dalla 2.7.0): input (raggiungibilità della macchina), forward (policy), prerouting dnat (port forward), postrouting snat; niente output, mangle o raw;
   - input: established/related e loopback del motore in cima, drop implicito in fondo, così l'applicazione raggiunge sempre sé stessa;
@@ -90,8 +91,8 @@ I moduli Python diventano produttori di spec. Il manifest dichiara `spec_provide
 | F | Tabler 1.8.1 e vendor aggiornati | Viste verificate da Playwright |
 | 0 | Base 26.04: installer, Python 3.14, mTLS stretto, parser OS, Kea, wheels 26.04 | Installazione pulita, restore 1.5.x, re-enroll, update/rollback |
 | 1 | Fondamenta madmind: socket, health, client Python, commit/versioni nel DB | madmind nella release, health gate |
-| 2 | Firewall core e moduli su nftables insieme (IR tipizzato e compilatore Rust 2.8, moduli 2.9, applicazione con interruttore temporaneo 2.10, passaggio definitivo 2.11), poi commit-confirm, sessioni, boot, flowtable | Via iptables, ipset e iptables-persistent |
-| 3 | Moduli come spec, VPN native, segreti in madmind | Via `run_safe` e `core/firewall/iptables.py` |
+| 2 | Firewall core e moduli su nftables insieme (IR tipizzato e compilatore Rust 2.8, moduli 2.9, applicazione con interruttore temporaneo 2.10, passaggio definitivo 2.11: fatto), poi commit-confirm, sessioni, flowtable | Via iptables, ipset e iptables-persistent (2.11.0) |
+| 3 | Moduli come spec, VPN native, segreti in madmind | Nessun file né comando di sistema nei moduli |
 | 4 | Backend senza privilegi | GA |
 
 Dopo il GA:

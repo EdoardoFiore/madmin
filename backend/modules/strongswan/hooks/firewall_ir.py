@@ -1,10 +1,8 @@
 """
-strongSwan (IPsec) firewall as typed IR (nftables, MADMIN 2 phase 2).
-
-Built from the database only, no side effects. Same objects as
-service.py (setup_ipsec_input_rules, setup_tunnel_firewall_chains), for
-every enabled Child SA of every tunnel, which is also what
-prune_orphan_firewall_objects keeps:
+strongSwan (IPsec) firewall as typed IR: the module's whole firewall
+(since 2.11.0 nothing else writes it). Built from the database only, no
+side effects; rebuilt after every commit that touches the module's tables.
+For every enabled Child SA of every tunnel:
 
   MOD_IPSEC_INPUT    IKE (udp 500), NAT-T (udp 4500), ESP, once a tunnel exists
   MOD_IPSEC_FORWARD  local -> remote: IPSEC_<t>_<c>_<h>_OUT, remote -> local: ..._IN
@@ -40,8 +38,7 @@ async def run(session: AsyncSession) -> dict:
     tunnels = (await session.execute(
         select(IpsecTunnel).order_by(IpsecTunnel.created_at, IpsecTunnel.id)
     )).scalars().all()
-    # IKE, NAT-T and ESP open once there is a tunnel (iptables: on the first
-    # tunnel, and never closed again)
+    # IKE, NAT-T and ESP open while there is a tunnel
     if tunnels:
         out.add(INPUT_CHAIN, lambda: ir.rule(action=ir.verdict("ACCEPT"), protocol="udp", port="500"), "IKE")
         out.add(INPUT_CHAIN, lambda: ir.rule(action=ir.verdict("ACCEPT"), protocol="udp", port="4500"), "NAT-T")

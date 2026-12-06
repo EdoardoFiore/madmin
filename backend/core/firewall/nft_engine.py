@@ -1,6 +1,5 @@
 """
-nftables engine (FIREWALL_ENGINE=nftables, MADMIN 2 phase 2; the only one
-from 2.11.0).
+The firewall engine (MADMIN 2 phase 2; the only one from 2.11.0).
 
 The whole ruleset, modules included, is built from the database as typed IR
 (core/firewall/ir.py) and loaded by madmind as table `inet madmin` in one
@@ -8,13 +7,14 @@ transaction (`firewall_apply`). madmind keeps it as the boot copy, puts it
 back when something else changes it, and answers the counters.
 
 - apply(): from apply_rules (core rules, objects, pools, sections).
-- request_reconcile(): what the modules' iptables/ipset calls become under
-  this engine (iptables._inert). A worker builds the IR again a moment later
-  and loads it when it changed; it also does so every RECONCILE_PERIOD, for
-  state the modules change without a firewall call (a service stopped).
-- release_iptables(): MADMIN's iptables chains, jumps and ipsets removed, so
-  that two engines never filter the same packet (netfilter: every table at a
-  hook must accept). clear_nft() is the opposite, under the iptables engine.
+- request_reconcile(): after a commit that changed module data or module
+  chains (listener in core.firewall.triggers) and after module activation.
+  A worker builds the IR again a moment later and loads it when it changed;
+  it also does so every RECONCILE_PERIOD, for state that is not in the
+  database (interface addresses, a service stopped).
+- release_iptables(): an instance upgraded from the iptables engine has
+  MADMIN's iptables chains, jumps and ipsets removed once, so that they never
+  filter the same packets (netfilter: every table at a hook must accept).
 """
 import asyncio
 import hashlib
@@ -32,14 +32,13 @@ logger = logging.getLogger(__name__)
 
 DEBOUNCE = 1.0
 RECONCILE_PERIOD = 60.0
-NFT_STATE = "/var/lib/madmind/firewall.nft"
 
-# Comments that carry a rule id (the same as iptables.read_rule_counters)
+# Comments that carry a rule id
 _COUNTER_COMMENT_RE = re.compile(
     r'^(?:ID_|MADMIN_AUTO_[A-Z]+_|MADMIN_NATMARK_)'
     r'([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'
 )
-# iptables chains MADMIN owns: these and every chain reached from them
+# iptables chains MADMIN owned up to 2.10: these and every chain reached from them
 _OWNED_ROOTS = re.compile(r'^(MADMIN_|MOD_|MFWD_)')
 _BUILTIN = {"INPUT", "OUTPUT", "FORWARD", "PREROUTING", "POSTROUTING"}
 
@@ -50,10 +49,6 @@ _last_digest: Optional[str] = None
 _iptables_released = False
 
 
-def enabled() -> bool:
-    return get_settings().firewall_engine == "nftables"
-
-
 def digest(ruleset: dict) -> str:
     return hashlib.sha256(json.dumps(ruleset, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -61,13 +56,13 @@ def digest(ruleset: dict) -> str:
 # --- Apply --------------------------------------------------------------------
 
 async def apply(session, orchestrator) -> dict:
-    """Build the IR and have madmind load it. Raises IptablesError (the error
+    """Build the IR and have madmind load it. Raises FirewallError (the error
     every apply_rules caller handles) when madmind refuses it or is not
     there: the previous ruleset stays loaded. Caller holds firewall:apply."""
     global _last_digest
     from core.madmind import MadmindError, get_client
     from . import ir
-    from .iptables import IptablesError
+    from .naming import FirewallError
 
     ruleset = await ir.build_ir(session, orchestrator)
     new_digest = digest(ruleset)
@@ -80,7 +75,7 @@ async def apply(session, orchestrator) -> dict:
         reply = await get_client().call("firewall_apply", ruleset, timeout=120.0)
     except MadmindError as e:
         logger.error(f"nftables ruleset not loaded: {e}")
-        raise IptablesError(f"nftables: {e.message}")
+        raise FirewallError(f"nftables: {e.message}")
     _last_digest = new_digest
     if reply.get("changed"):
         await orchestrator.rebaseline_counters(session)
@@ -114,8 +109,10 @@ def start() -> None:
     """At startup, after the first apply: the worker that answers
     request_reconcile and rebuilds every RECONCILE_PERIOD."""
     global _loop, _event, _worker
-    if not enabled() or _worker is not None:
+    if _worker is not None:
         return
+    from . import triggers
+    triggers.install()
     _loop = asyncio.get_running_loop()
     _event = asyncio.Event()
     _worker = asyncio.create_task(_run(), name="firewall-nft-reconcile")
@@ -165,8 +162,8 @@ async def _run() -> None:
 # --- Counters -----------------------------------------------------------------
 
 async def read_counters() -> Dict[str, Tuple[int, int]]:
-    """{rule id: (packets, bytes)} summed over the rule and its companions,
-    as iptables.read_rule_counters. {} when madmind does not answer."""
+    """{rule id: (packets, bytes)} summed over the rule and its companions.
+    {} when madmind does not answer."""
     from core.madmind import MadmindError, get_client
     try:
         reply = await get_client().call("firewall_counters", timeout=30.0)
@@ -183,7 +180,7 @@ async def read_counters() -> Dict[str, Tuple[int, int]]:
     return totals
 
 
-# --- Switching engine ---------------------------------------------------------
+# --- Upgrade from the iptables engine ---------------------------------------------------------
 
 async def _release_once() -> None:
     global _iptables_released
@@ -275,7 +272,10 @@ def release_iptables() -> int:
     Blocking. Returns the chains removed."""
     removed = 0
     for table in ("raw", "mangle", "nat", "filter"):
-        r = subprocess.run(["iptables-save", "-t", table], capture_output=True, text=True, timeout=30)
+        try:
+            r = subprocess.run(["iptables-save", "-t", table], capture_output=True, text=True, timeout=30)
+        except FileNotFoundError:
+            return 0  # no iptables at all: nothing of MADMIN's there
         if r.returncode != 0:
             continue
         payload = release_payload(table, r.stdout)
@@ -292,39 +292,21 @@ def release_iptables() -> int:
             subprocess.run(["ipset", "destroy", name], capture_output=True, text=True, timeout=30)
     except FileNotFoundError:
         pass
-    from . import iptables
-    iptables.save_rules(force=True)
+    _persist_iptables()
     return removed
 
 
-async def clear_nft() -> None:
-    """Under the iptables engine: no table inet madmin, no boot copy (it would
-    filter the same packets as iptables, and be loaded at boot)."""
-    global _last_digest
-    if get_settings().mock_iptables:
+def _persist_iptables() -> None:
+    """What is left in iptables (rules of others) written where
+    netfilter-persistent, when still installed, loads it at boot; the old
+    ipset dump goes (its MADMIN_ sets are gone)."""
+    if not os.path.isdir("/etc/iptables"):
         return
-    from core.madmind import MadmindError, MadmindUnavailable, get_client
+    from core.fsutil import atomic_write
+    r = subprocess.run(["iptables-save"], capture_output=True, text=True, timeout=30)
+    if r.returncode == 0:
+        atomic_write("/etc/iptables/rules.v4", r.stdout, mode=0o640)
     try:
-        reply = await get_client().call("firewall_clear", timeout=30.0)
-        if reply.get("removed"):
-            logger.info("nftables table inet madmin removed (iptables engine)")
-        _last_digest = None
-        return
-    except MadmindUnavailable:
+        os.unlink("/etc/iptables/ipsets.conf")
+    except FileNotFoundError:
         pass
-    except MadmindError as e:
-        logger.error(f"nftables table not removed by madmind: {e}")
-    # madmind not running: directly (the backend still runs as root)
-    def direct() -> None:
-        r = subprocess.run(["nft", "list", "table", "inet", "madmin"], capture_output=True, text=True, timeout=30)
-        if r.returncode == 0:
-            subprocess.run(["nft", "delete", "table", "inet", "madmin"], capture_output=True, timeout=30)
-            logger.info("nftables table inet madmin removed (iptables engine)")
-        try:
-            os.unlink(NFT_STATE)
-        except FileNotFoundError:
-            pass
-    try:
-        await asyncio.to_thread(direct)
-    except (OSError, subprocess.SubprocessError) as e:
-        logger.error(f"nftables table not removed: {e}")

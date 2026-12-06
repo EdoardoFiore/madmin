@@ -1,7 +1,7 @@
 """2.7.0 firewall surface: managed chains, INPUT built-ins, pre-2.7.0 detection."""
 from types import SimpleNamespace
 
-from core.firewall import flowmatch, iptables, surface
+from core.firewall import flowmatch, surface
 
 
 def test_managed_chains():
@@ -13,14 +13,6 @@ def test_managed_chains():
     for table, chain in (("filter", "OUTPUT"), ("nat", "OUTPUT"), ("mangle", "PREROUTING"),
                          ("raw", "PREROUTING"), ("bogus", "INPUT")):
         assert not surface.is_managed(table, chain), (table, chain)
-
-
-def test_chain_maps_split():
-    assert set(iptables.CHAIN_MAP) == {"filter", "nat"}
-    managed = {(t, c) for t, chains in iptables.CHAIN_MAP.items() for c in chains}
-    retired = {(t, c) for t, chains in iptables.RETIRED_CHAIN_MAP.items() for c in chains}
-    assert not managed & retired
-    assert ("filter", "OUTPUT") in retired and ("mangle", "POSTROUTING") in retired
 
 
 def test_before_surface():

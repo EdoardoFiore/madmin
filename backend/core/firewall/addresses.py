@@ -1,44 +1,36 @@
 """
-MADMIN address-object materialization.
+MADMIN address objects: naming and resolution.
 
-Builds the ipsets backing firewall address objects, groups and per-rule
-aggregates, mirroring the off-request-path / fail-soft design of
-core.firewall.geoip.
+Address objects, groups and per-rule aggregates become nft sets of table
+inet madmin (ir.py turns the names below into set names; madmind loads them
+with the ruleset).
 
 Uniform naming (all object types share the same scheme):
-- object (cidr/range/fqdn/geo) -> hash:net  MADMIN_AO_<ref_key>
-- group                         -> list:set  MADMIN_AG_<ref_key>  (members = leaf object sets)
-- per-rule aggregate (>1 ref)   -> list:set  MADMIN_RS_<rid> / MADMIN_RD_<rid>
+- object (cidr/range/fqdn/geo) -> MADMIN_AO_<ref_key>
+- group                         -> MADMIN_AG_<ref_key>  (members = leaf object sets)
+- per-rule aggregate (>1 ref)   -> MADMIN_RS_<rid> / MADMIN_RD_<rid>
 
 Resolution per type (IPv4 only in v1):
 - cidr  -> the CIDR as-is (a /32 host is allowed)
 - range -> CIDRs covering the range (ipaddress.summarize_address_range)
 - fqdn  -> A records (socket.getaddrinfo), fail-soft via last-good resolved_ips
 - geo   -> country CIDR list from core.firewall.geoip (disk-cached, fail-soft)
-
-The build functions operate on plain dict "plans" (no DB session) so they can run
-in a worker thread off the request path, exactly like geoip.
 """
 import ipaddress
 import logging
 import re
 import secrets
 import socket
-from typing import Dict, List, Optional, Iterable
+from typing import Dict, List, Iterable
 
-from config import get_settings
-from . import iptables, geoip
+from . import geoip
 
 logger = logging.getLogger(__name__)
-settings = get_settings()
 
 AO_PREFIX = "MADMIN_AO_"
 AG_PREFIX = "MADMIN_AG_"
 RULE_SRC_PREFIX = "MADMIN_RS_"
 RULE_DST_PREFIX = "MADMIN_RD_"
-# ipsets owned by this module (for destroy-unreferenced sweeps)
-_MANAGED_PREFIXES = (AO_PREFIX, AG_PREFIX, RULE_SRC_PREFIX, RULE_DST_PREFIX)
-_LIST_PREFIXES = (AG_PREFIX, RULE_SRC_PREFIX, RULE_DST_PREFIX)
 
 # RFC-1123 hostname (at least two labels), used to validate fqdn objects.
 _HOSTNAME_RE = re.compile(
@@ -67,7 +59,7 @@ def rule_set_name(rule_id, direction: str) -> str:
 
 
 def new_ref_key() -> str:
-    """8-char hex key used to name an object/group ipset (<= 31-char set limit)."""
+    """8-char hex key used to name an object/group set (short set names)."""
     return secrets.token_hex(4)
 
 
@@ -123,7 +115,7 @@ def resolve_entries(obj_type: str, value: str) -> List[str]:
 
 
 # =============================================================================
-# MATERIALIZATION
+# SET CONTENTS
 # =============================================================================
 
 def _object_entries(obj: dict) -> List[str]:
@@ -150,98 +142,12 @@ def _object_entries(obj: dict) -> List[str]:
     return []
 
 
-def ensure_sets_exist(plan: dict) -> None:
-    """
-    Synchronously create EMPTY ipsets for everything referenced by a --match-set
-    so apply_rules()'s restore_chains() never fails on a missing set. Fast: no
-    resolution, no bulk load. Real population happens in sync_referenced().
-    """
-    for ref_key in plan.get("objects", {}):
-        name = object_leaf_set_name(ref_key)
-        if not iptables.ipset_exists(name):
-            iptables.ipset_create_net(name)
-    for ref_key in plan.get("groups", {}):
-        name = group_set_name(ref_key)
-        if not iptables.ipset_exists(name):
-            iptables.ipset_create_list(name)
-    for agg_name in plan.get("rule_sets", {}):
-        if not iptables.ipset_exists(agg_name):
-            iptables.ipset_create_list(agg_name)
-
-
-def sync_referenced(plan: dict) -> None:
-    """
-    Off request-path: build leaf object sets, then group list:sets, then per-rule
-    aggregate list:sets (members must exist first), then destroy unreferenced
-    MADMIN_AO_/AG_/RS_/RD_ sets. Never raises.
-
-    plan = {
-      "objects":   { ref_key: {type, value, enabled, resolved_ips} },  # all leaf objects needed
-      "groups":    { ref_key: {enabled, member_object_keys: [ref_key,...]} },
-      "rule_sets": { agg_set_name: [leaf_set_name, ...] },
-    }
-    """
-    try:
-        objects = plan.get("objects", {})
-        groups = plan.get("groups", {})
-        rule_sets = plan.get("rule_sets", {})
-
-        # 1) leaf object hash:net sets
-        for ref_key, obj in objects.items():
-            iptables.ipset_restore_net(object_leaf_set_name(ref_key), _object_entries(obj))
-
-        # 2) group list:sets — members (leaf object sets) now exist
-        for ref_key, g in groups.items():
-            members = (
-                [object_leaf_set_name(k) for k in g.get("member_object_keys", [])]
-                if g.get("enabled", True) else []
-            )
-            iptables.ipset_restore_list(group_set_name(ref_key), members)
-
-        # 3) per-rule aggregate list:sets — members are leaf object sets
-        for agg_name, member_set_names in rule_sets.items():
-            iptables.ipset_restore_list(agg_name, member_set_names)
-
-        # 4) destroy unreferenced
-        keep = (
-            {object_leaf_set_name(k) for k in objects}
-            | {group_set_name(k) for k in groups}
-            | set(rule_sets.keys())
-        )
-        _destroy_unreferenced(keep)
-    except Exception as e:
-        logger.error(f"Address: sync_referenced failed: {e}", exc_info=True)
-
-
-def _destroy_unreferenced(keep: set) -> None:
-    """Destroy MADMIN_AO_/AG_/RS_/RD_ sets not in `keep`. list:sets first so a
-    stale list:set never blocks destruction of a member it references."""
-    if iptables._inert():
-        return
-    import subprocess
-    try:
-        result = subprocess.run(["ipset", "list", "-name"], capture_output=True, text=True, timeout=30)
-    except FileNotFoundError:
-        return
-    if result.returncode != 0:
-        return
-    to_destroy = [
-        n for n in result.stdout.split()
-        if n.startswith(_MANAGED_PREFIXES) and n not in keep
-    ]
-    to_destroy.sort(key=lambda n: 0 if n.startswith(_LIST_PREFIXES) else 1)
-    for name in to_destroy:
-        iptables.ipset_destroy(name)
-        logger.info(f"Address: destroyed unreferenced ipset {name}")
-
-
 def refresh_dynamic(objects: Iterable[dict]) -> Dict[str, List[str]]:
     """
-    Re-resolve fqdn objects and re-download geo objects, rebuilding their leaf
-    sets. Returns {ref_key: fresh_ips} for fqdn objects whose resolution
+    Re-resolve fqdn objects and re-download geo objects (the geoip disk
+    cache). Returns {ref_key: fresh_ips} for fqdn objects whose resolution
     succeeded, so the caller (which holds the DB session) can persist
-    resolved_ips. Geo uses the geoip disk cache and is not persisted here.
-    Never raises per object.
+    resolved_ips and have the ruleset loaded again. Never raises per object.
     """
     fresh: Dict[str, List[str]] = {}
     for obj in objects:
@@ -253,16 +159,9 @@ def refresh_dynamic(objects: Iterable[dict]) -> Dict[str, List[str]]:
             if t == "fqdn":
                 ips = _resolve_fqdn(obj["value"])
                 if ips:
-                    iptables.ipset_restore_net(object_leaf_set_name(ref_key), ips)
                     fresh[ref_key] = ips
-                elif obj.get("resolved_ips"):
-                    iptables.ipset_restore_net(
-                        object_leaf_set_name(ref_key), list(obj["resolved_ips"])
-                    )
             elif t == "geo":
-                cidrs = geoip.country_cidrs(obj["value"], force_reload=True)
-                if cidrs:
-                    iptables.ipset_restore_net(object_leaf_set_name(ref_key), cidrs)
+                geoip.country_cidrs(obj["value"], force_reload=True)
         except Exception as e:
             logger.error(f"Address: refresh failed for {ref_key} ({t}): {e}")
     return fresh

@@ -247,12 +247,10 @@ apt-get install -y python3-pip python3-venv python3-dev python3-full
 log_info "Installing Nginx..."
 apt-get install -y nginx
 
-# Pre-seed iptables-persistent (silent install)
-echo iptables-persistent iptables-persistent/autosave_v4 boolean true | debconf-set-selections
-echo iptables-persistent iptables-persistent/autosave_v6 boolean true | debconf-set-selections
-
-# Firewall (tcpdump: traffic capture from the firewall page)
-apt-get install -y iptables iptables-persistent ipset conntrack tcpdump nftables
+# Firewall: nftables, loaded by madmind (conntrack: sessions; tcpdump: traffic
+# capture from the firewall page). No iptables, ipset or iptables-persistent
+# from 2.11.0.
+apt-get install -y nftables conntrack tcpdump
 # nft is run by madmind; the distribution's own nftables.service would load
 # /etc/nftables.conf, which starts with `flush ruleset`
 systemctl disable --now nftables.service 2>/dev/null || true

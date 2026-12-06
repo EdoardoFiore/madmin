@@ -5,7 +5,6 @@ Provides system statistics using psutil.
 """
 import logging
 import subprocess
-import shutil
 import os
 from typing import Optional, List
 from datetime import datetime, timedelta
@@ -112,7 +111,7 @@ class SystemService:
         services = {}
         
         # Check systemd services
-        service_names = ['postgresql', 'nginx', 'madmin']
+        service_names = ['postgresql', 'nginx', 'madmin', 'madmind']
         for svc in service_names:
             try:
                 result = subprocess.run(
@@ -131,12 +130,6 @@ class SystemService:
                     "status": "unknown",
                     "error": str(e)
                 }
-        
-        # Check iptables availability
-        services['iptables'] = {
-            "active": shutil.which('iptables') is not None,
-            "status": "available" if shutil.which('iptables') else "not found"
-        }
         
         return services
     

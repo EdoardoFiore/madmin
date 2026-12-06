@@ -78,7 +78,7 @@ def test_advanced_preview_is_code_block(app, errors):
     app.wait_for_selector("#rule-modal.show")
     block = app.locator("#rule-modal .code-block")
     assert block.locator(".code-block-copy").count() == 1
-    assert "iptables -t filter" in app.text_content("#iptables-preview")
+    assert "add rule inet madmin input" in app.text_content("#rule-preview")
     # objects only: no IP / CIDR mode for a new rule
     assert not app.is_visible("#rule-source-mode")
     assert not errors, errors

@@ -46,16 +46,5 @@ async def run():
     except Exception as e:
         logger.warning("Failed to clean sentinel: %s", e)
 
-    # 5) Remove MOD_REVPROXY_INPUT chain and its rules
-    try:
-        from core.firewall import iptables as core_iptables
-        chain = "MOD_REVPROXY_INPUT"
-        core_iptables.remove_jump_rule("INPUT", chain, "filter")
-        core_iptables.flush_chain(chain, "filter")
-        core_iptables.delete_chain(chain, "filter")
-        logger.info("Reverse Proxy on_disable: firewall chain %s removed", chain)
-    except Exception as e:
-        logger.warning("Reverse Proxy on_disable: firewall cleanup error: %s", e)
-
     logger.info("Reverse Proxy on_disable: complete")
     return True

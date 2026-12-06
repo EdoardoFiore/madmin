@@ -1825,7 +1825,7 @@ def _model_default(table_name: str, column_name: str):
     declare theirs in Python (`Field(default=...)`). Without this, a column added
     after an old backup was taken is backfilled with a bare type default: an
     empty string where the model says "ACCEPT" or "trap", which then produces
-    silently broken iptables and swanctl directives instead of a visible error.
+    silently broken firewall rules and swanctl directives instead of a visible error.
 
     Callable defaults (uuid4, utcnow) are left to _default_for_type, which
     generates a fresh value of the right shape.

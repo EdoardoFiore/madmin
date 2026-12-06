@@ -366,7 +366,7 @@ class ModuleLoader:
                 # Pass the session only to hooks that declare a parameter for it
                 # (on_startup, on_disable); no-arg hooks call run().
                 args = (session,) if session is not None and len(inspect.signature(run_fn).parameters) >= 1 else ()
-                # Sync hooks run subprocesses (systemctl, iptables, sysctl) and
+                # Sync hooks run subprocesses (systemctl, sysctl) and
                 # sleeps: off the event loop, so activation doesn't freeze the API
                 if inspect.iscoroutinefunction(run_fn):
                     await run_fn(*args)
@@ -873,26 +873,14 @@ class ModuleLoader:
                 if not hook_ok:
                     errors.append("Hook on_disable ha riportato errori (pulizia di sistema potenzialmente incompleta)")
             
-            # 2. Remove firewall chain records and rebuild jumps for remaining chains
+            # 2. Remove firewall chain records
             try:
-                from core.firewall.orchestrator import firewall_orchestrator
-
-                # Save affected parent chains BEFORE deleting from DB
-                chain_result = await session.execute(
-                    select(ModuleChain).where(ModuleChain.module_id == module_id)
-                )
-                mod_chains = chain_result.scalars().all()
-                affected_parents = list({(mc.parent_chain, mc.table_name) for mc in mod_chains})
-
+                # The module's chains leave the ruleset at the reconcile that
+                # follows the commit (core.firewall.triggers)
                 async with session.begin_nested():
                     await session.execute(
                         delete(ModuleChain).where(ModuleChain.module_id == module_id)
                     )
-
-                # Rebuild jump rules for each affected parent chain so remaining
-                # module chains and MADMIN core chains stay properly connected
-                for parent_chain, table_name in affected_parents:
-                    await firewall_orchestrator.rebuild_chain_jumps(session, parent_chain, table_name)
 
                 logger.info(f"Removed firewall chain records for {module_id}")
             except Exception as e:

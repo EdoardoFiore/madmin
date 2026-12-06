@@ -7,7 +7,7 @@ create_task() can be garbage-collected mid-run, and its exception is reported
 it finishes and a failure is logged with its traceback.
 
 resource_lock: one asyncio.Lock per name, for read-modify-write sequences
-that span an await (an iptables rebuild, a config file shared by several
+that span an await (a firewall rebuild, a config file shared by several
 requests).
 """
 import asyncio

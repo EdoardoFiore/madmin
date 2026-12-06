@@ -5,13 +5,12 @@ Downloads per-country aggregated CIDR lists from ipdeny.com and caches them on
 disk. This module is a pure *data provider*: it exposes the ISO country catalog
 and the per-country CIDR lists (country_cidrs), which core.firewall.addresses
 uses to materialize geo-type address objects under the uniform MADMIN_AO_<ref_key>
-naming. geoip itself no longer owns or names any ipset.
+naming.
 
 Design goals:
 - No new pip dependency (uses stdlib urllib).
-- Fail-soft: download/network errors never raise and never empty an in-use ipset
+- Fail-soft: download/network errors never raise and never empty an in-use set
   (the last good cached zone file is kept and reused).
-- mock_iptables aware: skips real ipset commands in development.
 """
 import logging
 import re
@@ -361,7 +360,7 @@ def country_cidrs(cc: str, force_reload: bool = False) -> List[str]:
 
     This is the data-provider entry point used by core.firewall.addresses to
     materialize geo-type address objects under the uniform MADMIN_AO_<ref_key>
-    naming. geoip no longer owns any ipset — it only provides country data.
+    naming. geoip only provides country data.
     """
     cc = cc.lower()
     if force_reload or not _cache_file(cc).exists():

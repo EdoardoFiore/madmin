@@ -5,7 +5,7 @@ Business logic for DNS operations: config generation, service management,
 zone file creation, and DNS query testing.
 
 Uses core utilities:
-- core.firewall.iptables for firewall rules (port 53 UDP/TCP)
+- hooks/firewall_ir.py opens port 53 UDP/TCP in the nftables ruleset
 - core.services.service.SystemdService for bind9 service control
 """
 import asyncio
@@ -24,7 +24,6 @@ from sqlmodel import select, func
 from sqlalchemy.orm import selectinload
 
 from core import validation
-from core.firewall import iptables as core_iptables
 from core.services.service import SystemdService
 from core.network.service import network_service
 
@@ -44,9 +43,6 @@ TEMPLATE_DIR = Path(__file__).parent / "templates"
 
 # Service name
 BIND_SERVICE = "named"  # bind9 uses 'named' as service name
-
-# Firewall chain (from manifest)
-DNS_FW_CHAIN = "MOD_DNS_INPUT"
 
 # Valid record types
 VALID_RECORD_TYPES = {"A", "AAAA", "CNAME", "MX", "TXT", "SRV", "NS", "PTR"}
@@ -403,10 +399,7 @@ class DnsService:
             snapshot.restore()
             return False, f"Configurazione non valida: {msg}"
         
-        # 3. Apply firewall rules
-        fw_ok, fw_msg = self.apply_firewall_rules()
-
-        # 4. Restart service
+        # 3. Restart service
         success, msg = await asyncio.to_thread(SystemdService.restart, BIND_SERVICE)
         if not success:
             journal_msg = await asyncio.to_thread(self._get_journal_errors)
@@ -414,10 +407,7 @@ class DnsService:
             await asyncio.to_thread(SystemdService.restart, BIND_SERVICE)
             return False, f"Errore riavvio servizio: {msg}. {journal_msg} (configurazione precedente ripristinata)"
 
-        result_msg = "Configurazione applicata e servizio riavviato"
-        if not fw_ok:
-            result_msg += f" (attenzione: regole firewall non applicate: {fw_msg})"
-        return True, result_msg
+        return True, "Configurazione applicata e servizio riavviato"
 
     async def apply_single_zone(self, session: AsyncSession, zone: DnsZone) -> Tuple[bool, str]:
         """
@@ -575,59 +565,6 @@ class DnsService:
             return result.stdout.strip()
         except Exception:
             return ""
-
-    # =========================================================
-    #  FIREWALL (using core.firewall.iptables)
-    # =========================================================
-
-    def apply_firewall_rules(self) -> tuple[bool, str]:
-        """
-        Apply firewall rules for DNS (port 53 UDP/TCP).
-        Uses core.firewall.iptables for rule management.
-        Returns (success, message).
-        """
-        try:
-            # Create or flush the module chain
-            core_iptables.create_or_flush_chain(DNS_FW_CHAIN, "filter")
-
-            # Allow DNS on UDP port 53
-            core_iptables.add_rule(
-                table="filter",
-                chain=DNS_FW_CHAIN,
-                action="ACCEPT",
-                protocol="udp",
-                port="53",
-                comment="DNS UDP"
-            )
-
-            # Allow DNS on TCP port 53 (zone transfers, large responses)
-            core_iptables.add_rule(
-                table="filter",
-                chain=DNS_FW_CHAIN,
-                action="ACCEPT",
-                protocol="tcp",
-                port="53",
-                comment="DNS TCP"
-            )
-
-            # Ensure jump rule from INPUT → MOD_DNS_INPUT
-            core_iptables.ensure_jump_rule("INPUT", DNS_FW_CHAIN, "filter")
-
-            logger.info("DNS firewall rules applied")
-            return True, "OK"
-        except Exception as e:
-            logger.error(f"Failed to apply DNS firewall rules: {e}")
-            return False, str(e)
-
-    def remove_firewall_rules(self):
-        """Remove DNS firewall rules (called on disable)."""
-        try:
-            core_iptables.remove_jump_rule("INPUT", DNS_FW_CHAIN, "filter")
-            core_iptables.flush_chain(DNS_FW_CHAIN, "filter")
-            core_iptables.delete_chain(DNS_FW_CHAIN, "filter")
-            logger.info("DNS firewall rules removed")
-        except Exception as e:
-            logger.warning(f"Error removing DNS firewall rules: {e}")
 
     # =========================================================
     #  DNS QUERY TEST

@@ -124,9 +124,6 @@ async def create_tunnel(
     if tunnel.auth_method == "psk" and tunnel.psk:
         await _update_all_secrets(db)
     
-    # Setup base INPUT rules for IPsec traffic
-    await run_in_threadpool(strongswan_service.setup_ipsec_input_rules)
-    
     # Reload swanctl
     await run_in_threadpool(strongswan_service.load_all_connections)
     
@@ -287,14 +284,6 @@ async def delete_tunnel(
     # Remove config file
     await run_in_threadpool(strongswan_service.delete_tunnel_config, tunnel.id)
 
-    # Chains, jumps and NAT exemptions of this tunnel's Child SAs, addressed by
-    # id — no ordering involved. Anything older that this list cannot name is
-    # collected by the prune below, which decides from the database.
-    child_ids = (await db.execute(
-        select(IpsecChildSa.id).where(IpsecChildSa.tunnel_id == tunnel.id)
-    )).scalars().all()
-    await strongswan_service.remove_tunnel_firewall_chains(tunnel.id, child_ids)
-    
     # Delete traffic stats first (to avoid FK constraint violation)
     from modules.strongswan.models import IpsecTrafficStats
     await db.execute(
@@ -311,9 +300,8 @@ async def delete_tunnel(
     # Reload
     await run_in_threadpool(strongswan_service.load_all_connections)
 
-    # Safety net: anything this tunnel left behind (or an earlier version did)
-    # is now unaccounted for in the DB and gets collected.
-    await strongswan_service.prune_orphan_firewall_objects(db)
+    # Safety net: config files this tunnel (or an earlier version) left behind
+    await strongswan_service.prune_orphan_configs(db)
     
     logger.info(f"Deleted IPsec tunnel: {tunnel_name}")
     
@@ -561,16 +549,6 @@ async def create_child_sa(
     )
     await run_in_threadpool(strongswan_service.sync_tunnel_config, tunnel, config)
     
-    # Setup firewall chains for this Child SA
-    all_children_result = await db.execute(
-        select(IpsecChildSa)
-        .where(IpsecChildSa.tunnel_id == tunnel.id)
-        .order_by(IpsecChildSa.name)
-        .options(selectinload(IpsecChildSa.firewall_rules))
-    )
-    all_children = all_children_result.scalars().all()
-    await strongswan_service.setup_tunnel_firewall_chains(tunnel, all_children, db)
-
     # Load only this tunnel's connection (leaves other tunnels untouched)
     await run_in_threadpool(
         strongswan_service.load_single_connection,
@@ -628,16 +606,6 @@ async def update_child_sa(
         .where(IpsecTunnel.id == tunnel_id)
     )
     tunnel = result.scalar_one_or_none()
-    
-    # Refresh firewall chains when the traffic selectors changed, and drop them
-    # when the Child SA was disabled — a disabled Child SA is absent from the
-    # connection, so leaving its chains behind would be a residue. Only this
-    # Child SA is touched: its siblings keep their own id-derived names.
-    if not child.enabled:
-        await strongswan_service.remove_child_firewall_chain(tunnel.id, child.id)
-    elif data.local_ts or data.remote_ts or data.enabled:
-        await strongswan_service.remove_child_firewall_chain(tunnel.id, child.id)
-        await strongswan_service.setup_tunnel_firewall_chains(tunnel, [child], db)
     
     # Regenerate config
     child_sas_data = [
@@ -721,16 +689,11 @@ async def delete_child_sa(
     tunnel = child.tunnel
     child_name = child.name
     
-    # 1. Remove only this Child SA's firewall objects — the siblings' chains are
-    #    named after their own ids, so nothing else has to be rebuilt.
-    if tunnel:
-        await strongswan_service.remove_child_firewall_chain(tunnel.id, child.id)
-    
-    # 2. Delete child from DB
+    # 1. Delete child from DB
     await db.delete(child)
     await db.commit()
     
-    # 3. Handle remaining children tasks (Config)
+    # 2. Handle remaining children tasks (Config)
     if tunnel:
         # Fetch remaining children
         remaining_result = await db.execute(
@@ -795,7 +758,7 @@ async def delete_child_sa(
 
     await db.commit()
 
-    await strongswan_service.prune_orphan_firewall_objects(db)
+    await strongswan_service.prune_orphan_configs(db)
 
     logger.info(f"Deleted Child SA {child_name}")
     
@@ -926,18 +889,6 @@ async def create_firewall_rule(
     await db.commit()
     await db.refresh(rule)
     
-    # Refresh firewall chains
-    tunnel = child.tunnel
-    all_children_result = await db.execute(
-        select(IpsecChildSa)
-        .where(IpsecChildSa.tunnel_id == tunnel.id)
-        .order_by(IpsecChildSa.name)
-        .options(selectinload(IpsecChildSa.firewall_rules))
-    )
-    all_children = all_children_result.scalars().all()
-    
-    await strongswan_service.setup_tunnel_firewall_chains(tunnel, all_children, db)
-    
     logger.info(f"Created firewall rule for Child SA {child.name}")
     
     return rule
@@ -972,18 +923,6 @@ async def update_firewall_rule(
     await db.commit()
     await db.refresh(rule)
     
-    # Refresh firewall chains
-    tunnel = rule.child_sa.tunnel
-    all_children_result = await db.execute(
-        select(IpsecChildSa)
-        .where(IpsecChildSa.tunnel_id == tunnel.id)
-        .order_by(IpsecChildSa.name)
-        .options(selectinload(IpsecChildSa.firewall_rules))
-    )
-    all_children = all_children_result.scalars().all()
-    
-    await strongswan_service.setup_tunnel_firewall_chains(tunnel, all_children, db)
-    
     logger.info(f"Updated firewall rule {rule_id}")
     
     return rule
@@ -1002,29 +941,16 @@ async def delete_firewall_rule(
         select(IpsecTunnelFirewallRule)
         .where(IpsecTunnelFirewallRule.id == rule_id)
         .where(IpsecTunnelFirewallRule.child_sa_id == child_id)
-        .options(selectinload(IpsecTunnelFirewallRule.child_sa).selectinload(IpsecChildSa.tunnel))
     )
     rule = result.scalar_one_or_none()
     
     if not rule:
         raise HTTPException(status_code=404, detail="Firewall rule not found")
     
-    tunnel = rule.child_sa.tunnel
     name = rule.description or f"Rule {rule_id[:8]}"
     
     await db.delete(rule)
     await db.commit()
-    
-    # Refresh firewall chains
-    all_children_result = await db.execute(
-        select(IpsecChildSa)
-        .where(IpsecChildSa.tunnel_id == tunnel.id)
-        .order_by(IpsecChildSa.name)
-        .options(selectinload(IpsecChildSa.firewall_rules))
-    )
-    all_children = all_children_result.scalars().all()
-    
-    await strongswan_service.setup_tunnel_firewall_chains(tunnel, all_children, db)
     
     logger.info(f"Deleted firewall rule {name}")
     
@@ -1067,18 +993,6 @@ async def reorder_firewall_rules(
     
     await db.commit()
     
-    # Refresh firewall chains
-    tunnel = child.tunnel
-    all_children_result = await db.execute(
-        select(IpsecChildSa)
-        .where(IpsecChildSa.tunnel_id == tunnel.id)
-        .order_by(IpsecChildSa.name)
-        .options(selectinload(IpsecChildSa.firewall_rules))
-    )
-    all_children = all_children_result.scalars().all()
-    
-    await strongswan_service.setup_tunnel_firewall_chains(tunnel, all_children, db)
-    
     logger.info(f"Reordered firewall rules for Child SA {child.name}")
     
     return {"status": "reordered", "count": len(data.rules)}
@@ -1115,18 +1029,6 @@ async def update_default_policy(
         child.firewall_policy_out = data.policy_out
         
     await db.commit()
-    
-    # Refresh firewall chains
-    tunnel = child.tunnel
-    all_children_result = await db.execute(
-        select(IpsecChildSa)
-        .where(IpsecChildSa.tunnel_id == tunnel.id)
-        .order_by(IpsecChildSa.name)
-        .options(selectinload(IpsecChildSa.firewall_rules))
-    )
-    all_children = all_children_result.scalars().all()
-    
-    await strongswan_service.setup_tunnel_firewall_chains(tunnel, all_children, db)
     
     logger.info(f"Updated default policy for Child SA {child.name}")
     

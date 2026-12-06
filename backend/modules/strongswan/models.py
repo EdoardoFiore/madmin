@@ -170,7 +170,7 @@ class IpsecTunnelFirewallRule(SQLModel, table=True):
     Firewall rule for IPsec Child SA.
     
     Enables granular traffic control per Child SA with directional rules.
-    Rules are applied in order within dedicated iptables chains per Child SA.
+    Rules are applied in order within dedicated firewall chains per Child SA.
     """
     __tablename__ = "ipsec_tunnel_firewall_rule"
     

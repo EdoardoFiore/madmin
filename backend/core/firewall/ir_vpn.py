@@ -2,8 +2,7 @@
 Pieces of the VPN modules' firewall IR (WireGuard, OpenVPN) that are the
 same in both: client mode (a LAN gateway towards an upstream server),
 groups, site-to-site, the NAT of the tunnel subnet. Each module's
-hooks/firewall_ir.py assembles them in the order its iptables code leaves
-the rules in.
+hooks/firewall_ir.py assembles them in its own order.
 """
 import logging
 from ipaddress import ip_network

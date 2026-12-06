@@ -21,7 +21,7 @@ ExecStart=/opt/madmin/current/venv/bin/uvicorn main:app --host 127.0.0.1 --port 
 Restart=always
 RestartSec=5
 LimitNOFILE=65536
-# Root is needed (iptables, /etc/*, systemctl), so only what the modules never
+# Root is needed (/etc/*, systemctl, ip, wg), so only what the modules never
 # use is taken away. Not ProtectSystem/ProtectKernelTunables: modules write
 # /etc and net.ipv4.ip_forward.
 # No NoNewPrivileges: Ubuntu 26.04 confines wg-quick, wg, swanctl, tcpdump...

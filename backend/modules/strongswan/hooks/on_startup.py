@@ -7,8 +7,8 @@ reconcile from the persisted desired state (IpsecTunnel.enabled). Reuses
 StrongSwanService.bring_tunnel_up so behaviour matches the /start endpoint.
 Idempotent: skips tunnels already ESTABLISHED.
 
-Runs a reconciliation pass first, so the runtime state charon and iptables were
-left in always matches the database — including anything an older build left
+Runs a reconciliation pass first, so the runtime state charon was left in
+always matches the database — including anything an older build left
 behind, whose names were derived from the (mutable) tunnel name.
 """
 import logging
@@ -36,7 +36,7 @@ async def _clean_stale_state(session: AsyncSession) -> None:
     from modules.strongswan.models import IpsecTunnel
     from modules.strongswan.service import CONN_PREFIX, conn_name, strongswan_service
 
-    await strongswan_service.prune_orphan_firewall_objects(session)
+    await strongswan_service.prune_orphan_configs(session)
 
     result = await session.execute(select(IpsecTunnel))
     tunnels = result.scalars().all()
@@ -78,16 +78,11 @@ async def run(session: AsyncSession):
     for tunnel in tunnels:
         try:
             # Idempotent: skip re-initiation if already established (charon
-            # auto-started the SA at boot). But its firewall chains / NAT
-            # exemptions are NOT persisted, so rebuild them from code here —
-            # otherwise an already-UP tunnel keeps stale/missing rules after boot.
+            # auto-started the SA at boot); its firewall is built from the
+            # database with the rest of the ruleset.
             status = await asyncio.to_thread(strongswan_service.get_tunnel_status, tunnel.id)
             if status and status.get("ike_state") == "ESTABLISHED":
                 tunnel.status = "established"
-                try:
-                    await strongswan_service.apply_tunnel_firewall(tunnel, session)
-                except Exception as e:
-                    logger.error(f"Firewall setup for established tunnel {tunnel.name} failed: {e}")
                 continue
 
             if await strongswan_service.bring_tunnel_up(tunnel, session):

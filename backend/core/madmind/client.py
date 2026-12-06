@@ -7,7 +7,8 @@ for now: calls are rare (health, then commits in phase 2) and a broken
 connection never outlives a request.
 
 MOCK_MADMIND=true (tests, development without the daemon) answers in
-process with the same replies.
+process with the same replies; MOCK_IPTABLES=true implies it (the firewall
+is loaded through madmind from 2.11.0).
 """
 import asyncio
 import itertools
@@ -151,7 +152,9 @@ _client: Optional[MadmindClient] = None
 def get_client() -> MadmindClient:
     global _client
     if _client is None:
-        mock = os.environ.get("MOCK_MADMIND", "").lower() in ("1", "true", "yes")
+        from config import get_settings
+        mock = (os.environ.get("MOCK_MADMIND", "").lower() in ("1", "true", "yes")
+                or get_settings().mock_iptables)
         path = os.environ.get("MADMIND_SOCKET", SOCKET_PATH)
         _client = MockMadmindClient(path) if mock else MadmindClient(path)
     return _client

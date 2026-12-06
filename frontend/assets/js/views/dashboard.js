@@ -467,7 +467,7 @@ function renderServices() {
             <div class="card-body">
                 <div class="row g-3" id="services-status-container">
                     ${['madmin|ti ti-server|bg-primary-lt|MADMIN', 'postgresql|ti ti-database|bg-blue-lt|PostgreSQL',
-            'nginx|ti ti-world|bg-green-lt|Nginx', 'iptables|ti ti-shield-lock|bg-orange-lt|iptables']
+            'nginx|ti ti-world|bg-green-lt|Nginx', 'madmind|ti ti-shield-lock|bg-orange-lt|Firewall (madmind)']
             .map(s => {
                 const [id, icon, bg, name] = s.split('|');
                 return `
@@ -777,7 +777,7 @@ async function loadServicesStatus() {
         }
     } catch (error) {
         console.error('Error loading services status:', error);
-        ['madmin', 'postgresql', 'nginx', 'iptables'].forEach(svc => {
+        ['madmin', 'postgresql', 'nginx', 'madmind'].forEach(svc => {
             const el = document.getElementById(`svc-${svc}`);
             if (el) el.innerHTML = `<span class="badge bg-secondary-lt">${t('dashboard.unknown')}</span>`;
         });

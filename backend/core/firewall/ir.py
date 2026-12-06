@@ -2,18 +2,18 @@
 The firewall ruleset as the typed IR madmind compiles to nftables
 (madmind/crates/madmind-api/src/firewall.rs; MADMIN 2 phase 2).
 
-Same meaning as orchestrator.build_ruleset (the iptables engine, until the
-switch): built-in accepts, LAN isolation and NAT-pool guard, the admin's
-rules, the companions of port forwards (FORWARD accept, INPUT accept for a
-REDIRECT or a DNAT to this machine, hairpin), policy NAT scoped by conntrack
-mark, IP pools, FORWARD groups in section order, implicit denies. Address
-objects and groups become nft sets with their resolved entries.
+Built-in accepts, LAN isolation and NAT-pool guard, the admin's rules, the
+companions of port forwards (FORWARD accept, INPUT accept for a REDIRECT or
+a DNAT to this machine, hairpin), policy NAT scoped by conntrack mark, IP
+pools, FORWARD groups in section order, the modules' chains, implicit
+denies. Address objects and groups become nft sets with their resolved
+entries. Chain and comment names keep their iptables-era form (naming.py):
+counters, the API and the UI key on them.
 
 Nothing here touches the system: the forward section sync runs in a
 savepoint that is rolled back, FQDN/geo entries come from their caches.
 madmind re-checks every value; one rule this module cannot express is
-skipped with its companions, like the iptables builder does, so one bad row
-never blocks the whole ruleset.
+skipped with its companions, so one bad row never blocks the whole ruleset.
 """
 import asyncio
 import ipaddress
@@ -24,7 +24,7 @@ from typing import Dict, List, Optional, Tuple
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import addresses, iptables, natpool, surface
+from . import addresses, naming, natpool, surface
 from .models import MachineFirewallRule, ModuleChain, NatPool
 from .ports import parse_port_spec
 
@@ -100,7 +100,7 @@ def addr_match(value: Optional[str]) -> Optional[dict]:
     negate = value.startswith("!")
     if negate:
         value = value[1:].strip()
-    set_name = iptables.parse_set(value)
+    set_name = naming.parse_set(value)
     out: dict = {"set": set_ident(set_name)} if set_name else {"addr": _addr(value)}
     if negate:
         out["not"] = True
@@ -192,7 +192,7 @@ def rule(*, action: dict, protocol: Optional[str] = None, source: Optional[str] 
     proto = (protocol or "").lower()
     if proto and proto != "all":
         out["proto"] = _proto(proto)
-    # A port without tcp/udp is ignored, as by the iptables builder
+    # A port without tcp/udp is ignored (the API refuses one)
     if port and proto in ("tcp", "udp"):
         out["dport"] = _ports(port)
     if states := _states(state):
@@ -244,7 +244,7 @@ def action_of(rule_row, nat_target: Optional[Tuple[str, Dict]] = None,
         target = to_destination if to_destination is not None else rule_row.to_destination
         if not target:
             raise ValueError("DNAT senza destinazione interna")
-        ip, port = iptables.split_ip_port(target)
+        ip, port = naming.split_ip_port(target)
         out = {"type": "dnat", "addr": str(ipaddress.IPv4Address(ip))}
         if (p := _port_range(port)) is not None:
             out["port"] = p
@@ -493,7 +493,7 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
             fields = redirect_input_fields(r)
         elif r.action == "DNAT":
             target = dnat_targets.get(r.id)
-            dest_ip = iptables.split_ip_port(target)[0] if target else None
+            dest_ip = naming.split_ip_port(target)[0] if target else None
             if not dest_ip or dest_ip not in topo["local_ips"]:
                 continue
             fields = dnat_input_fields(r, target)
@@ -518,7 +518,7 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
     groups = forward_groups(forward_rows, section_order)
     nat_policies = [r for members in groups.values() for r in members if r.policy_nat and r.action == "ACCEPT"]
     nat_marks = {r.id: (i + 1) << 16 for i, r in enumerate(nat_policies[:255])}
-    mask = iptables.POLICY_NAT_MARK_MASK
+    mask = naming.POLICY_NAT_MARK_MASK
 
     forward_rules = [*module_jumps["forward"], rule(action={"type": "accept"}, state="ESTABLISHED,RELATED", counter=False,
                           comment="MADMIN_BUILTIN_ESTABLISHED")]
@@ -526,7 +526,7 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
     for (in_if, out_if), members in groups.items():
         if not members:
             continue
-        name = ident(iptables.forward_subchain_name(in_if, out_if))
+        name = ident(naming.forward_subchain_name(in_if, out_if))
         forward_rules.append(jump(name, in_interface=in_if or None, out_interface=out_if or None))
         body: List[dict] = []
         for r in members:
@@ -567,7 +567,7 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
         target = dnat_targets.get(r.id)
         if not target or not topo["lan_networks"]:
             continue
-        dest_ip, dest_port = iptables.split_ip_port(target)
+        dest_ip, dest_port = naming.split_ip_port(target)
         int_port = translated_port(dest_port) or r.port
         eff = eff_map.get(r.id)
         eff_dest = eff[1] if (eff and eff[1] is not None) else r.destination
@@ -606,7 +606,7 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
                     used.add(s)
     by_ident = {}
     for token in [t for pair in eff_map.values() for t in pair if t]:
-        name = iptables.parse_set(token)
+        name = naming.parse_set(token)
         if name:
             by_ident[set_ident(name)] = name
     sets += await _sets(plan, {by_ident[s] for s in used if s in by_ident})

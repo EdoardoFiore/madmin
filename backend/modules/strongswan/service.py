@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import List, Dict, Optional, Any
 from datetime import datetime
 import uuid
-from core.firewall import iptables as core_iptables
+from core.firewall import naming
 from core.fsutil import atomic_write
 from core.timeutil import utcnow
 
@@ -22,12 +22,10 @@ VICI_SOCKET = "/var/run/charon.vici"
 
 # --- Stable identities -------------------------------------------------------
 #
-# Every name strongSwan and iptables see is derived from a DB primary key, never
-# from the user-visible tunnel/Child SA name. Renaming is therefore purely
-# cosmetic, and nothing is ever orphaned by an edit. The keys are short digests
-# so the chain names stay inside the iptables limit: a chain name whose length
-# reaches XT_EXTENSION_MAXNAMELEN (29) is rejected, so 28 characters is the most
-# iptables accepts and IPSEC_<8>_<8>_OUT lands on 27.
+# Every name strongSwan and the firewall see is derived from a DB primary key,
+# never from the user-visible tunnel/Child SA name. Renaming is therefore
+# purely cosmetic, and nothing is ever orphaned by an edit. The keys are short
+# digests: IPSEC_<8>_<8>_OUT lands on 27 characters (naming.MAX_CHAIN_LEN).
 
 CONN_PREFIX = "madmin_"
 CHAIN_PREFIX = "IPSEC_"
@@ -75,17 +73,14 @@ def secret_label(tunnel_id) -> str:
 
 
 def rule_token(tunnel_id, child_id) -> str:
-    """iptables comment identifying the rules of one Child SA.
+    """Comment identifying the firewall rules of one Child SA.
 
     Built with the shared chain-name builder the VPN modules use, so the whole
     project has one naming scheme. It is fed the primary keys rather than the
     user-facing names: the readable fragments it keeps would otherwise go stale
     (or orphan every chain) the moment a tunnel or Child SA is renamed.
-
-    Matched by exact equality — never as a substring, which would let one
-    tunnel's cleanup delete another's rules.
     """
-    return core_iptables.hashed_chain_name(CHAIN_PREFIX, str(tunnel_id), str(child_id))
+    return naming.hashed_chain_name(CHAIN_PREFIX, str(tunnel_id), str(child_id))
 
 
 def chain_name(tunnel_id, child_id, direction: str) -> str:
@@ -100,7 +95,7 @@ class StrongSwanService:
     Handles:
     - VICI API connection for tunnel control
     - Configuration file generation
-    - Firewall rule management
+    (the firewall: hooks/firewall_ir.py)
     """
     
     # Firewall chain names (must match manifest.json)
@@ -961,47 +956,6 @@ connections {{
             logger.error(f"Failed to get tunnel logs: {e}")
             return {"logs": [], "errors": [{"description": str(e)}], "total_lines": 0}
     
-    # --- Firewall Rules ---
-    
-    def setup_ipsec_input_rules(self) -> bool:
-        """
-        Setup INPUT rules for IPsec traffic.
-        
-        Allows:
-        - UDP 500 (IKE)
-        - UDP 4500 (NAT-T)
-        - ESP protocol (50)
-        """
-        success = True
-        
-        # Allow IKE (UDP 500)
-        if not core_iptables.run_safe('filter', [
-            '-C', self.IPSEC_INPUT_CHAIN, '-p', 'udp', '--dport', '500', '-j', 'ACCEPT'
-        ], suppress_errors=True):
-            success &= core_iptables.run_safe('filter', [
-                '-A', self.IPSEC_INPUT_CHAIN, '-p', 'udp', '--dport', '500', '-j', 'ACCEPT'
-            ])
-        
-        # Allow NAT-T (UDP 4500)
-        if not core_iptables.run_safe('filter', [
-            '-C', self.IPSEC_INPUT_CHAIN, '-p', 'udp', '--dport', '4500', '-j', 'ACCEPT'
-        ], suppress_errors=True):
-            success &= core_iptables.run_safe('filter', [
-                '-A', self.IPSEC_INPUT_CHAIN, '-p', 'udp', '--dport', '4500', '-j', 'ACCEPT'
-            ])
-        
-        # Allow ESP
-        if not core_iptables.run_safe('filter', [
-            '-C', self.IPSEC_INPUT_CHAIN, '-p', 'esp', '-j', 'ACCEPT'
-        ], suppress_errors=True):
-            success &= core_iptables.run_safe('filter', [
-                '-A', self.IPSEC_INPUT_CHAIN, '-p', 'esp', '-j', 'ACCEPT'
-            ])
-        
-        if success:
-            logger.info("IPsec INPUT rules configured")
-        return success
-    
     # --- Traffic Statistics Collection ---
     
     async def collect_traffic_stats(self, db) -> int:
@@ -1314,132 +1268,7 @@ connections {{
             return 0
 
 
-    # --- Firewall Chain Management ---
-    
-    async def setup_tunnel_firewall_chains(self, tunnel, child_sas, db) -> bool:
-        """Create firewall chains for all Child SAs of a tunnel."""
-        from sqlalchemy import select
-        from sqlalchemy.orm import selectinload
-        from modules.strongswan.models import IpsecChildSa
-        
-        success = True
-
-        # The module chains survive a restart but are recreated empty on a box
-        # that never had them (a fresh deploy, a restored archive), and only
-        # POST /tunnels used to fill MOD_IPSEC_INPUT. Without it the peer cannot
-        # reach UDP 500/4500: the tunnel still comes up while we initiate, on
-        # conntrack alone, then dies whenever the peer has to start an exchange.
-        # Idempotent, so every path that (re)builds the chains can assert it.
-        success &= self.setup_ipsec_input_rules()
-        
-        for child_sa in child_sas:
-            if not child_sa.enabled:
-                logger.debug(f"Skipping disabled Child SA: {child_sa.name}")
-                continue
-            
-            chain_out = chain_name(tunnel.id, child_sa.id, "OUT")
-            chain_in = chain_name(tunnel.id, child_sa.id, "IN")
-            
-            logger.info(f"Setting up firewall chains: {chain_out}, {chain_in}")
-            
-            core_iptables.run_safe('filter', ['-N', chain_out], suppress_errors=True)
-            core_iptables.run_safe('filter', ['-N', chain_in], suppress_errors=True)
-
-            # -N is allowed to fail (chain already there), so confirm both chains
-            # really exist: without them the jump rules below are silently skipped
-            # and the tunnel comes up with no forwarding at all.
-            missing = [
-                c for c in (chain_out, chain_in)
-                if not core_iptables.run_safe('filter', ['-S', c], suppress_errors=True)
-            ]
-            if missing:
-                logger.error(
-                    f"Cannot create firewall chains {missing} for Child SA "
-                    f"{child_sa.name}: traffic for this tunnel will not be forwarded"
-                )
-                success = False
-                continue
-
-            core_iptables.run_safe('filter', ['-F', chain_out])
-            core_iptables.run_safe('filter', ['-F', chain_in])
-            
-            comment = rule_token(tunnel.id, child_sa.id)
-            
-            # Check and add OUT jump rule
-            rule_out_args = [
-                '-s', child_sa.local_ts, '-d', child_sa.remote_ts,
-                '-m', 'comment', '--comment', comment + "_OUT",
-                '-j', chain_out
-            ]
-            if not core_iptables.run_safe('filter', ['-C', self.IPSEC_FORWARD_CHAIN] + rule_out_args, suppress_errors=True):
-                core_iptables.run_safe('filter', ['-A', self.IPSEC_FORWARD_CHAIN] + rule_out_args)
-            
-            # Check and add IN jump rule
-            rule_in_args = [
-                '-s', child_sa.remote_ts, '-d', child_sa.local_ts,
-                '-m', 'comment', '--comment', comment + "_IN",
-                '-j', chain_in
-            ]
-            if not core_iptables.run_safe('filter', ['-C', self.IPSEC_FORWARD_CHAIN] + rule_in_args, suppress_errors=True):
-                core_iptables.run_safe('filter', ['-A', self.IPSEC_FORWARD_CHAIN] + rule_in_args)
-
-            # NAT exemption: keep the original LAN source for tunnel traffic so it
-            # matches the IPsec traffic selector instead of being SNAT/MASQUERADE'd
-            # by the host POSTROUTING rules (MOD_IPSEC_NAT runs before them).
-            success &= self._setup_nat_exemption(comment, child_sa.local_ts, child_sa.remote_ts)
-
-            result = await db.execute(
-                select(IpsecChildSa)
-                .where(IpsecChildSa.id == child_sa.id)
-                .options(selectinload(IpsecChildSa.firewall_rules))
-            )
-            child_sa_with_rules = result.scalar_one()
-            
-            success &= self._populate_child_sa_firewall_rules(
-                child_sa_with_rules, chain_out, chain_in
-            )
-        
-        return success
-    
-    def _populate_child_sa_firewall_rules(self, child_sa, chain_out: str, chain_in: str) -> bool:
-        """Populate firewall rules within Child SA chains."""
-        success = True
-        
-        rules_out = [r for r in child_sa.firewall_rules if r.enabled and r.direction in ["out", "both"]]
-        for rule in sorted(rules_out, key=lambda x: x.order):
-            iptables_cmd = self._build_iptables_rule(rule, chain_out)
-            if iptables_cmd:
-                success &= core_iptables.run_safe('filter', iptables_cmd)
-        
-        core_iptables.run_safe('filter', ['-A', chain_out, '-j', child_sa.firewall_policy_out])
-        
-        rules_in = [r for r in child_sa.firewall_rules if r.enabled and r.direction in ["in", "both"]]
-        for rule in sorted(rules_in, key=lambda x: x.order):
-            iptables_cmd = self._build_iptables_rule(rule, chain_in)
-            if iptables_cmd:
-                success &= core_iptables.run_safe('filter', iptables_cmd)
-        
-        core_iptables.run_safe('filter', ['-A', chain_in, '-j', child_sa.firewall_policy_in])
-        
-        return success
-    
-    def _build_iptables_rule(self, rule, chain: str):
-        """Convert firewall rule model to iptables command arguments."""
-        cmd = ['-A', chain]
-        
-        if rule.protocol and rule.protocol != "all":
-            cmd.extend(['-p', rule.protocol])
-        if rule.source:
-            cmd.extend(['-s', rule.source])
-        if rule.destination:
-            cmd.extend(['-d', rule.destination])
-        if rule.port and rule.protocol in ["tcp", "udp"]:
-            cmd.extend(['--dport', rule.port])
-        if rule.description:
-            cmd.extend(['-m', 'comment', '--comment', rule.description[:255]])
-        
-        cmd.extend(['-j', rule.action])
-        return cmd
+    # --- Firewall: built from the database by hooks/firewall_ir.py ---
 
     @staticmethod
     def _split_ts(ts: str) -> list:
@@ -1448,178 +1277,19 @@ connections {{
             return []
         return [p for p in ts.replace(',', ' ').split() if p]
 
-    def _setup_nat_exemption(self, comment: str, local_ts: str, remote_ts: str) -> bool:
-        """
-        Add NAT-exemption ACCEPT rules in MOD_IPSEC_NAT for every local/remote
-        subnet pair, in BOTH directions. ACCEPT is terminating in the nat table,
-        so it short-circuits the host SNAT/MASQUERADE in MADMIN_POSTROUTING and
-        preserves the original source IP.
 
-        Both directions are required because the host MASQUERADE catches
-        tunnel-selected traffic whichever way it is routed out:
-        - local -> remote: a LAN host reaching the peer must keep its real source
-          so the packet matches the IPsec traffic selector (else it isn't tunneled).
-        - remote -> local: a device on the peer side reaching a LAN service (e.g. a
-          branch printer hitting the HQ print/auth server) must not be collapsed
-          onto the gateway IP, or the service sees every branch as one source and
-          per-source auth/authorization breaks.
-        When no MASQUERADE would match, the ACCEPT is a harmless no-op.
-        """
-        success = True
-        subnets_local = self._split_ts(local_ts)
-        subnets_remote = self._split_ts(remote_ts)
-        # (src, dst) pairs for both directions of every subnet combination
-        pairs = [(l, r) for l in subnets_local for r in subnets_remote]
-        pairs += [(r, l) for l in subnets_local for r in subnets_remote]
-        for src, dst in pairs:
-            args = [
-                '-s', src, '-d', dst,
-                '-m', 'comment', '--comment', comment,
-                '-j', 'ACCEPT'
-            ]
-            if not core_iptables.run_safe('nat', ['-C', self.IPSEC_NAT_CHAIN] + args, suppress_errors=True):
-                success &= core_iptables.run_safe('nat', ['-A', self.IPSEC_NAT_CHAIN] + args)
-        return success
-
-    # --- Rule/chain scanning primitives ---
-    #
-    # Everything below keys off rule_token()/chain_name(), matched by exact
-    # equality or by an explicit "<token>_" prefix. Never by substring: comments
-    # of different tunnels used to share prefixes, so a substring match let one
-    # tunnel's cleanup delete another tunnel's rules.
-
-    @staticmethod
-    def _rule_comment(rule: str) -> Optional[str]:
-        """The --comment value of an `iptables -S` line, or None."""
-        tokens = rule.split()
-        if tokens[:1] != ['-A'] or '--comment' not in tokens:
-            return None
-        ci = tokens.index('--comment')
-        return tokens[ci + 1] if ci + 1 < len(tokens) else None
-
-    def _delete_commented_rules(self, table: str, chain: str, matches) -> int:
-        """Delete every rule of `chain` whose comment satisfies matches(comment).
-
-        Deletes by rule text rather than by line number, so removing one rule
-        cannot shift the position of the next one still to be removed.
-        """
-        removed = 0
-        try:
-            result = subprocess.run(
-                ['iptables', "-w", '-t', table, '-S', chain], capture_output=True, text=True, timeout=30
-            )
-            if result.returncode != 0:
-                return 0
-            for rule in result.stdout.strip().splitlines():
-                comment = self._rule_comment(rule)
-                if comment and matches(comment):
-                    core_iptables.run_safe(
-                        table, rule.replace('-A ', '-D ', 1).split(), suppress_errors=True
-                    )
-                    removed += 1
-        except Exception as e:
-            logger.error(f"Failed to scan {table} chain {chain}: {e}")
-        return removed
-
-    def _existing_child_chains(self) -> List[str]:
-        """Per-Child-SA chains present in the filter table.
-
-        Only IPSEC_* — the module chains (MOD_IPSEC_*) are declared in
-        manifest.json and owned by the core orchestrator, never by this code.
-        """
-        chains = []
-        try:
-            result = subprocess.run(
-                ['iptables', "-w", '-t', 'filter', '-S'], capture_output=True, text=True, timeout=30
-            )
-            if result.returncode != 0:
-                return chains
-            for line in result.stdout.strip().splitlines():
-                tokens = line.split()
-                if tokens[:1] == ['-N'] and len(tokens) > 1 and tokens[1].startswith(CHAIN_PREFIX):
-                    chains.append(tokens[1])
-        except Exception as e:
-            logger.error(f"Failed to list IPsec chains: {e}")
-        return chains
-
-    def _drop_chain(self, name: str) -> None:
-        """Flush and delete one chain, ignoring "already gone"."""
-        core_iptables.run_safe('filter', ['-F', name], suppress_errors=True)
-        core_iptables.run_safe('filter', ['-X', name], suppress_errors=True)
-
-    def _purge_firewall_objects(self, matches) -> int:
-        """Remove every jump, NAT exemption and chain whose token satisfies
-        matches(). The single entry point behind both the targeted removals and
-        the orphan collector, so they can never drift apart.
-        """
-        removed = self._delete_commented_rules('filter', self.IPSEC_FORWARD_CHAIN, matches)
-        removed += self._delete_commented_rules('nat', self.IPSEC_NAT_CHAIN, matches)
-
-        for chain in self._existing_child_chains():
-            if matches(chain):
-                self._drop_chain(chain)
-                removed += 1
-        return removed
-
-    async def remove_tunnel_firewall_chains(self, tunnel_id, child_ids) -> bool:
-        """Remove the firewall objects of a tunnel's Child SAs.
-
-        Keyed on the ids, so it does not depend on the order of the Child SA
-        list the way the old index-based naming did. Whatever predates this list
-        — a Child SA row already gone, a chain from an older build — is left to
-        prune_orphan_firewall_objects, which decides from the database rather
-        than from a name prefix.
-        """
-        tokens = {rule_token(tunnel_id, child_id) for child_id in child_ids}
-        if not tokens:
-            return True
-        removed = self._purge_firewall_objects(
-            lambda t: any(t == token or t.startswith(f"{token}_") for token in tokens)
-        )
-        logger.info(f"Removed {removed} firewall object(s) for tunnel {conn_name(tunnel_id)}")
-        return True
-
-    async def remove_child_firewall_chain(self, tunnel_id, child_id) -> bool:
-        """Remove the firewall objects of a single Child SA, leaving its
-        siblings untouched."""
-        token = rule_token(tunnel_id, child_id)
-        removed = self._purge_firewall_objects(
-            lambda t: t == token or t.startswith(f"{token}_")
-        )
-        logger.info(f"Removed {removed} firewall object(s) for Child SA {token}")
-        return True
-
-    async def prune_orphan_firewall_objects(self, db) -> int:
-        """Garbage-collect every IPsec firewall object and swanctl config file
-        that the database no longer accounts for.
-
-        The expected set is exactly what setup_tunnel_firewall_chains would
-        create right now (enabled Child SAs of existing tunnels), so this also
-        clears leftovers from earlier versions, which named chains after the
-        mutable tunnel name and orphaned them on every rename.
+    async def prune_orphan_configs(self, db) -> int:
+        """Remove the swanctl config files the database no longer accounts
+        for. (The firewall is built from the database: it has no orphans.)
         """
         from sqlalchemy import select
-        from modules.strongswan.models import IpsecTunnel, IpsecChildSa
+        from modules.strongswan.models import IpsecTunnel
 
         result = await db.execute(select(IpsecTunnel))
         tunnels = {t.id: t for t in result.scalars().all()}
+        removed = 0
 
-        result = await db.execute(select(IpsecChildSa))
-        children = result.scalars().all()
-
-        expected: set[str] = set()
-        for child in children:
-            if not child.enabled or child.tunnel_id not in tunnels:
-                continue
-            token = rule_token(child.tunnel_id, child.id)
-            expected.update({token, f"{token}_IN", f"{token}_OUT"})
-
-        removed = self._purge_firewall_objects(
-            lambda token: token.startswith(CHAIN_PREFIX) and token not in expected
-        )
-
-        # Same treatment for the config files: a fragment charon still loads
-        # would resurrect a connection that no longer exists in the DB.
+        # A fragment charon still loads would resurrect a connection that no longer exists in the DB.
         # A fragment belongs on disk only for a tunnel whose desired state is up
         # (see sync_tunnel_config); anything else would be reloaded into charon.
         keep = {SECRETS_FILENAME} | {
@@ -1639,24 +1309,6 @@ connections {{
             logger.info(f"Pruned {removed} orphan IPsec object(s)")
         return removed
 
-    async def apply_tunnel_firewall(self, tunnel, db) -> bool:
-        """(Re)create a tunnel's firewall chains + NAT exemptions from its
-        persisted child SAs. Idempotent.
-
-        Used by the on_startup reconcile hook for tunnels that charon already
-        brought up (ESTABLISHED) before we run: their SAs are up but the iptables
-        rules — notably the bidirectional MOD_IPSEC_NAT exemptions — are not
-        persisted, so they must be rebuilt from code. bring_tunnel_up handles the
-        same for tunnels it initiates itself.
-        """
-        from sqlalchemy import select
-        from modules.strongswan.models import IpsecChildSa
-
-        result = await db.execute(
-            select(IpsecChildSa).where(IpsecChildSa.tunnel_id == tunnel.id)
-        )
-        children = result.scalars().all()
-        return await self.setup_tunnel_firewall_chains(tunnel, children, db)
 
     async def bring_tunnel_up(self, tunnel, db) -> bool:
         """
@@ -1728,14 +1380,6 @@ connections {{
                 f"caricata: {self.last_load_error}"
             )
             return False
-
-        # Rebuild firewall chains + (bidirectional) NAT exemptions from code on
-        # every start/boot, so they never depend on iptables persistence.
-        # Idempotent; a firewall failure must not block tunnel initiation.
-        try:
-            await self.setup_tunnel_firewall_chains(tunnel, children, db)
-        except Exception as e:
-            logger.error(f"Firewall setup for tunnel {tunnel.name} failed: {e}")
 
         success = await asyncio.to_thread(self.initiate_tunnel, tunnel.id)
         if not success:

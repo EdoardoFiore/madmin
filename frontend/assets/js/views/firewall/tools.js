@@ -1,5 +1,5 @@
 /**
- * MADMIN - Firewall tools: packet tracer, iptables preview, traffic sparklines.
+ * MADMIN - Firewall tools: packet tracer, ruleset preview, traffic sparklines.
  *
  * Both tools open in a right-hand side panel over the current view; they hold
  * no unsaved state, so clicking outside or Esc simply closes them.
@@ -201,7 +201,7 @@ function snatHtml(s, ruleLink) {
 }
 
 // ---------------------------------------------------------------------------
-// Ruleset preview (iptables-restore, nftables)
+// Ruleset preview (nftables)
 // ---------------------------------------------------------------------------
 
 export async function openPreview() {
@@ -212,24 +212,16 @@ export async function openPreview() {
         title: t('firewall.preview.title'), icon: 'ti-terminal-2', body, width: 'min(1000px, 96vw)',
         onShown: async (el) => {
             const content = el.querySelector('#pv-content');
-            let tables;
-            const [ipt, nft] = await Promise.allSettled([apiGet('/firewall/preview'), apiGet('/firewall/preview/nft')]);
-            if (ipt.status === 'rejected') {
-                content.innerHTML = `<div class="alert alert-danger">${escapeHtml(ipt.reason?.message || '')}</div>`;
+            let nft;
+            try {
+                nft = await apiGet('/firewall/preview/nft');
+            } catch (e) {
+                content.innerHTML = `<div class="alert alert-danger">${escapeHtml(e?.message || '')}</div>`;
                 return;
             }
-            tables = (ipt.value.tables || []).map(tb => ({ ...tb, title: `iptables-restore · ${tb.table}`, lang: 'iptables' }));
-            // The same ruleset compiled by madmind for nftables (MADMIN 2):
-            // its own tab, an error there leaves the iptables tabs usable
-            tables.push(nft.status === 'fulfilled'
-                ? { table: 'nftables', rules: nft.value.rules, text: nft.value.script, title: t('firewall.preview.nftTitle'), lang: 'nft' }
-                : { table: 'nftables', rules: 0, text: `# ${nft.reason?.message || ''}\n`, title: t('firewall.preview.nftTitle'), lang: 'nft' });
-            if (!tables.length) {
-                content.innerHTML = `<div class="text-muted">${t('firewall.preview.noLines')}</div>`;
-                return;
-            }
-            // One tab per iptables table (filter, nat) plus nftables, each with
-            // its own copy button; the text filter applies to the active tab.
+            // The script madmind loads (table inet madmin), compiled from the
+            // current rules; the text filter narrows the lines shown
+            const tables = [{ table: 'nftables', rules: nft.rules, text: nft.script || '', title: t('firewall.preview.nftTitle'), lang: 'nft' }];
             content.innerHTML = `
                 <ul class="nav nav-tabs mb-2" role="tablist">
                     ${tables.map((tb, i) => `

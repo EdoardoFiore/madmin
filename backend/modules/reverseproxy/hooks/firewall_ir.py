@@ -1,7 +1,6 @@
 """
-Reverse proxy firewall as typed IR (nftables, MADMIN 2 phase 2): HTTP and
-HTTPS open while the module is active, as router._apply_chain_rules does
-in MOD_REVPROXY_INPUT.
+Reverse proxy firewall as typed IR: HTTP and HTTPS open in
+MOD_REVPROXY_INPUT while the module is active.
 """
 from sqlalchemy.ext.asyncio import AsyncSession
 

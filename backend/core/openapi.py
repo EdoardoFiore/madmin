@@ -23,7 +23,7 @@ CORE_TAGS = [
     },
     {
         "name": "Firewall",
-        "description": "Host iptables rules management, module chains orchestration and rule ordering.",
+        "description": "Host firewall rules (nftables, loaded by madmind), module chains orchestration and rule ordering.",
     },
     {
         "name": "Network",

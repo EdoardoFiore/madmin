@@ -97,7 +97,7 @@ async def get_services_status(
     """
     Get status of critical system services.
     
-    Returns status for PostgreSQL, Nginx, MADMIN, iptables.
+    Returns status for PostgreSQL, Nginx, MADMIN, madmind (firewall).
     """
     return system_service.get_services_status()
 

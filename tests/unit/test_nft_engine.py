@@ -1,4 +1,4 @@
-"""nftables engine (core/firewall/nft_engine.py): leaving iptables to it,
+"""Firewall engine (core/firewall/nft_engine.py): iptables released on upgrade,
 counters by rule id, the mock daemon's firewall calls."""
 import asyncio
 

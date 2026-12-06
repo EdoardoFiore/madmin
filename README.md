@@ -56,8 +56,8 @@
 - **Audit Logging** — Full API request trail with user identity, IP, method, and status codes; CSV export
 
 ### Firewall
-- **iptables Orchestrator** — Hierarchical chain management (core → module → instance chains)
-- **Gateway Protection** — Per-interface ipset-based DROP chains (`MADMIN_GW_PROTECT`) to protect gateway interfaces from unauthorized traffic
+- **Firewall engine** — The whole ruleset (core, modules, instance chains) as typed IR, compiled and loaded by madmind as one nftables table (`table inet madmin`) in a single transaction
+- **Gateway Protection** — Per-interface set-based DROP rules (`gw_protect`) to protect gateway interfaces from unauthorized traffic
 - **Active Session Termination** — conntrack flush on new DROP rules: kills existing connections matching newly created rules immediately
 - **LAN Isolation** — Inter-LAN traffic blocked by default (`FORWARD` chain default policy)
 - **Dashboard Access Restriction** — Port 7443 accessible only from the WAN (default-route) interface by default; the interface is detected dynamically at install, not hardcoded
@@ -101,7 +101,7 @@
 | Reverse proxy | Nginx (HTTPS :7443, self-signed cert, 10yr) |
 | Process manager | systemd (`madmin.service`) |
 | Network config | Netplan |
-| Firewall | iptables + ipset + conntrack |
+| Firewall | nftables (madmind) + conntrack |
 
 ---
 
@@ -120,7 +120,7 @@ madmin/
 │   │   ├── cron/               # Crontab CRUD
 │   │   ├── database.py         # AsyncSession factory, init_db()
 │   │   ├── files/              # File upload/download
-│   │   ├── firewall/           # iptables wrapper, ipset, conntrack, chain orchestrator
+│   │   ├── firewall/           # ruleset IR (nftables via madmind), conntrack, chain orchestrator
 │   │   ├── modules/            # Dynamic module loader (loader.py), lifecycle manager
 │   │   ├── network/            # Netplan interface management
 │   │   ├── openapi.py          # OpenAPI tags, JWT security scheme, Swagger setup
@@ -205,7 +205,7 @@ These optional, opt-in flags make MADMIN **auto-provisionable on multiple levels
 State set by these flags is persisted in the database and applied/reconciled on subsequent boots.
 
 **The installer handles:**
-1. System dependencies (PostgreSQL, Python 3.12, Nginx, iptables, ipset, conntrack)
+1. System dependencies (PostgreSQL, Python, Nginx, nftables, conntrack)
 2. PostgreSQL database and user with random password
 3. Python virtualenv + `pip install -r requirements.txt`
 4. Frontend deployment to `/opt/madmin/frontend/`
@@ -271,7 +271,7 @@ ACCESS_TOKEN_EXPIRE_MINUTES=720
 | `DATABASE_URL` | — | AsyncPG PostgreSQL connection string |
 | `SECRET_KEY` | — | 64-char hex secret for JWT signing |
 | `DEBUG` | `false` | Enables `/api/docs`, `/api/redoc`, verbose errors |
-| `MOCK_IPTABLES` | `false` | Skip real iptables/ipset/conntrack calls (dev only) |
+| `MOCK_IPTABLES` | `false` | Skip real firewall/conntrack calls (dev only) |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `720` | JWT token lifetime (12h default) |
 | `DATA_DIR` | `/opt/madmin/data` | Storage for backups, certs, uploads |
 
@@ -342,7 +342,7 @@ Swagger UI available at `/api/docs` when `DEBUG=true`.
 | `GET /api/auth/me` | Current user profile |
 | `/api/auth/users` | User management (CRUD, permissions) |
 | `/api/auth/2fa` | 2FA setup, backup codes |
-| `/api/firewall` | iptables rules, gateway protection, session drop |
+| `/api/firewall` | firewall rules, gateway protection, session drop |
 | `/api/network` | Interface config (Netplan) |
 | `/api/services` | Systemd service control |
 | `/api/cron` | Crontab CRUD |
@@ -431,7 +431,7 @@ Swagger UI available at `/api/docs` when `DEBUG=true`.
 ```
 INPUT
   └── MADMIN_GW_EXCEPTS   (whitelist — bypass gateway protection)
-  └── MADMIN_GW_PROTECT   (per-interface ipset DROP)
+  └── MADMIN_GW_PROTECT   (per-interface set DROP)
   └── MOD_*_INPUT         (module chains, e.g. MOD_WG_INPUT)
   └── MADMIN_INPUT        (host firewall rules)
 
@@ -444,9 +444,9 @@ OUTPUT
 ```
 
 - Module chains use `MOD_` prefix; priority controls jump order from parent chain
-- `MADMIN_GW_PROTECT`: per-interface ipset that blocks packets from unauthorized source IPs hitting the gateway
+- `MADMIN_GW_PROTECT`: per-interface set that blocks packets from unauthorized source IPs hitting the gateway
 - Active session termination: when a DROP rule is added, existing conntrack entries matching that rule are flushed immediately
-- `MOCK_IPTABLES=true` in `.env` for development — no real iptables/ipset/conntrack commands executed
+- `MOCK_IPTABLES=true` in `.env` for development — no real firewall/conntrack commands executed
 
 ---
 
@@ -558,7 +558,7 @@ uvicorn main:app --reload --port 8000
 - Frontend served by FastAPI at `http://localhost:8000`
 - Swagger UI: `http://localhost:8000/api/docs` (only when `DEBUG=true`)
 - No build step — JS/CSS changes are immediate
-- `MOCK_IPTABLES=true` prevents real firewall/ipset/conntrack calls
+- `MOCK_IPTABLES=true` prevents real firewall/conntrack calls
 
 ---
 
@@ -580,7 +580,7 @@ When writing a new module, follow the standard structure above. Key rules:
 - Migration signature: `async def upgrade(session: AsyncSession)`
 - Hook signature: `async def run(session: AsyncSession)`
 - Frontend entry: `export async function render(container, params)`
-- Use `from core.firewall import iptables` for firewall operations
+- Modules never call the firewall: they declare chains in the manifest and build their rules in `hooks/firewall_ir.py` (rebuilt after every commit to their tables)
 - Use `Depends(require_permission("mod.slug"))` for RBAC on all endpoints
 
 ---

@@ -134,15 +134,15 @@ Ogni modulo aggiunge i propri permessi (es. `wireguard.view`, `dhcp.manage`, ecc
 
 ## 4. Firewall
 
-Il firewall gestisce le regole **iptables** della macchina. La pagina offre tre viste, selezionabili in alto:
+Il firewall gestisce le regole della macchina (**nftables**, caricate da madmind in una sola transazione; al riavvio la macchina riparte con l'ultimo ruleset applicato). La pagina offre tre viste, selezionabili in alto:
 
 | Vista | Per cosa |
 |-------|----------|
 | **Standard** | Uso quotidiano: regole di forward (come navigano e comunicano le reti collegate) e port forwarding, in stile FortiGate |
-| **Avanzata** | Tutte le tabelle e catene iptables, comprese le regole verso la macchina stessa (INPUT) e le regole NAT personalizzate |
+| **Avanzata** | Tutte le tabelle e catene gestite, comprese le regole verso la macchina stessa (INPUT) e le regole NAT personalizzate |
 | **Oggetti** | Indirizzi, gruppi di indirizzi e IP Pool riutilizzabili nelle regole |
 
-La vista scelta tra Standard e Avanzata viene ricordata per l'utente. In entrambe sono disponibili **Simula pacchetto** e **Cattura traffico**; in Avanzata anche **Anteprima iptables**.
+La vista scelta tra Standard e Avanzata viene ricordata per l'utente. In entrambe sono disponibili **Simula pacchetto** e **Cattura traffico**; in Avanzata anche **Anteprima ruleset**.
 
 ### Come viene valutato il traffico
 
@@ -226,7 +226,7 @@ Prima di chiudere viene mostrata un'anteprima. Restano sempre aperte le connessi
 
 ### Vista Avanzata
 
-Mostra tutte le regole per **tabella** e **catena**, come in iptables:
+Mostra tutte le regole per **tabella** e **catena**:
 
 | Tabella | Catene | Utilizzo tipico |
 |---------|--------|-----------------|
@@ -266,9 +266,9 @@ Un oggetto modificato aggiorna subito tutte le regole che lo usano.
 
 Indica quale regola decide una nuova connessione. Inserire protocollo, IP sorgente e destinazione, porta ed eventualmente le interfacce (altrimenti dedotte dalla tabella di routing). Il risultato mostra l'eventuale port forward applicato, la catena, ogni regola valutata con l'esito, la regola che decide e, per il traffico consentito in uscita, l'indirizzo con cui esce. Le catene dei moduli non sono simulate.
 
-### Anteprima iptables
+### Anteprima ruleset
 
-Solo in Avanzata: il ruleset che MADMIN carica con iptables-restore, diviso per tabella e filtrabile. Non applica nessuna modifica.
+Solo in Avanzata: lo script nftables che madmind carica (`table inet madmin`), con le regole e le catene dei moduli attivi, filtrabile. Non applica nessuna modifica. Nell'editor di una regola, l'anteprima mostra la stessa regola in sintassi nft.
 
 ### Cattura traffico
 

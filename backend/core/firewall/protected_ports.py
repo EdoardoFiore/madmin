@@ -22,7 +22,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import get_settings
-from .iptables import split_ip_port
+from .naming import split_ip_port
 from . import defaults
 
 logger = logging.getLogger(__name__)

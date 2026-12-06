@@ -128,7 +128,7 @@ class OvpnGroup(SQLModel, table=True):
     instance_id: str = Field(foreign_key="ovpn_instance.id", index=True)
     name: str = Field(max_length=100)
     description: str = Field(default="", max_length=500)
-    order: int = Field(default=0)  # Lower = higher priority in iptables
+    order: int = Field(default=0)  # Lower = evaluated first
     
     # Relationships
     instance: "OvpnInstance" = Relationship(back_populates="groups")

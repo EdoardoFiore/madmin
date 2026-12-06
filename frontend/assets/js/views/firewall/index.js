@@ -3,8 +3,8 @@
  *
  * Entry point for the #firewall route. Renders a view toggle (Standard /
  * Advanced) plus an Objects shortcut, and mounts the selected sub-view. The
- * default landing view is remembered per-user. The iptables preview is an
- * Advanced-only tool: Standard never shows raw iptables lines.
+ * default landing view is remembered per-user. The ruleset preview is an
+ * Advanced-only tool: Standard never shows raw nft lines.
  *
  *   #firewall            -> remembered default (standard|advanced)
  *   #firewall/standard   -> Standard (FortiGate-style) view

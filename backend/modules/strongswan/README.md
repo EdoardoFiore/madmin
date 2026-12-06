@@ -65,7 +65,7 @@ Each Child SA has its own firewall with separate Inbound and Outbound policies:
    - Set **Default Policy**: ACCEPT (green) or DROP (red)
    - Add specific rules with protocol, source, destination, port
    - Drag rules to reorder priority
-5. Rules are applied immediately to iptables
+5. Rules are applied immediately (nftables, through the core)
 
 **Chain Structure:**
 - `IPSEC_{TunnelName}_{N}_OUT` - Outbound rules (local → remote)
@@ -156,7 +156,7 @@ The module creates firewall chains:
 
 ## 🔗 Core Integration
 
-- Uses `core.firewall.iptables` for per-Child-SA firewall chains and rules
+- Its firewall (per-Child-SA chains and rules) is built by `hooks/firewall_ir.py` into the core's nftables ruleset
 - Uses `core.auth.dependencies.require_permission()` for API access control
 - Uses `core.database.get_session` for async database sessions
 

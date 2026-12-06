@@ -90,7 +90,7 @@ modules/dns/
 
 ## Integrazione Core
 
-- **Firewall**: utilizza `core.firewall.iptables` per aprire le porte 53 UDP/TCP
+- **Firewall**: `hooks/firewall_ir.py` apre le porte 53 UDP/TCP nel ruleset nftables del core
 - **Servizi**: utilizza `core.services.service.SystemdService` per il controllo del servizio
 - **Permessi**: `dns.view` (visualizzazione), `dns.manage` (servizio/settings/forwarder), `dns.zones` (CRUD zone), `dns.records` (CRUD record)
 

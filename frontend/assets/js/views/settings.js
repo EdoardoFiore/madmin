@@ -248,7 +248,7 @@ export async function render(container, params = []) {
                                 </div>
                                 <small class="form-hint">
                                     Lasciare vuoto per disabilitare. Porta vuota = 443 (HTTPS standard).
-                                    <span class="text-warning ms-1" title="Ricorda di creare una regola ACCEPT nel firewall per la porta specificata (es. iptables -A INPUT -p tcp --dport PORTA -j ACCEPT)">
+                                    <span class="text-warning ms-1" title="Ricorda di creare una regola ACCEPT nel firewall per la porta specificata (Firewall → Standard, regola in ingresso sulla porta)">
                                         <i class="ti ti-info-circle"></i> Apri la porta nel firewall.
                                     </span>
                                 </small>

@@ -20,7 +20,7 @@ A comprehensive OpenVPN server management module with PKI, certificate renewal, 
 openvpn/
 ├── models.py            # Database models (OvpnInstance, OvpnClient, OvpnGroup, etc.)
 ├── router.py            # FastAPI routes (40+ endpoints)
-├── service.py           # Business logic, PKI, iptables management
+├── service.py           # Business logic, PKI
 ├── hooks/
 │   ├── post_install.py  # Setup firewall chains, enable IP forward
 │   ├── pre_uninstall.py # Cleanup chains and instances
@@ -186,7 +186,7 @@ openssl x509 -enddate -noout -in /etc/openvpn/server/instance/easy-rsa/pki/ca.cr
 
 ## 🔗 Core Integration
 
-- Uses `core.firewall.iptables` for chain management and rule application
+- Its firewall is built by `hooks/firewall_ir.py` into the core's nftables ruleset
 - Uses `core.auth.dependencies.require_permission()` for API access control
 - Uses `core.database.get_session` for async database sessions
 

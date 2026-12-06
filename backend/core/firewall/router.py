@@ -58,7 +58,7 @@ from .orchestrator import (
     redirect_input_fields, dnat_input_fields, effective_to_destination, section_key, RULE_ORDER,
     IMPLICIT_DENY_COMMENT,
 )
-from .iptables import IptablesError
+from .naming import FirewallError
 from . import flowmatch
 from .protected_ports import validate_protected_port_collision, port_specs_overlap
 from . import addresses, geoip, natpool, surface
@@ -161,7 +161,7 @@ async def _validate_rule_payload(
         raise HTTPException(status_code=400, detail="Il NAT si applica solo alle policy che accettano il traffico.")
 
     # Where a policy's NAT applies: its outgoing interface, or the
-    # default-route interface when it names none (see build_ruleset)
+    # default-route interface when it names none (see ir.py)
     nat_checks = touched is None or {"to_source", "nat_pool_id", "out_interface", "policy_nat", "enabled"} & touched
     nat_out = rule.get("out_interface")
     if table == "filter" and rule.get("policy_nat") and nat_checks and not nat_out:
@@ -233,8 +233,8 @@ async def _validate_rule_payload(
             SimpleNamespace(to_destination_port=rule.get("to_destination_port")), obj_value
         )
 
-    # A DNAT rewrites to something: without a target iptables-restore rejects
-    # the whole ruleset. A disabled one may stay incomplete (it is never built).
+    # A DNAT rewrites to something: without a target there is no rule to
+    # build. A disabled one may stay incomplete (it is never built).
     if table == "nat" and action == "DNAT" and rule.get("enabled", True) and not effective_dest:
         raise HTTPException(
             status_code=400,
@@ -426,8 +426,8 @@ def _validate_rule_constraints(table: str, chain: str, action: str,
 
 
 def _validate_port_protocol(protocol: Optional[str], port: Optional[str]) -> None:
-    """Reject a port match without a tcp/udp protocol: build_rule_args only
-    emits --dport for protocol in (tcp, udp) (iptables.py), so a port stored
+    """Reject a port match without a tcp/udp protocol: the ruleset only
+    matches a port for protocol in (tcp, udp) (ir.py), so a port stored
     against any other protocol (or none) is silently ignored by the engine —
     the rule ends up matching far more traffic than its port suggests."""
     if port and protocol not in ("tcp", "udp"):
@@ -453,12 +453,12 @@ async def _validate_duplicate_port_forward(
 ) -> None:
     """
     Reject a nat/PREROUTING DNAT|REDIRECT that would silently shadow (or be
-    shadowed by) another enabled port-forward rule: iptables evaluates in
+    shadowed by) another enabled port-forward rule: netfilter evaluates in
     order and only the first match wins, so an identical-enough duplicate
     is dead code that never fires.
 
     A rule using address-object/group refs for source or destination is
-    opaque here (its effective match depends on ipset contents resolved at
+    opaque here (its effective match depends on set contents resolved at
     apply time) — such rules are skipped entirely rather than risk a false
     positive/negative. Literal comparison is strict string equality, so
     "1.2.3.4" and "1.2.3.4/32" are treated as different (a real, if unusual,
@@ -730,8 +730,8 @@ def _auto_forward_response(dnat, to_destination: Optional[str] = None, refs_map=
     caller (falls back to dnat.to_destination when not given).
 
     Must mirror the DNAT's own source object/group refs (not just its literal
-    `source` column) — apply_rules() already honors them for the real iptables
-    rule via eff_map, but this display-only row previously showed the literal
+    `source` column) — the ruleset already honors them for the real rule
+    via eff_map, but this display-only row previously showed the literal
     column, which is None whenever the source is an address object/group.
     """
     refs_map = refs_map or {}
@@ -1025,50 +1025,6 @@ async def list_rules(
     return responses
 
 
-@router.get("/preview")
-async def preview_ruleset(
-    rule_id: Optional[str] = None,
-    current_user: User = Depends(require_permission("firewall.view")),
-    session: AsyncSession = Depends(get_session),
-):
-    """
-    The ruleset an apply would load, in iptables-restore format, without
-    changing anything. With rule_id: only the lines of that rule, its
-    companions included (DNAT FORWARD accept, hairpin, policy-NAT mark and
-    masquerade), all tagged with its id.
-    """
-    from .iptables import _RESTORE_TABLE_ORDER
-    chain_rules, subchains, _rules, _topo = await firewall_orchestrator.build_ruleset(session, side_effects=False)
-    chain_rules["filter"].update(subchains)
-    lines = []
-    for table in _RESTORE_TABLE_ORDER:
-        for chain, body in chain_rules.get(table, {}).items():
-            for line in body:
-                lines.append({"table": table, "chain": chain, "line": line})
-    if rule_id:
-        lines = [x for x in lines if rule_id in x["line"]]
-    text_parts = []
-    tables = []
-    for table in _RESTORE_TABLE_ORDER:
-        chains = chain_rules.get(table, {})
-        if not chains:
-            continue
-        block = [f"*{table}"]
-        block.extend(f":{c} - [0:0]" for c in chains)
-        table_lines = [x["line"] for x in lines if x["table"] == table]
-        block.extend(table_lines)
-        block.append("COMMIT")
-        text_parts.extend(block)
-        # One block per table for the Advanced preview tabs
-        tables.append({
-            "table": table,
-            "chains": len(chains),
-            "rules": len(table_lines),
-            "text": "\n".join(block) + "\n",
-        })
-    return {"lines": lines, "tables": tables, "text": "\n".join(text_parts) + "\n"}
-
-
 @router.get("/preview/nft")
 async def preview_nft(
     include_ir: bool = False,
@@ -1091,7 +1047,7 @@ async def preview_nft(
         # A ruleset madmind refuses is a bug of the IR builder, not of the user
         logger.error(f"madmind refused the firewall IR: {e}")
         raise HTTPException(status_code=500, detail=f"Ruleset rifiutato da madmind: {e.message}")
-    out = {"engine": get_settings().firewall_engine, **compiled}
+    out = {"engine": "nftables", **compiled}
     if include_ir:
         out["ir"] = ruleset
     return out
@@ -1101,16 +1057,14 @@ async def preview_nft(
 async def firewall_engine_status(
     current_user: User = Depends(require_permission("firewall.view")),
 ):
-    """The engine loading the ruleset (FIREWALL_ENGINE) and, under nftables,
-    what madmind reports: table loaded, last apply, repairs, last error."""
+    """What madmind reports about the loaded ruleset: table loaded, last
+    apply, repairs, last error."""
     from core.madmind.client import MadmindError, get_client
-    engine = get_settings().firewall_engine
-    out = {"engine": engine, "nftables": None}
-    if engine == "nftables":
-        try:
-            out["nftables"] = await get_client().call("firewall_status")
-        except MadmindError as e:
-            out["nftables"] = {"error": e.message}
+    out = {"engine": "nftables", "nftables": None}
+    try:
+        out["nftables"] = await get_client().call("firewall_status")
+    except MadmindError as e:
+        out["nftables"] = {"error": e.message}
     return out
 
 
@@ -1165,7 +1119,7 @@ async def update_forward_section_order(
     try:
         await firewall_orchestrator.apply_rules(session)
         await session.commit()
-    except IptablesError as e:
+    except FirewallError as e:
         await session.rollback()
         raise HTTPException(status_code=400, detail=str(e))
     return {"status": "ok"}
@@ -1203,7 +1157,7 @@ async def get_rule_counters(
 ):
     """
     Durable per-rule hit-count/traffic totals (see models.RuleCounter — kernel
-    iptables counters are zeroed on every apply, so these accumulate deltas
+    counters are zeroed every time the table is loaded, so these accumulate deltas
     across applies/reboots). Snapshots the live kernel state on every call so
     totals are fresh; the Standard view fetches this once on page load
     (fire-and-forget, no polling) and renders it as a per-rule hover popover.
@@ -1279,7 +1233,7 @@ async def create_rule(
         refs_map = await _rule_refs_map(session, [rule.id])
         dnat_obj_names = await _dnat_obj_names_map(session, [rule])
         return _rule_to_response(rule, refs_map, dnat_obj_names, await _pool_names_map(session))
-    except IptablesError as e:
+    except FirewallError as e:
         await session.rollback()
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -1355,7 +1309,7 @@ async def update_rule(
         refs_map = await _rule_refs_map(session, [rule.id])
         dnat_obj_names = await _dnat_obj_names_map(session, [rule])
         return _rule_to_response(rule, refs_map, dnat_obj_names, await _pool_names_map(session))
-    except IptablesError as e:
+    except FirewallError as e:
         await session.rollback()
         raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
@@ -1394,7 +1348,7 @@ async def delete_rule(
             raise HTTPException(status_code=404, detail="Rule not found")
 
         await session.commit()
-    except IptablesError as e:
+    except FirewallError as e:
         await session.rollback()
         raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
@@ -1606,8 +1560,8 @@ async def _trace_snat(session: AsyncSession, flow, topo, decision: dict) -> dict
     policy_id = decision.get("rule_id")
     policy = await session.get(MachineFirewallRule, uuid.UUID(policy_id)) if policy_id else None
     if policy is not None and policy.policy_nat and policy.action == "ACCEPT":
-        # Without an outgoing interface the NAT companion carries -o <default
-        # route interface> (build_ruleset): traffic leaving elsewhere keeps
+        # Without an outgoing interface the NAT companion matches the default
+        # route interface (ir.py): traffic leaving elsewhere keeps
         # its source
         if not policy.out_interface and out_dev != topo.default_dev:
             return {"kind": "none"}
@@ -1882,7 +1836,7 @@ async def update_rule_order(
         await firewall_orchestrator.reorder_rules(session, order_list)
         await session.commit()
         return {"status": "ok", "message": f"Updated order for {len(orders)} rules"}
-    except IptablesError as e:
+    except FirewallError as e:
         await session.rollback()
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -1933,14 +1887,14 @@ async def reorder_single_rule(
         await session.flush()
 
         # Re-apply rules BEFORE committing: if the kernel rejects the new
-        # ruleset, the except IptablesError below must roll back the order
+        # ruleset, the except FirewallError below must roll back the order
         # mutations too, or DB and kernel state permanently diverge.
         await firewall_orchestrator.apply_rules(session)
 
         await session.commit()
 
         return {"status": "ok", "message": f"Rule moved to position {new_order}"}
-    except IptablesError as e:
+    except FirewallError as e:
         await session.rollback()
         raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
@@ -1957,7 +1911,7 @@ async def apply_rules(
     current_user: User = Depends(require_permission("firewall.manage")),
     session: AsyncSession = Depends(get_session)
 ):
-    """Manually trigger rule application to iptables."""
+    """Manually trigger rule application (nftables, through madmind)."""
     try:
         success = await firewall_orchestrator.apply_rules(session)
         
@@ -1968,7 +1922,7 @@ async def apply_rules(
             )
         
         return {"status": "ok", "message": "Rules applied successfully"}
-    except IptablesError as e:
+    except FirewallError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
@@ -2240,11 +2194,10 @@ async def update_address_object(
         raise HTTPException(status_code=409, detail="Nome oggetto già in uso")
     await session.refresh(obj)
 
-    # A DNAT-target object's value is baked into the chain as a literal
-    # --to-destination at apply time — unlike every other usage, it's never
-    # matched via its ipset. resync_addresses only refreshes ipset membership
-    # and would leave the DNAT rewriting to the now-stale value; a changed
-    # value on a referenced object needs a full apply_rules().
+    # A DNAT-target object's value is baked into the rule as a literal
+    # target at apply time — unlike every other usage, it's never matched via
+    # its set; a changed value on a referenced object needs a full
+    # apply_rules() (which also records a configuration version).
     if is_dnat_target and value_changed:
         await firewall_orchestrator.apply_rules(session)
     else:
@@ -2269,7 +2222,7 @@ async def refresh_address_object(
 ):
     """
     Force an immediate re-resolution of a dynamic (fqdn/geo) address object,
-    rebuilding its ipset out-of-band of the daily task. fqdn A records and the
+    rebuilding its set out-of-band of the daily task. fqdn A records and the
     fresh timestamp are persisted; geo re-downloads the country list (force) and
     only the timestamp is persisted (the CIDR list lives in the geoip disk cache,
     not the DB). Fail-soft: a failed DNS lookup keeps the last-good set.
@@ -2303,13 +2256,13 @@ async def refresh_address_object(
                 status_code=502,
                 detail=f"Risoluzione DNS fallita per '{obj.value}' e nessuna cache disponibile."
             )
-    else:  # geo: timestamp only (set rebuilt in-thread above via force_reload)
+    else:  # geo: timestamp only (country list reloaded above via force_reload)
         obj.resolved_at = utcnow()
 
     session.add(obj)
     await session.commit()
     await session.refresh(obj)
-    # nftables: the sets are in the table, loaded again with the new entries
+    # The sets are in the table, loaded again with the new entries
     from . import nft_engine
     nft_engine.request_reconcile()
     return _object_to_response(obj)
@@ -2864,19 +2817,9 @@ async def update_chain_order(
             chain.priority = item.priority
             session.add(chain)
     
+    # The jumps follow the new priorities at the reconcile that follows the
+    # commit (core.firewall.triggers)
     await session.commit()
-    
-    # Rebuild all chain jumps to reflect new priorities
-    # Get unique parent chains that need rebuilding
-    result = await session.execute(select(ModuleChain))
-    all_chains = result.scalars().all()
-    
-    rebuilt = set()
-    for chain in all_chains:
-        key = (chain.parent_chain, chain.table_name)
-        if key not in rebuilt:
-            await firewall_orchestrator.rebuild_chain_jumps(session, chain.parent_chain, chain.table_name)
-            rebuilt.add(key)
-    
+
     return {"status": "ok", "message": f"Updated priority for {len(orders)} chains"}
 

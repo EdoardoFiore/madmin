@@ -108,7 +108,8 @@ class MachineFirewallRule(SQLModel, table=True):
 
 class ModuleChain(SQLModel, table=True):
     """
-    Tracks iptables chains registered by modules.
+    Tracks the firewall chains registered by modules (their rules come from
+    the module's hooks/firewall_ir.py).
     
     Modules can create their own chains (e.g., MOD_WIREGUARD_FWD)
     that are jumped to from the main chains based on priority.
@@ -171,9 +172,9 @@ class RuleCounter(SQLModel, table=True):
     """
     Durable hit/traffic accumulator for a firewall rule.
 
-    Kernel iptables counters are ephemeral: apply_rules() flushes and rebuilds
-    every MADMIN chain on any rule create/edit/delete/reorder (iptables-restore
-    `:chain - [0:0]` + `-F`), zeroing per-rule packet/byte counters. This table
+    Kernel counters are ephemeral: every load replaces table inet madmin
+    (rule create/edit/delete/reorder, module changes), zeroing per-rule
+    packet/byte counters. This table
     accumulates deltas across those resets so totals — and window_start, the
     "counting since" timestamp — survive rule edits and reboots.
 
@@ -248,9 +249,9 @@ class _FirewallRuleValidators(SQLModel):
     """
     Mixin with shared validators for firewall rule create/update schemas.
 
-    Every field ends up as an iptables argument and, through
-    rule_to_restore_line, in the text fed to iptables-restore: a newline or a
-    space there adds lines or arguments of the caller's choosing. So each
+    Every field ends up in the nft script madmind loads (madmind checks the
+    values again): a newline or a space there would add statements of the
+    caller's choosing. So each
     field is checked against its own grammar with fullmatch ('$' alone lets a
     trailing newline through).
     """
@@ -632,8 +633,8 @@ class AddressObject(SQLModel, table=True):
     - fqdn : "example.com" (resolved to A records, refreshed daily)
     - geo  : ISO 3166-1 alpha-2 country code (CIDR list from geoip data)
 
-    Every object — geo included — is materialized as a hash:net ipset named
-    MADMIN_AO_<ref_key> (uniform naming). resolved_ips caches the last good
+    Every object — geo included — is an nft set of table inet madmin named
+    after MADMIN_AO_<ref_key> (uniform naming). resolved_ips caches the last good
     resolution for the dynamic types (fqdn, geo) so a transient failure never
     empties a live set.
     """
@@ -653,8 +654,8 @@ class AddressObject(SQLModel, table=True):
 
 
 class AddressGroup(SQLModel, table=True):
-    """Named aggregation of address objects, materialized as a list:set ipset
-    (MADMIN_AG_<ref_key>) whose members are the leaf object hash:net sets."""
+    """Named aggregation of address objects, an nft set (after
+    MADMIN_AG_<ref_key>) holding the entries of its member objects."""
     __tablename__ = "firewall_address_group"
 
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)

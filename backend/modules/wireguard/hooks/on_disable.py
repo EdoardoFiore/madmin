@@ -4,9 +4,11 @@ WireGuard Module - on_disable Hook
 Deactivating the module removes everything WireGuard on this machine, as if
 the module had never been activated (by design: the module owns WireGuard):
 1. Bring down every WireGuard interface and disable any wg-quick@ unit
-2. Remove all iptables chains (instance, group, client, module)
-3. Empty /etc/wireguard/ (every config, MADMIN's or not)
-4. Remove the sysctl file written by post_install
+2. Empty /etc/wireguard/ (every config, MADMIN's or not)
+3. Remove the sysctl file written by post_install
+
+Its firewall goes with the module: the core builds the ruleset from the
+active modules only.
 
 The deactivation exports the whole configuration first and stops if that
 export fails, so the archive is the way back.
@@ -31,7 +33,6 @@ async def run():
 
     _disable_units()
     _bring_down_interfaces()
-    _cleanup_iptables_chains()
     _empty_dir(WG_DIR)
     _unlink(SYSCTL_FILE)
 
@@ -91,50 +92,5 @@ def _unlink(path: Path):
         logger.warning(f"Failed to remove {path}: {e}")
 
 
-def _cleanup_iptables_chains():
-    """Remove all WireGuard-related iptables chains from all tables."""
-    for table in ["filter", "nat"]:
-        try:
-            result = subprocess.run(
-                ["iptables", "-w", "-t", table, "-L", "-n"],
-                capture_output=True,
-                text=True, timeout=30
-            )
-
-            chains_to_remove = []
-            for line in result.stdout.split('\n'):
-                # Match WG_*, MOD_WG_*, WG_GRP_*, WG_CLI_*
-                if line.startswith('Chain '):
-                    chain_name = line.split()[1]
-                    if chain_name.startswith(('WG_', 'MOD_WG_')):
-                        chains_to_remove.append(chain_name)
-
-            # Remove references first, then flush and delete
-            for chain in chains_to_remove:
-                _remove_references_to_chain(table, chain)
-                subprocess.run(["iptables", "-w", "-t", table, "-F", chain], capture_output=True, timeout=30)
-
-            for chain in chains_to_remove:
-                subprocess.run(["iptables", "-w", "-t", table, "-X", chain], capture_output=True, timeout=30)
-                logger.info(f"Removed chain: {chain} ({table})")
-
-        except Exception as e:
-            logger.warning(f"Error cleaning up {table} table: {e}")
 
 
-def _remove_references_to_chain(table: str, chain_name: str):
-    """Remove all jump rules pointing to a chain."""
-    try:
-        result = subprocess.run(
-            ["iptables", "-w", "-t", table, "-S"],
-            capture_output=True,
-            text=True, timeout=30
-        )
-
-        for line in result.stdout.split('\n'):
-            if f"-j {chain_name}" in line and line.startswith('-A '):
-                parts = line.split()
-                delete_cmd = ["iptables", "-w", "-t", table] + ["-D" if p == "-A" else p for p in parts]
-                subprocess.run(delete_cmd, capture_output=True, timeout=30)
-    except Exception as e:
-        logger.debug(f"Error removing references to {chain_name}: {e}")

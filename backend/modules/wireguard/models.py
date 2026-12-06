@@ -24,8 +24,7 @@ def validate_allowed_ips(value: Optional[str]) -> Optional[str]:
     the routers read it as "remove the override / keep the default".
 
     These strings drive both the generated .conf and the per-client NAT chain
-    (WireGuardService.apply_client_nat_rules), where an unparsable entry used
-    to translate into an iptables call that failed silently.
+    (hooks/firewall_ir.py), where an unparsable entry used to fail silently.
     """
     if value is None:
         return None
@@ -146,7 +145,7 @@ class WgGroup(SQLModel, table=True):
     instance_id: str = Field(foreign_key="wg_instance.id", index=True)
     name: str = Field(max_length=100)
     description: str = Field(default="", max_length=500)
-    order: int = Field(default=0)  # Lower = higher priority in iptables
+    order: int = Field(default=0)  # Lower = evaluated first
     
     instance: "WgInstance" = Relationship(back_populates="groups")
     client_links: List["WgGroupMember"] = Relationship(

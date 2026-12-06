@@ -183,8 +183,9 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.error(f"Firewall apply_rules failed on startup: {e}", exc_info=True)
 
-    # nftables engine: modules' firewall calls (and every minute) rebuild the
-    # ruleset from the database; started before the modules' startup hooks
+    # Reconcile worker: commits to module tables (core.firewall.triggers) and
+    # every minute rebuild the ruleset from the database; started before the
+    # modules' startup hooks
     from core.firewall import nft_engine
     nft_engine.start()
 
@@ -320,7 +321,7 @@ async def lifespan(app: FastAPI):
     logger.info("Audit log cleanup task started (every 24h)")
 
     # Start address-object dynamic refresh task (daily at midnight): re-resolve
-    # fqdn objects and re-download geo country lists, rebuilding their ipsets.
+    # fqdn objects and re-download geo country lists, then reload the ruleset.
     import json as _json
     from core.firewall import addresses as fw_addresses
     from core.firewall.models import AddressObject
@@ -335,7 +336,7 @@ async def lifespan(app: FastAPI):
         return (next_midnight - now).total_seconds()
 
     async def address_refresh_task():
-        """Refresh fqdn/geo address-object ipsets every day at midnight."""
+        """Refresh fqdn/geo address objects every day at midnight."""
         while address_refresh_running:
             try:
                 await asyncio.sleep(_seconds_until_midnight())

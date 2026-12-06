@@ -4,10 +4,9 @@ OpenVPN Module - on_disable Hook
 Deactivating the module removes everything OpenVPN on this machine, as if
 the module had never been activated (by design: the module owns OpenVPN):
 1. Stop and disable every openvpn-server@, openvpn-client@ and openvpn@ unit
-2. Remove all iptables chains (instance, group, module)
-3. Empty /etc/openvpn/server and /etc/openvpn/client (configs, CCD, PKI,
+2. Empty /etc/openvpn/server and /etc/openvpn/client (configs, CCD, PKI,
    easy-rsa) and remove /etc/openvpn/*.conf
-4. Remove logs, status files and management sockets, and the sysctl file
+3. Remove logs, status files and management sockets, and the sysctl file
    written by post_install
 
 The PKI is irrecoverable: the deactivation exports the whole configuration
@@ -38,7 +37,6 @@ async def run():
     logger.info("Running OpenVPN on_disable hook")
 
     _disable_units()
-    _cleanup_iptables_chains()
     for d in EMPTIED_DIRS:
         _empty_dir(d)
     for conf in OPENVPN_DIR.glob("*.conf") if OPENVPN_DIR.is_dir() else []:
@@ -88,47 +86,5 @@ def _remove(path: Path):
         logger.warning(f"Failed to remove {path}: {e}")
 
 
-def _cleanup_iptables_chains():
-    """Remove all OpenVPN-related iptables chains from all tables."""
-    for table in ["filter", "nat"]:
-        try:
-            result = subprocess.run(
-                ["iptables", "-w", "-t", table, "-L", "-n"],
-                capture_output=True, text=True, timeout=30
-            )
-            
-            chains_to_remove = []
-            for line in result.stdout.split('\n'):
-                if line.startswith('Chain '):
-                    chain_name = line.split()[1]
-                    if chain_name.startswith(('OVPN_', 'MOD_OVPN_')):
-                        chains_to_remove.append(chain_name)
-            
-            # Remove references first, then flush and delete
-            for chain in chains_to_remove:
-                _remove_references_to_chain(table, chain)
-                subprocess.run(["iptables", "-w", "-t", table, "-F", chain], capture_output=True, timeout=30)
-            
-            for chain in chains_to_remove:
-                subprocess.run(["iptables", "-w", "-t", table, "-X", chain], capture_output=True, timeout=30)
-                logger.info(f"Removed chain: {chain} ({table})")
-                
-        except Exception as e:
-            logger.warning(f"Error cleaning up {table} table: {e}")
 
 
-def _remove_references_to_chain(table: str, chain_name: str):
-    """Remove all jump rules pointing to a chain."""
-    try:
-        result = subprocess.run(
-            ["iptables", "-w", "-t", table, "-S"],
-            capture_output=True,
-            text=True, timeout=30
-        )
-        for line in result.stdout.split('\n'):
-            if f"-j {chain_name}" in line and line.startswith('-A '):
-                parts = line.split()
-                delete_cmd = ["iptables", "-w", "-t", table] + ["-D" if p == "-A" else p for p in parts]
-                subprocess.run(delete_cmd, capture_output=True, timeout=30)
-    except Exception as e:
-        logger.debug(f"Error removing references to {chain_name}: {e}")

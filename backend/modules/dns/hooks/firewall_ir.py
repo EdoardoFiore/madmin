@@ -1,9 +1,7 @@
 """
-DNS firewall as typed IR (nftables, MADMIN 2 phase 2): port 53, UDP and TCP
-(zone transfers, large answers), in MOD_DNS_INPUT while bind9 is meant to
-run (DnsSettings.service_enabled), as service.apply_firewall_rules does
-when the service starts. iptables keeps the port open after a stop; here
-it closes with the service.
+DNS firewall as typed IR: port 53, UDP and TCP (zone transfers, large
+answers), in MOD_DNS_INPUT while bind9 is meant to run
+(DnsSettings.service_enabled); it closes when the service is stopped.
 """
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession

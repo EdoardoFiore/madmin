@@ -462,13 +462,13 @@
         "outInterface": "Interfaccia Out",
         "connectionState": "Stato Connessione",
         "rateLimit": "Rate Limit",
-        "rateLimitHint": "Limita le connessioni (iptables -m limit)",
+        "rateLimitHint": "Limita le connessioni (nft limit rate)",
         "burst": "Burst",
         "enabledLabel": "Abilitata",
         "ruleActive": "Regola attiva",
         "comment": "Commento",
         "commentPlaceholder": "Descrizione della regola",
-        "iptablesPreview": "Anteprima Comando iptables",
+        "rulePreview": "Anteprima nftables della regola",
         "dropInfo": "Per chiudere <strong>immediatamente</strong> le connessioni già stabilite che verrebbero bloccate, posiziona prima la regola nella posizione corretta, poi usa il pulsante <strong><i class=\"ti ti-plug-x\"></i> Termina sessioni</strong> sulla riga.",
         "importRules": "Importa Regole Firewall",
         "importFile": "File di configurazione (JSON)",
@@ -544,9 +544,9 @@
             "natException": "nessuno: la regola NAT {rule} di Advanced lo esclude prima dei port forward"
         },
         "preview": {
-            "button": "Anteprima iptables",
-            "title": "Anteprima del ruleset iptables",
-            "intro": "Le righe che MADMIN carica con iptables-restore, generate dalle regole attuali e divise per tabella, e lo stesso ruleset per nftables (MADMIN 2). Nessuna modifica viene applicata.",
+            "button": "Anteprima ruleset",
+            "title": "Anteprima del ruleset nftables",
+            "intro": "Lo script che madmind carica (table inet madmin), compilato dalle regole attuali e dai moduli attivi. Nessuna modifica viene applicata.",
             "filter": "Filtra righe (catena, porta, id regola…)",
             "noLines": "Nessuna riga generata.",
             "nftTitle": "nftables · table inet madmin (compilato da madmind)"

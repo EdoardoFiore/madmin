@@ -1,10 +1,8 @@
 """
-WireGuard firewall as typed IR (nftables, MADMIN 2 phase 2).
-
-Built from the database only, no side effects. Reproduces the state that
-service.py leaves in iptables once an instance is up (bring_instance_up:
-instance rules, then groups, then clients), for every instance whose
-status is "running":
+WireGuard firewall as typed IR: the module's whole firewall (since 2.11.0
+nothing else writes it). Built from the database only, no side effects;
+rebuilt after every commit that touches the module's tables. For every
+instance whose status is "running":
 
   MOD_WG_INPUT     -> WG_<id>_INPUT   port of the server, everything from the tunnel
   MOD_WG_FORWARD   -> WG_<id>_FWD     -i <tun> (server), -i <lan>/-i <tun> (client);

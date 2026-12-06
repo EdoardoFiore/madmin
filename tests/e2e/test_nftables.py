@@ -1,17 +1,12 @@
-"""The nftables engine (2.10.0): MADMIN switched to it, madmind loads the
+"""The firewall engine (nftables only from 2.11.0): madmind loads the
 ruleset, iptables is left to others, the table is repaired, kept across
-restarts and loaded at boot. Run by the workflow after tests/e2e on
-iptables, before test_traffic.py on nftables (MADMIN_E2E_ENGINE=nftables).
+restarts and loaded at boot. Runs after test_installed.py (modules active).
 """
-import os
 import subprocess
 
 import pytest
 
-from madmin_client import login, request, restart_madmin, set_engine, sh, wait_for
-
-pytestmark = pytest.mark.skipif(os.environ.get("MADMIN_E2E_ENGINE") != "nftables",
-                                reason="nftables engine step only")
+from madmin_client import login, request, restart_madmin, sh, wait_for
 
 MADMIND = "/opt/madmin/current/native/madmind"
 STATE = "/var/lib/madmind/firewall.nft"
@@ -19,7 +14,6 @@ STATE = "/var/lib/madmind/firewall.nft"
 
 @pytest.fixture(scope="module")
 def token():
-    set_engine("nftables")
     return login()
 
 
@@ -45,15 +39,15 @@ def test_switched(token):
     assert "7443" in text
 
 
-def test_iptables_released(token):
-    saved = sh("iptables-save").stdout
+def test_no_iptables_left(token):
+    """Nothing of MADMIN in iptables, ipset or netfilter-persistent (the
+    install no longer brings them; an upgrade releases them)."""
+    saved = sh("iptables-save", check=False).stdout
     for prefix in (":MADMIN_", ":MOD_", ":MFWD_"):
         assert prefix not in saved, saved
-    assert ":INPUT ACCEPT" in sh("iptables-save", "-t", "filter").stdout
     sets = sh("ipset", "list", "-name", check=False).stdout.split()
     assert not [s for s in sets if s.startswith("MADMIN_")], sets
-    # what netfilter-persistent loads at boot has no MADMIN either
-    assert "MADMIN_" not in sh("cat", "/etc/iptables/rules.v4").stdout
+    assert "MADMIN_" not in sh("cat", "/etc/iptables/rules.v4", check=False).stdout
 
 
 def test_boot_copy_is_the_compiled_ruleset(token):
@@ -64,7 +58,8 @@ def test_boot_copy_is_the_compiled_ruleset(token):
 
 
 def test_module_change_reaches_the_table(token):
-    """A module's firewall call (IPsec tunnel) rebuilds the table without an apply."""
+    """A module change (IPsec tunnel) reaches the table without an apply
+    (the commit trigger, core.firewall.triggers)."""
     ipsec = "/api/modules/strongswan/tunnels"
     before = listing()
     assert "udp dport 500" not in before
@@ -72,10 +67,11 @@ def test_module_change_reaches_the_table(token):
                                            "psk": "e2e-psk-0123456789abcdef"}, token=token)
     assert code == 200, tunnel
     try:
-        wait_for(lambda: "udp dport 500" in listing(), timeout=75, what="IPsec ports in the table")
+        # well before the 60 s period: the commit asked for it
+        wait_for(lambda: "udp dport 500" in listing(), timeout=20, what="IPsec ports in the table")
     finally:
         request("DELETE", f"{ipsec}/{tunnel['id']}", token=token)
-    wait_for(lambda: "udp dport 500" not in listing(), timeout=75, what="IPsec ports gone")
+    wait_for(lambda: "udp dport 500" not in listing(), timeout=20, what="IPsec ports gone")
 
 
 def test_counters(token):

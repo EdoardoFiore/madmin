@@ -54,9 +54,8 @@ async def run():
     if unit not in SystemdService.ALLOWED_SERVICES:
         SystemdService.ALLOWED_SERVICES.append(unit)
 
-    # 5) Firewall rules (80/443) are applied by router.py at import time on
-    #    every startup. post_install runs before register_module_chains() which
-    #    would flush any rules added here, so rule setup belongs in the router.
+    # 5) Ports 80/443: hooks/firewall_ir.py, part of the ruleset while the
+    #    module is active
 
     # 6) Render every DB-tracked vhost/ACL (re-enable case) and start the instance
     async with async_session_maker() as session:

@@ -60,7 +60,7 @@ def test_rule_basic_fields():
 
 
 def test_rule_port_without_tcp_udp_ignored():
-    # as the iptables builder: --dport only with tcp/udp
+    # a port only with tcp/udp (the API refuses one without)
     assert "dport" not in ir.rule(action={"type": "accept"}, protocol="icmp", port="80")
     assert "dport" not in ir.rule(action={"type": "accept"}, port="80")
 

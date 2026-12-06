@@ -49,7 +49,7 @@ def interface_addresses() -> Dict[str, List[str]]:
 
 
 def iface_matches(pattern: str, name: str) -> bool:
-    """iptables interface match ("eth+" = prefix)."""
+    """Interface match ("eth+" = prefix)."""
     return name.startswith(pattern[:-1]) if pattern.endswith("+") else name == pattern
 
 
