@@ -8,6 +8,27 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.11.0] - 2026-12-06
+
+nftables is the only firewall engine. iptables, ipset and iptables-persistent are gone from MADMIN, modules included.
+
+### Changed
+- The ruleset (core and modules) is always built as typed IR and loaded by madmind as table `inet madmin`; `FIREWALL_ENGINE` no longer exists (a line left in `madmin.env` is ignored).
+- Modules never call the firewall. Their chains come only from `hooks/firewall_ir.py`; a committed transaction that writes a module table, `module_chain` or `installed_module` asks for the ruleset to be rebuilt (loaded within about a second when it changed; `core/firewall/triggers.py`). The rebuild every minute stays, for state outside the database (interface addresses).
+- WireGuard 1.8.0, OpenVPN 1.6.0, strongSwan 1.5.0, DNS 1.4.0, reverse proxy 1.4.0: their iptables code removed (instance, group, client and Child SA chains, NAT exemptions, the reverse proxy's chain at import). Their chains were checked identical to the `firewall_ir` hooks in e2e before the removal (same chains, rules and jumps; WireGuard, OpenVPN, strongSwan). `on_disable` no longer touches iptables: the module's chains leave the ruleset with the module.
+- Address objects and groups are nft sets of the table: no ipset, no background fill; a change reloads the table, the daily FQDN/geo refresh too.
+- Module chain priorities: the new order is loaded after the commit (no iptables jump rebuild).
+- `madmin-firewall-boot`: madmind's boot copy, or the fail-closed table loaded with `nft` when madmind is missing or fails; no iptables guard.
+- Installer: `nftables`, `conntrack`, `tcpdump`; no `iptables`, `iptables-persistent`, `ipset`. Uninstall removes the table and its boot copy and leaves other rules alone (it used to flush every iptables rule).
+- Firewall UI: the ruleset preview shows the nftables script only; the rule editor previews the rule in nft syntax. The dashboard shows madmind instead of iptables.
+
+### Removed
+- `core/firewall/iptables.py`, `run_safe`, the iptables builder (`build_ruleset`) and `GET /api/firewall/preview` (iptables-restore text); `GET /api/firewall/preview/nft` stays.
+- e2e: the engine switch steps (`test_engine_back.py`).
+
+### Upgrade
+- An instance on the iptables engine (2.10.0 default) is moved at the first load after the update: MADMIN's iptables chains and jumps and its ipsets are removed, the INPUT/FORWARD policies opened, `/etc/iptables/rules.v4` written again without them and `ipsets.conf` removed. Rules of other tools stay. The packages are not removed.
+
 ## [2.10.0] - 2026-12-06
 
 madmind loads the firewall with nftables when `FIREWALL_ENGINE=nftables` (in `/opt/madmin/etc/madmin.env`). iptables stays the default until 2.11.0 removes it.
