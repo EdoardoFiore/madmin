@@ -157,6 +157,25 @@ def test_imported_written_address_becomes_object(token):
     request("DELETE", f"/api/firewall/addresses/{obj['id']}", token=token)
 
 
+def test_config_versions(token):
+    """Every change that reaches the firewall is a numbered version, with its author."""
+    status, out = request("GET", "/api/config/versions?limit=500", token=token)
+    assert status == 200 and out["total"] >= 1, out
+    items = out["items"]
+    numbers = [v["number"] for v in items]
+    assert numbers == sorted(numbers, reverse=True) and len(set(numbers)) == len(numbers)
+    by_admin = [v for v in items if v["author"] == "admin" and v["kind"] == "apply"]
+    added = next(v for v in by_admin if v["summary"].get("firewall.rules", {}).get("added")
+                 and "e2e" in " ".join(v["summary"]["firewall.rules"]["names"]))
+    status, d = request("GET", f"/api/config/versions/{added['number']}/diff", token=token)
+    assert status == 200 and d["against"] == added["parent"], d
+    assert any(r.get("comment") == "e2e" for r in d["changes"]["firewall.rules"]["added"]), d
+    status, full = request("GET", f"/api/config/versions/{added['number']}", token=token)
+    assert status == 200 and "rules" in full["state"]["firewall"], full.keys()
+    status, _ = request("GET", "/api/config/versions/999999", token=token)
+    assert status == 404
+
+
 # -- modules ---------------------------------------------------------------
 
 @pytest.mark.parametrize("module_id", MODULES)

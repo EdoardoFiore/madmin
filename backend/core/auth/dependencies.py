@@ -90,7 +90,11 @@ async def get_current_user(
     if any(payload.get(flag) for flag in PENDING_FLAGS):
         raise credentials_exception
 
-    return await _resolve_user_from_payload(payload, session, credentials_exception)
+    user = await _resolve_user_from_payload(payload, session, credentials_exception)
+    # Author of the configuration versions this request records
+    from core.versions.service import current_actor
+    current_actor.set(user.username)
+    return user
 
 
 async def get_setup_user(

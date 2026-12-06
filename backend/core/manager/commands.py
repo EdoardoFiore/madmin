@@ -188,6 +188,10 @@ async def execute(cmd_id: str, payload: dict, manager_host: str,
     if isinstance(asked, (int, float)) and not isinstance(asked, bool) and asked > 0:
         timeout = min(timeout, float(asked))
 
+    # Author of any configuration version the command records
+    from core.versions.service import current_actor
+    current_actor.set(f"manager:{ctx.operator}")
+
     start = time.monotonic()
     error = None
     data = None

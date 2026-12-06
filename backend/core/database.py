@@ -72,6 +72,7 @@ async def init_db() -> None:
         from core.settings.models import SystemSettings, SMTPSettings, BackupSettings, SyslogSettings
         from core.audit.models import AuditLog
         from core.provisioning.models import ManagedLanSettings
+        from core.versions.models import ConfigVersion
         
         await conn.run_sync(SQLModel.metadata.create_all)
         logger.info("Database tables created successfully")

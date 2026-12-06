@@ -156,6 +156,10 @@ async def export_config(session: AsyncSession, passphrase: Optional[str] = None)
             f"Exported {len(address_data['objects'])} address objects, "
             f"{len(address_data['groups'])} groups"
         )
+
+        # Configuration versions (history, with each state document)
+        from core.versions.service import export_history
+        _write_json(os.path.join(core_dir, "config_versions.json"), await export_history(session))
         
         # Settings
         settings_data = await _export_settings(session)
@@ -489,7 +493,26 @@ async def _import_plain_archive(session: AsyncSession, archive_path: str) -> dic
             result["settings_restored"] = True
             logger.info("Imported settings")
 
+        # Configuration versions: the archive's history (fresh instance only),
+        # then the restored state as a version of its own
+        from core.versions import service as versions
+        versions_file = os.path.join(core_path, "config_versions.json")
+        if os.path.exists(versions_file):
+            try:
+                with open(versions_file) as f:
+                    history = json.load(f)
+                async with session.begin_nested():
+                    imported, v_warnings = await versions.import_history(session, history)
+                result["warnings"].extend(v_warnings)
+                logger.info(f"Imported {imported} configuration versions")
+            except Exception as e:
+                logger.error(f"Configuration versions not imported: {e}", exc_info=True)
+                result["warnings"].append("Storico versioni di configurazione non importato")
+
         await session.commit()
+        await versions.record_quietly(
+            session, "restore", message=f"Ripristino da archivio MADMIN {source_version}"
+        )
 
         # Restore nginx public download block AFTER commit.
         # _get_vpn_ports_in_use may query tables from modules not yet installed; if it

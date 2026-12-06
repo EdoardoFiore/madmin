@@ -177,7 +177,7 @@ async def lifespan(app: FastAPI):
     # Apply firewall rules from database
     async with async_session_maker() as session:
         try:
-            await firewall_orchestrator.apply_rules(session)
+            await firewall_orchestrator.apply_rules(session, version_kind="boot")
             # apply_rules keeps the forward section table in sync with the rules
             await session.commit()
         except Exception as e:
@@ -548,6 +548,7 @@ def create_app() -> FastAPI:
     from core.files.router import router as files_router
     from core.backup.router import router as backup_router
     from core.system.router import router as system_router
+    from core.versions.router import router as versions_router
     from core.services.router import router as services_router
     from core.network.router import router as network_router
     from core.cron.router import router as cron_router
@@ -562,6 +563,7 @@ def create_app() -> FastAPI:
     app.include_router(files_router)
     app.include_router(backup_router)
     app.include_router(system_router)
+    app.include_router(versions_router)
     app.include_router(services_router)
     app.include_router(network_router)
     app.include_router(cron_router)

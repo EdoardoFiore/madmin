@@ -1205,14 +1205,21 @@ class FirewallOrchestrator:
         await session.flush()
         return [(r.in_interface, r.out_interface) for r in ordered]
 
-    async def apply_rules(self, session: AsyncSession) -> bool:
+    async def apply_rules(self, session: AsyncSession, version_kind: str = "apply") -> bool:
         """
         Serialized: two rebuilds interleaving at an await would each restore
         chains computed from a different snapshot of the DB, and the last
         writer could be the older one.
+
+        A successful apply records a configuration version (core.versions)
+        in the caller's transaction when the state changed since the last one.
         """
         async with resource_lock("firewall:apply"):
-            return await self._apply_rules(session)
+            applied = await self._apply_rules(session)
+            if applied:
+                from core.versions.service import record_quietly
+                await record_quietly(session, version_kind)
+            return applied
 
     async def _apply_rules(self, session: AsyncSession) -> bool:
         """
