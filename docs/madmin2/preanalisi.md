@@ -42,7 +42,6 @@ API: 307 endpoint. Oggi sono coperti da zero test.
 | Restore manipolato → root: `post_restore` di WireGuard e OpenVPN scriveva i file dalle righe del DB senza i controlli dell'API | Ogni valore viene ricontrollato; la riga non valida viene saltata |
 | `custom_nginx_config`: un `#` tra virgolette nascondeva il resto della riga, e una `}` chiudeva il blocco server | Tokenizer come quello di nginx, ricontrollo al render |
 | Nomi interfaccia non validati in rotte e LAN client (un `+` è un jolly per iptables) | Validatore `iface_name` |
-| `on_disable` di WireGuard/OpenVPN cancellava ogni `.conf` e abbatteva ogni interfaccia WireGuard | Agisce solo sulle istanze del modulo |
 | `madmin-update rebuild-venv` cancellava il venv prima di verificare le wheel | Verifica prima di cancellare |
 
 Restano aperti, e li chiude MADMIN 2:
@@ -64,6 +63,10 @@ Componenti: kernel 7.0, Python 3.14, Rust 1.93.1, systemd 259, sudo-rs, rust-cor
 | Output di apt 3.1, needrestart, `systemctl list-timers` | Parser coperti da test con output reali di 26.04 |
 | isc-dhcp-server deprecato | Kea (Fase 3) |
 | I programmi eBPF di aya richiedono nightly | Toolchain separata, solo dopo il GA |
+
+## Comportamenti voluti da mantenere
+
+- Disattivare un modulo VPN rimuove tutto ciò che riguarda quella VPN sulla macchina (interfacce, unit, `/etc/wireguard`, `/etc/openvpn/{server,client}` con la PKI, log, sysctl), come se il modulo non fosse mai stato attivato. La via di ritorno è l'export fatto prima della disattivazione. In MADMIN 2 lo farà madmind, con lo stesso perimetro.
 
 ## Ordine e sforzo
 
