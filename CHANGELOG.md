@@ -8,6 +8,11 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [1.5.5] - 2026-12-06
+
+### Fixed
+- Deactivating WireGuard (module 1.6.2) or OpenVPN (module 1.4.2) removes everything about them again, as before 1.5.3, which had limited it to MADMIN's own instances: removing it all is by design, the machine must look as if the module had never been activated. The cleanup is now complete: every WireGuard interface and `wg-quick@`/`openvpn-server@`/`openvpn-client@`/`openvpn@` unit, the contents of `/etc/wireguard`, `/etc/openvpn/server` and `/etc/openvpn/client` (OpenVPN PKI included: it is in the configuration export the deactivation makes first, and the deactivation stops if that export fails), `/etc/openvpn/*.conf`, logs, status files, management sockets and the modules' sysctl files. IP forwarding stays on (MADMIN's own setting).
+
 ## [1.5.4] - 2026-12-06
 
 ### Fixed
