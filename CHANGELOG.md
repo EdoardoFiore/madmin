@@ -8,6 +8,13 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.4.0] - 2026-12-06
+
+### Changed
+- Firewall: source and destination of a rule are address objects or groups, in the backend too. `POST`/`PATCH /api/firewall/rules` refuse a written address (422) and ask for `source_refs` / `destination_refs`. Exempt: the LAN isolation matrix (`GW_EXCEPTIONS`), whose addresses MADMIN writes from the topology.
+- Core schema step 0002 turns every stored written address into a reference to an address object with the same value: an enabled object is reused, otherwise one is created and named after the address. The ruleset matches the same packets. Rule exports (`/api/firewall/import`) and backup archives from older versions are converted the same way on import, with a warning.
+- The advanced editor no longer has the IP / CIDR mode; the policy editor no longer handles written addresses.
+
 ## [2.3.1] - 2026-12-06
 
 ### Added
