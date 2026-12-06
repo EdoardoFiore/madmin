@@ -12,7 +12,7 @@ def test_login_page_has_logo(page, errors):
 
 
 def test_icon_fonts_load(app, errors):
-    app.wait_for_function("document.fonts.status === 'loaded'")
+    app.evaluate("document.fonts.ready.then(() => true)")
     loaded = app.evaluate(
         "[...document.fonts].filter(f => f.family.includes('tabler-icons') && f.status === 'loaded').length")
     assert loaded > 0
@@ -21,7 +21,8 @@ def test_icon_fonts_load(app, errors):
 
 def test_every_menu_route(app, errors):
     # the menu comes from /api/ui/menu after the shell loads
-    app.wait_for_function("document.querySelectorAll(\"#sidebar-menu a[href^='#firewall']\").length > 0")
+    # (wait_for_function would need 'unsafe-eval', which the CSP refuses)
+    app.wait_for_selector("#sidebar-menu a[href^='#firewall']")
     routes = app.eval_on_selector_all(
         "#sidebar-menu a[href^='#']",
         "links => [...new Set(links.map(a => a.getAttribute('href')).filter(h => h.length > 1))]")
