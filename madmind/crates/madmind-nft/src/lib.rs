@@ -85,10 +85,12 @@ fn hex(v: u32) -> String {
 pub fn rule_text(rule: &Rule) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(iif) = &rule.iif {
-        parts.push(format!("iifname \"{}\"", iif.nft_pattern()));
+        let op = if rule.iif_not { "!= " } else { "" };
+        parts.push(format!("iifname {op}\"{}\"", iif.nft_pattern()));
     }
     if let Some(oif) = &rule.oif {
-        parts.push(format!("oifname \"{}\"", oif.nft_pattern()));
+        let op = if rule.oif_not { "!= " } else { "" };
+        parts.push(format!("oifname {op}\"{}\"", oif.nft_pattern()));
     }
     if let Some(m) = &rule.saddr {
         parts.push(addr_text("saddr", m));

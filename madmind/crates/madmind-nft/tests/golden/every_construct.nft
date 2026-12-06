@@ -34,6 +34,7 @@ table inet madmin {
 		meta nfproto ipv6 accept comment "MADMIN_IPV6_UNMANAGED"
 		iifname "ens19" oifname "wg0" ip saddr @rs_0b5c1d2e0000 ip daddr @ag_5e6f7a8b jump mfwd_ens19_wg0
 		ct state invalid drop
+		iifname != "wg*" oifname "wg0" drop
 	}
 	chain mfwd_ens19_wg0 {
 		ip daddr 10.8.0.0/24 return
@@ -54,6 +55,7 @@ table inet madmin {
 		oifname "ens18" ct mark and 0x00ff0000 == 0x00030000 snat ip to 198.51.100.8-198.51.100.20 persistent
 		oifname "ens18" ct mark 0x00040000 snat ip prefix to 198.51.100.0/24
 		ip saddr 10.0.0.0/24 tcp dport 80 masquerade to :1024-2000
+		oifname != "wg0" ip daddr 192.0.2.0/24 masquerade
 		return
 	}
 }

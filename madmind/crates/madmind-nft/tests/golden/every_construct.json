@@ -16,7 +16,8 @@
     ]},
     {"name": "forward", "hook": "forward", "rules": [
       {"iif": "ens19", "oif": "wg0", "saddr": {"set": "rs_0b5c1d2e0000"}, "daddr": {"set": "ag_5e6f7a8b"}, "action": {"type": "jump", "chain": "mfwd_ens19_wg0"}},
-      {"ct_state": ["invalid"], "action": {"type": "drop"}}
+      {"ct_state": ["invalid"], "action": {"type": "drop"}},
+      {"iif": "wg+", "iif_not": true, "oif": "wg0", "action": {"type": "drop"}}
     ]},
     {"name": "mfwd_ens19_wg0", "rules": [
       {"daddr": {"addr": "10.8.0.0/24"}, "action": {"type": "return"}}
@@ -33,6 +34,7 @@
       {"oif": "ens18", "ct_mark": {"value": 196608, "mask": 16711680}, "action": {"type": "snat", "addr": "198.51.100.8", "to": "198.51.100.20", "persistent": true}},
       {"oif": "ens18", "ct_mark": {"value": 262144, "mask": 4294967295}, "action": {"type": "netmap", "net": "198.51.100.0/24"}},
       {"saddr": {"addr": "10.0.0.0/24"}, "proto": "tcp", "dport": ["80"], "action": {"type": "masquerade", "port": "1024-2000"}},
+      {"daddr": {"addr": "192.0.2.0/24"}, "oif": "wg0", "oif_not": true, "action": {"type": "masquerade"}},
       {"action": {"type": "return"}}
     ]}
   ]

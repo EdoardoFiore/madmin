@@ -537,6 +537,12 @@ pub struct Rule {
     pub iif: Option<IfName>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oif: Option<IfName>,
+    /// Every interface but `iif` (needs `iif`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub iif_not: bool,
+    /// Every interface but `oif` (needs `oif`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub oif_not: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saddr: Option<AddrMatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -690,6 +696,11 @@ impl Ruleset {
                 }
             }
         }
+        // Every chain is checked against the hook that reaches it: one that
+        // no hook reaches would be loaded unchecked
+        if let Some(lost) = self.chains.iter().find(|c| !reached.contains_key(c.name.as_str())) {
+            return err(format!("chain {} is not reached from any hook", lost.name));
+        }
         // No jump loop: depth first with colours over the jump graph
         let edges: HashMap<&str, Vec<&str>> = self
             .chains
@@ -788,6 +799,12 @@ fn check_rule(rule: &Rule, hook: Hook, sets: &HashSet<&str>) -> Result<(), Strin
     if !action_hook_ok {
         return Err(format!("action {:?} not allowed on hook {hook:?}", rule.action));
     }
+    if rule.iif_not && rule.iif.is_none() {
+        return Err("iif_not without iif".into());
+    }
+    if rule.oif_not && rule.oif.is_none() {
+        return Err("oif_not without oif".into());
+    }
     if rule.iif.is_some() && hook == Hook::Postrouting {
         return Err("iif not available in postrouting".into());
     }
@@ -880,6 +897,9 @@ mod tests {
             r#"{"chains":[{"name":"a","hook":"input","rules":[{"saddr":{"set":"s","addr":"10.0.0.1"},"action":{"type":"accept"}}]}],
                "sets":[{"name":"s"}]}"#,
             r#"{"chains":[{"name":"a","hook":"postrouting","rules":[{"iif":"eth0","action":{"type":"masquerade"}}]}]}"#,
+            r#"{"chains":[{"name":"a","hook":"postrouting","rules":[{"oif_not":true,"action":{"type":"masquerade"}}]}]}"#,
+            r#"{"chains":[{"name":"a","hook":"forward","rules":[{"iif_not":true,"action":{"type":"accept"}}]}]}"#,
+            r#"{"chains":[{"name":"a","hook":"input"},{"name":"lost","rules":[{"action":{"type":"masquerade"}}]}]}"#,
         ] {
             assert!(ruleset(bad).check().is_err(), "{bad}");
         }
