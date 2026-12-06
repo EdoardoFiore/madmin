@@ -34,18 +34,24 @@ settings = get_settings()
 ALGORITHM = "HS256"
 
 
+def bcrypt_input(password: str) -> bytes:
+    """The bytes bcrypt hashes: at most 72. bcrypt < 5 truncated silently,
+    bcrypt 5 raises instead: cutting here keeps every existing hash valid."""
+    return password.encode()[:72]
+
+
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verify a password against its hash."""
     # bcrypt directly (passlib is unmaintained); hashes are the same $2b$ format
     try:
-        return bcrypt.checkpw(plain_password.encode(), hashed_password.encode())
+        return bcrypt.checkpw(bcrypt_input(plain_password), hashed_password.encode())
     except ValueError:  # not a bcrypt hash
         return False
 
 
 def get_password_hash(password: str) -> str:
     """Hash a password for storage."""
-    return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+    return bcrypt.hashpw(bcrypt_input(password), bcrypt.gensalt()).decode()
 
 
 _DUMMY_HASH: Optional[str] = None

@@ -815,7 +815,8 @@ def hash_password(plain: str) -> str:
     on the command line, visible in the process list.
     """
     import bcrypt
-    return bcrypt.hashpw(plain.encode(), bcrypt.gensalt()).decode()
+    from core.auth.service import bcrypt_input
+    return bcrypt.hashpw(bcrypt_input(plain), bcrypt.gensalt()).decode()
 
 
 async def apply_access_list(session: AsyncSession, acl_id) -> Tuple[bool, str]:

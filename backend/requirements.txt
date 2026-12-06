@@ -11,7 +11,8 @@ asyncpg>=0.29.0
 sqlalchemy[asyncio]>=2.0.25
 
 # Authentication
-bcrypt==4.0.1
+# bcrypt 5 refuses passwords over 72 bytes: core.auth.service.bcrypt_input cuts them
+bcrypt>=4.0.1
 PyJWT>=2.8.0
 cryptography>=42.0.0
 # MADMIN Manager agent (core/manager): control WebSocket and HTTPS with mTLS
