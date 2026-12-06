@@ -20,6 +20,8 @@ def test_icon_fonts_load(app, errors):
 
 
 def test_every_menu_route(app, errors):
+    # the menu comes from /api/ui/menu after the shell loads
+    app.wait_for_function("document.querySelectorAll(\"#sidebar-menu a[href^='#firewall']\").length > 0")
     routes = app.eval_on_selector_all(
         "#sidebar-menu a[href^='#']",
         "links => [...new Set(links.map(a => a.getAttribute('href')).filter(h => h.length > 1))]")
@@ -58,14 +60,14 @@ def test_policy_object_created_from_editor(app, errors, cleanup_objects):
 def test_fqdn_hint_shows_resolution(app, errors, api_token, cleanup_objects):
     from madmin_client import request
     status, _ = request("POST", "/api/firewall/addresses",
-                        {"name": "ui-fqdn", "type": "fqdn", "value": "localhost"}, token=api_token)
+                        {"name": "ui-fqdn", "type": "fqdn", "value": "example.com"}, token=api_token)
     assert status in (200, 201)
     app.goto(BASE + "/#firewall/standard")
     app.click("#btn-new-policy")
     src = ".fw-editor-oc.show .ed-addr-picker[data-field=source]"
     app.click(f"{src} .combobox-toggle")
     hint = app.locator(f"{src} .dropdown-item:has-text('ui-fqdn') .dropdown-item-hint")
-    assert "localhost →" in hint.text_content()
+    assert "example.com →" in hint.text_content()
     assert not errors, errors
 
 

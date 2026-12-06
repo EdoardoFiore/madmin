@@ -23,12 +23,19 @@ def token():
     return login()
 
 
-def get_paths():
-    status, spec = request("GET", "/api/openapi.json")
-    assert status == 200, "DEBUG must be on for the e2e run (openapi.json)"
+# 400 by design on a fresh install (nothing configured yet)
+EXPECTED_4XX = {"/api/backup/remote/list"}
+
+
+def get_paths(spec=None):
+    """GET routes needing no path or required query parameter."""
+    if spec is None:
+        status, spec = request("GET", "/api/openapi.json")
+        assert status == 200, "DEBUG must be on for the e2e run (openapi.json)"
     return sorted(
         path for path, ops in spec["paths"].items()
         if "get" in ops and "{" not in path and not any(s in path for s in SKIP_PARTS)
+        and not any(p.get("required") for p in ops["get"].get("parameters", []))
     )
 
 
@@ -37,7 +44,7 @@ def smoke(token):
     failures = []
     for path in paths:
         status, out = request("GET", path, token=token)
-        if status >= 400:
+        if status >= 400 and not (path in EXPECTED_4XX and status < 500):
             failures.append(f"{status} {path}: {str(out)[:200]}")
     assert not failures, f"{len(failures)}/{len(paths)} GETs failed:\n" + "\n".join(failures)
     return paths
