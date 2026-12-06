@@ -23,8 +23,12 @@ RestartSec=5
 LimitNOFILE=65536
 # Root is needed (iptables, /etc/*, systemctl), so only what the modules never
 # use is taken away. Not ProtectSystem/ProtectKernelTunables: modules write
-# /etc and net.ipv4.ip_forward
-NoNewPrivileges=yes
+# /etc and net.ipv4.ip_forward.
+# No NoNewPrivileges: Ubuntu 26.04 confines wg-quick, wg, swanctl, tcpdump...
+# with AppArmor profiles whose children change profile (wg-quick -> its ip
+# and wg), and the kernel refuses those transitions under no_new_privs
+# ("no new privs", EPERM): WireGuard could not start. For a root process it
+# added little; madmind (MADMIN 2) runs these through netlink/VICI instead.
 PrivateTmp=yes
 ProtectHome=read-only
 
