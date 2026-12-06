@@ -1062,13 +1062,17 @@ def cmd_status(args) -> None:
 def cmd_rebuild_venv(args) -> None:
     cur = os.path.realpath(CURRENT)
     manifest = installed_manifest() or {}
-    fd = lock()
-    shutil.rmtree(os.path.join(cur, "venv"), ignore_errors=True)
+    # Check before touching anything: without the wheels the venv cannot be
+    # rebuilt, and removing it first would leave the release unable to start
     if not os.path.isdir(os.path.join(cur, "wheels", os_id())):
         raise UpdateError("the wheels of this release were removed after install: reinstall it with "
                           "'madmin-update install' from its .release file")
-    build_venv(cur, manifest)
-    os.close(fd)
+    fd = lock()
+    try:
+        shutil.rmtree(os.path.join(cur, "venv"), ignore_errors=True)
+        build_venv(cur, manifest)
+    finally:
+        os.close(fd)
 
 
 def cmd_bootstrap(args) -> None:
