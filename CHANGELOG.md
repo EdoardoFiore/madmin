@@ -8,6 +8,11 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [1.5.4] - 2026-12-06
+
+### Fixed
+- Interface name check (1.5.3): a non-string value (`null` in a stored LAN list) was turned into the name `None` instead of being skipped.
+
 ## [1.5.3] - 2026-12-06
 
 ### Security
