@@ -1,7 +1,7 @@
 {
     "id": "wireguard",
     "name": "WireGuard VPN",
-    "version": "1.6.3",
+    "version": "1.7.0",
     "description": "WireGuard VPN instance and client management with firewall groups and multi-instance support",
     "author": "MADMIN Team",
     "openapi_tag_description": "WireGuard VPN — multi-instance management, client provisioning, QR codes, firewall groups and rules.",
@@ -71,6 +71,7 @@
             "priority": 55
         }
     ],
+    "firewall_ir_hook": "hooks/firewall_ir.py",
     "config_export": {
         "tables": [
             "wg_instance",

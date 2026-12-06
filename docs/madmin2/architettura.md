@@ -44,6 +44,7 @@ Gli aggiornamenti automatici dei dati (set FQDN/geo) sono operazioni sui dati. N
 
 - **Firewall**:
   - il core Python produce un IR tipizzato del ruleset (`core/firewall/ir.py`, schema in `madmind-api::firewall`); madmind ricontrolla ogni valore (nomi, indirizzi, interfacce, commenti, salti tra catene) e lo compila (`madmind-nft`) in uno script nft;
+  - i moduli danno la loro parte con un hook `firewall_ir` (catene costruite dalle loro tabelle, nessun effetto collaterale); il core le aggancia dove iptables le aggancia oggi, e lascia fuori intero un modulo la cui parte non è autonoma;
   - `table inet madmin` caricata in una sola transazione (crea, cancella, ridefinisce): il vecchio ruleset resta finché il nuovo non è caricato tutto;
   - IPv6 lasciato passare come oggi finché non c'è una policy IPv6 (`meta nfproto ipv6 accept` in testa agli hook);
   - solo quattro hook gestiti (dalla 2.7.0): input (raggiungibilità della macchina), forward (policy), prerouting dnat (port forward), postrouting snat; niente output, mangle o raw;

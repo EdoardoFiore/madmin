@@ -597,6 +597,46 @@ class ModuleLoader:
                 logger.error(f"service_ports hook for {module_id} failed: {e}", exc_info=True)
         return collected
 
+    async def collect_firewall_ir(self, session: AsyncSession) -> Dict[str, dict]:
+        """
+        The firewall part of every active module, as typed IR: {module_id:
+        {"chains": {name: [rules]}}}, from the manifest's 'firewall_ir_hook'.
+        Active modules are read from the database rather than from
+        loaded_modules, so the ruleset is the same in the web process, at
+        boot and in a preview. A failing hook leaves its module out (logged),
+        never the others.
+        """
+        result = await session.execute(
+            select(InstalledModule).where(InstalledModule.enabled == True)  # noqa: E712
+        )
+        out: Dict[str, dict] = {}
+        for db_module in sorted(result.scalars().all(), key=lambda m: m.id):
+            module_id = db_module.id
+            if not MODULE_ID_RE.match(module_id):
+                continue
+            module_path = self.modules_dir / module_id
+            manifest = self._parse_manifest(module_path / "manifest.json")
+            hook_rel = getattr(manifest, "firewall_ir_hook", None) if manifest else None
+            if not hook_rel:
+                continue
+            hook_file = (module_path / hook_rel).resolve()
+            if module_path.resolve() not in hook_file.parents or not hook_file.is_file():
+                logger.error(f"firewall_ir_hook of {module_id} not found: {hook_rel}")
+                continue
+            try:
+                spec = importlib.util.spec_from_file_location(f"firewall_ir_{module_id}", hook_file)
+                if spec is None or spec.loader is None:
+                    continue
+                hook_module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(hook_module)
+                fragment = await hook_module.run(session)
+                if not isinstance(fragment, dict) or not isinstance(fragment.get("chains"), dict):
+                    raise ValueError("the hook must return {'chains': {name: [rules]}}")
+                out[module_id] = fragment
+            except Exception as e:
+                logger.error(f"firewall_ir hook of {module_id} failed: {e}", exc_info=True)
+        return out
+
     def get_icon_path(self, module_id: str) -> Optional[Path]:
         """
         Resolve the bundled icon file of a module, active or not.

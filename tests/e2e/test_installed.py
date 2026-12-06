@@ -289,6 +289,96 @@ def test_smoke_with_modules():
     assert len(smoke(login())) > 50
 
 
+def _nft_ident(name):
+    out = re.sub(r"[^a-z0-9_]", "_", name.lower())[:64]
+    return out if out and not out[0].isdigit() else f"x_{out}"[:64]
+
+
+def _module_chains_iptables():
+    """{nft name: (rule count, sorted jump targets)} of the module chains in
+    iptables (MOD_*, and the per-instance/group/client/Child SA chains)."""
+    chains = {}
+    for table in ("filter", "nat"):
+        for line in sh("iptables-save", "-t", table).stdout.splitlines():
+            m = re.match(r"-A ((?:MOD|WG|OVPN|IPSEC)_\S+) (.*)", line)
+            if not m or m.group(2) == "-j RETURN":
+                continue
+            name = _nft_ident(m.group(1))
+            count, jumps = chains.get(name, (0, []))
+            target = re.search(r"-j ((?:MOD|WG|OVPN|IPSEC)_\S+)", m.group(2))
+            chains[name] = (count + 1, sorted(jumps + ([_nft_ident(target.group(1))] if target else [])))
+    return chains
+
+
+def _module_chains_nft(script):
+    chains, current = {}, None
+    for line in script.splitlines():
+        line = line.strip()
+        head = re.match(r"chain ((?:mod|wg|ovpn|ipsec)_\S+) \{", line)
+        if head:
+            current = head.group(1)
+            chains[current] = (0, [])
+        elif line == "}":
+            current = None
+        elif current:
+            count, jumps = chains[current]
+            target = re.search(r"jump (\S+)", line)
+            chains[current] = (count + 1, sorted(jumps + ([target.group(1)] if target else [])))
+    return {k: v for k, v in chains.items() if v[0]}
+
+
+def test_module_firewall_ir(token):
+    """2.9.0: the modules' firewall as IR is what their iptables code loads:
+    same chains, same number of rules, same jumps, and nft accepts it."""
+    created = []
+    base = "/api/modules/wireguard/instances"
+    status, inst = request("POST", base, {"name": "e2e", "port": 51999, "subnet": "10.199.0.0/24"}, token=token)
+    assert status == 201, inst
+    iid = inst["id"]
+    created.append(f"{base}/{iid}")
+    status, out = request("POST", f"{base}/{iid}/start", token=token)
+    print("wireguard start:", status, out)
+    status, client = request("POST", f"{base}/{iid}/clients",
+                             {"name": "e2ec", "allowed_ips": "10.50.0.0/24", "remote_lans": ["172.30.0.0/24"]},
+                             token=token)
+    assert status == 201, client
+    status, group = request("POST", f"{base}/{iid}/groups", {"name": "staff"}, token=token)
+    assert status == 201, group
+    status, out = request("POST", f"{base}/{iid}/groups/{group['id']}/rules",
+                          {"action": "DROP", "protocol": "tcp", "port": "22", "destination": "10.50.0.0/24"},
+                          token=token)
+    assert status == 201, out
+    status, out = request("POST", f"{base}/{iid}/groups/{group['id']}/members?client_id={client['id']}", token=token)
+    assert status == 201, out
+
+    ipsec = "/api/modules/strongswan/tunnels"
+    status, tunnel = request("POST", ipsec, {"name": "e2e", "remote_address": "203.0.113.9",
+                                             "psk": "e2e-psk-0123456789abcdef"}, token=token)
+    assert status == 200, tunnel
+    created.append(f"{ipsec}/{tunnel['id']}")
+    status, child = request("POST", f"{ipsec}/{tunnel['id']}/children",
+                            {"name": "lan", "local_ts": "192.168.199.0/24", "remote_ts": "10.199.50.0/24"}, token=token)
+    assert status == 200, child
+    status, out = request("POST", f"{ipsec}/{tunnel['id']}/children/{child['id']}/firewall/rules",
+                          {"child_sa_id": child["id"], "direction": "in", "action": "ACCEPT", "protocol": "tcp",
+                           "port": "443", "description": "e2e https"}, token=token)
+    assert status == 200, out
+    try:
+        status, out = request("GET", "/api/firewall/preview/nft", token=token)
+        assert status == 200, out
+        script = out["script"]
+        res = subprocess.run(["sudo", "-n", "unshare", "-n", "nft", "-c", "-f", "-"],
+                             input=script, capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr + "\n" + script
+        ipt, nft = _module_chains_iptables(), _module_chains_nft(script)
+        assert "mod_ipsec_forward" in nft and "mod_ipsec_nat" in nft, sorted(nft)
+        diff = {k: (ipt.get(k), nft.get(k)) for k in set(ipt) | set(nft) if ipt.get(k) != nft.get(k)}
+        assert not diff, diff
+    finally:
+        for path in reversed(created):
+            request("DELETE", path, token=token)
+
+
 def test_restart_keeps_firewall():
     before = sh("iptables", "-S", "MADMIN_INPUT").stdout
     restart_madmin()

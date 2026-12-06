@@ -1,7 +1,7 @@
 {
     "id": "strongswan",
     "name": "IPsec VPN Manager",
-    "version": "1.3.2",
+    "version": "1.4.0",
     "description": "Site-to-Site IPsec VPN management with strongSwan, IKEv1/IKEv2 support, and FortiGate-style configuration",
     "author": "MADMIN Team",
     "openapi_tag_description": "strongSwan IPsec VPN — site-to-site tunnels, IKEv1/IKEv2, FortiGate-compatible configuration.",
@@ -64,6 +64,7 @@
             "priority": 40
         }
     ],
+    "firewall_ir_hook": "hooks/firewall_ir.py",
     "service_ports": [
         {"proto": "udp", "port": 500, "name": "IPsec IKE (strongSwan)"},
         {"proto": "udp", "port": 4500, "name": "IPsec NAT-T (strongSwan)"}

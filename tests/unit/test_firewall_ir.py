@@ -128,3 +128,80 @@ def test_port_forward_to_a_port_range_gets_its_companions():
         assert fields["port"] == "9000:9010"
         assert ir.rule(action={"type": "accept"}, **fields)["dport"] == ["9000-9010"]
     assert dnat_forward_fields(row(action="DNAT", protocol="tcp", port="80", to_destination="10.0.0.1"))["port"] == "80"
+
+
+# -- 2.9.0: modules -----------------------------------------------------------
+
+def chain_row(module_id, name, parent, table="filter", priority=50):
+    return SimpleNamespace(module_id=module_id, chain_name=name, parent_chain=parent, table_name=table,
+                           priority=priority)
+
+
+def test_interface_negation():
+    out = ir.rule(action={"type": "masquerade"}, out_interface="wg0", out_not=True, counter=False)
+    assert out == {"oif": "wg0", "oif_not": True, "action": {"type": "masquerade"}}
+    # without an interface there is nothing to negate
+    assert "iif_not" not in ir.rule(action={"type": "accept"}, in_not=True)
+
+
+def test_verdict_and_jump():
+    assert ir.verdict("accept") == {"type": "accept"}
+    assert ir.jump("WG_office_FWD", source="10.9.0.2") == \
+        {"saddr": {"addr": "10.9.0.2"}, "action": {"type": "jump", "chain": "wg_office_fwd"}}
+    with pytest.raises(ValueError):
+        ir.verdict("MASQUERADE")
+
+
+def test_module_port():
+    from core.firewall.ir_vpn import module_port
+    assert module_port("22") == "22"
+    assert module_port("22:22") == "22"
+    assert module_port("8000:8100") == "8000:8100"
+    assert module_port("8000-8100") == "8000:8100"
+    assert module_port(None) is None
+
+
+def test_module_part_jumps_in_priority_order():
+    fragments = {
+        "dns": {"chains": {"MOD_DNS_INPUT": [ir.rule(action={"type": "accept"}, protocol="udp", port="53")]}},
+        "wireguard": {"chains": {
+            "MOD_WG_INPUT": [ir.jump("WG_a_INPUT")],
+            "WG_a_INPUT": [ir.rule(action={"type": "accept"}, in_interface="wg0")],
+            "MOD_WG_NAT": [],
+            "WG_orphan": [ir.rule(action={"type": "drop"})],
+        }},
+    }
+    registered = [chain_row("dns", "MOD_DNS_INPUT", "INPUT", priority=45),
+                  chain_row("wireguard", "MOD_WG_INPUT", "INPUT", priority=55),
+                  chain_row("wireguard", "MOD_WG_NAT", "POSTROUTING", table="nat", priority=55),
+                  chain_row("openvpn", "MOD_OVPN_INPUT", "INPUT")]   # no fragment: no jump
+    jumps, chains = ir.module_part(fragments, registered)
+    assert [j["action"]["chain"] for j in jumps["input"]] == ["mod_dns_input", "mod_wg_input"]
+    assert [j["action"]["chain"] for j in jumps["postrouting"]] == ["mod_wg_nat"]
+    assert jumps["forward"] == [] and jumps["prerouting"] == []
+    names = {c["name"] for c in chains}
+    # a chain nothing jumps to is not loaded (madmind refuses it)
+    assert names == {"mod_dns_input", "mod_wg_input", "wg_a_input", "mod_wg_nat"}
+
+
+@pytest.mark.parametrize("fragment", [
+    {"chains": {"MOD_X_INPUT": [ir.jump("ELSEWHERE")]}},                      # jump outside the module
+    {"chains": {"MOD_X_INPUT": [], "forward": []}},                           # a core chain's name
+    {"chains": {"MOD_X_INPUT": [], "MFWD_any_any_1234": []}},                 # a FORWARD group's name
+    {"chains": {"MOD_X_INPUT": [ir.rule(action={"type": "accept"}, source="set:MADMIN_AO_1")]}},  # a set
+    {"chains": {"MOD_X_INPUT": [], "mod_x_input": []}},                       # same name twice
+])
+def test_module_part_leaves_out_a_module_that_is_not_self_contained(fragment):
+    ok = {"chains": {"MOD_Y_INPUT": [ir.rule(action={"type": "accept"}, protocol="tcp", port="80")]}}
+    registered = [chain_row("x", "MOD_X_INPUT", "INPUT"), chain_row("y", "MOD_Y_INPUT", "INPUT")]
+    jumps, chains = ir.module_part({"x": fragment, "y": ok}, registered)
+    assert [c["name"] for c in chains] == ["mod_y_input"]
+    assert [j["action"]["chain"] for j in jumps["input"]] == ["mod_y_input"]
+
+
+def test_module_part_names_taken_by_another_module():
+    a = {"chains": {"MOD_A_INPUT": [ir.jump("SHARED")], "SHARED": []}}
+    b = {"chains": {"MOD_B_INPUT": [ir.jump("SHARED")], "SHARED": []}}
+    registered = [chain_row("a", "MOD_A_INPUT", "INPUT"), chain_row("b", "MOD_B_INPUT", "INPUT")]
+    _, chains = ir.module_part({"a": a, "b": b}, registered)
+    assert {c["name"] for c in chains} == {"mod_a_input", "shared"}

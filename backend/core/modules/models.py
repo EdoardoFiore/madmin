@@ -150,6 +150,13 @@ class ModuleManifest(SQLModel):
     # of {"proto","port","name"}. Use this instead of 'service_ports' when ports are
     # only known at runtime (read from the module's own tables).
     service_ports_hook: Optional[str] = None
+
+    # Optional script giving the module's part of the firewall as typed IR
+    # (core/firewall/ir.py, nftables): 'async def run(session) -> dict' of
+    # {"chains": {<chain name>: [ir rules]}}, built from the module's own
+    # tables with no side effect. The core jumps to the chains declared in
+    # 'firewall_chains' at the same place as today.
+    firewall_ir_hook: Optional[str] = None
     
     # Dependencies (other module IDs)
     dependencies: List[str] = []

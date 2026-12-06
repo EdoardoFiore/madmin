@@ -25,7 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import addresses, iptables, natpool, surface
-from .models import MachineFirewallRule, NatPool
+from .models import MachineFirewallRule, ModuleChain, NatPool
 from .ports import parse_port_spec
 
 logger = logging.getLogger(__name__)
@@ -172,13 +172,19 @@ def rule(*, action: dict, protocol: Optional[str] = None, source: Optional[str] 
          out_interface: Optional[str] = None, state: Optional[str] = None,
          limit_rate: Optional[str] = None, limit_burst: Optional[int] = None,
          ct_mark: Optional[Tuple[int, int]] = None, daddr_local: bool = False,
-         counter: bool = True, comment: Optional[str] = None) -> dict:
-    """One IR rule; ValueError for what nft cannot express (the caller skips it)."""
+         counter: bool = True, comment: Optional[str] = None,
+         in_not: bool = False, out_not: bool = False) -> dict:
+    """One IR rule; ValueError for what nft cannot express (the caller skips it).
+    in_not/out_not: every interface but in_interface/out_interface."""
     out: dict = {}
     if in_interface:
         out["iif"] = in_interface
+        if in_not:
+            out["iif_not"] = True
     if out_interface:
         out["oif"] = out_interface
+        if out_not:
+            out["oif_not"] = True
     if (m := addr_match(source)) is not None:
         out["saddr"] = m
     if (m := addr_match(destination)) is not None:
@@ -297,8 +303,20 @@ def _db_rule(rule_row, eff_map: Dict, pools: Dict, dnat_target: Optional[str] = 
     )
 
 
-def _jump(chain: str, **match) -> dict:
-    return rule(action={"type": "jump", "chain": chain}, counter=False, **match)
+def jump(chain: str, **match) -> dict:
+    """A jump to `chain` (an iptables-style name is turned into an nft identifier)."""
+    return rule(action={"type": "jump", "chain": ident(chain)}, counter=False, **match)
+
+
+_VERDICTS = {"ACCEPT": "accept", "DROP": "drop", "RETURN": "return", "REJECT": "reject"}
+
+
+def verdict(name: str) -> dict:
+    """The IR action of an iptables verdict (ACCEPT, DROP, RETURN, REJECT)."""
+    try:
+        return {"type": _VERDICTS[(name or "").upper()]}
+    except KeyError:
+        raise ValueError(f"azione non supportata: {name}")
 
 
 async def _sets(plan: dict, used: set) -> List[dict]:
@@ -333,8 +351,74 @@ async def _sets(plan: dict, used: set) -> List[dict]:
     return await asyncio.to_thread(build)
 
 
+# Base chain a module chain is jumped from, by its declared (table, parent)
+MODULE_PARENTS = {
+    ("filter", "INPUT"): "input",
+    ("filter", "FORWARD"): "forward",
+    ("nat", "PREROUTING"): "prerouting",
+    ("nat", "POSTROUTING"): "postrouting",
+}
+CORE_CHAINS = {"input", "gw_excepts", "gw_protect", "forward", "prerouting", "postrouting"}
+
+
+def module_part(fragments: Dict[str, dict], registered: List) -> Tuple[Dict[str, List[dict]], List[dict]]:
+    """
+    The modules' chains and the jumps to them, from the hooks' fragments
+    ({module_id: {"chains": {name: [rules]}}}) and the module_chain rows
+    (priority order). Jumps go where iptables puts them today: in INPUT after
+    the LAN isolation, in FORWARD and the nat hooks before MADMIN's own rules.
+
+    A module whose part is not self-contained (a name taken by the core or
+    another module, a jump outside its own chains, an address set) is left
+    out whole, with an error: half a module would be worse than none.
+    """
+    jumps: Dict[str, List[dict]] = {hook: [] for hook in MODULE_PARENTS.values()}
+    chains: List[dict] = []
+    taken = set(CORE_CHAINS)
+    included: Dict[str, set] = {}
+    for module_id, fragment in sorted(fragments.items()):
+        names = {ident(n): rules for n, rules in fragment["chains"].items()}
+        problems = []
+        if len(names) != len(fragment["chains"]):
+            problems.append("two chains with the same name")
+        for name, rules in names.items():
+            if name in taken or name.startswith("mfwd_"):
+                problems.append(f"chain {name} already used")
+            for rl in rules or []:
+                action = rl.get("action") or {}
+                if action.get("type") == "jump" and action.get("chain") not in names:
+                    problems.append(f"jump from {name} to {action.get('chain')} outside the module")
+                if any((rl.get(side) or {}).get("set") for side in ("saddr", "daddr")):
+                    problems.append(f"address set in {name}")
+        if problems:
+            logger.error(f"Firewall of module {module_id} left out (nftables): {'; '.join(sorted(set(problems)))}")
+            continue
+        taken.update(names)
+        included[module_id] = set(names)
+        chains += [{"name": name, "rules": list(rules or [])} for name, rules in names.items()]
+    roots = set()
+    for mc in registered:
+        hook = MODULE_PARENTS.get((mc.table_name, mc.parent_chain))
+        name = ident(mc.chain_name)
+        if hook and name in included.get(mc.module_id, ()):
+            jumps[hook].append(jump(name))
+            roots.add(name)
+    # Only what the hooks reach is loaded (madmind refuses a chain nothing
+    # jumps to: it could not be checked against its hook)
+    by_name = {c["name"]: c for c in chains}
+    reached, queue = set(), list(roots)
+    while queue:
+        name = queue.pop()
+        if name in reached:
+            continue
+        reached.add(name)
+        queue += [rl["action"]["chain"] for rl in by_name[name]["rules"]
+                  if (rl.get("action") or {}).get("type") == "jump"]
+    return jumps, [c for c in chains if c["name"] in reached]
+
+
 async def build_ir(session: AsyncSession, orchestrator) -> dict:
-    """The IR of the current configuration (module chains: phase 2.9)."""
+    """The IR of the current configuration, modules included."""
     from .orchestrator import (
         RULE_ORDER, IMPLICIT_DENY_COMMENT, NAT_POOL_GUARD_COMMENT, dnat_forward_fields, dnat_input_fields,
         forward_groups, hairpin_masq_fields, policy_nat_fields, policy_nat_target, redirect_input_fields,
@@ -349,6 +433,12 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
     eff_map, plan = await orchestrator._build_address_plan(session, rows)
     pools = {p.id: p for p in (await session.execute(select(NatPool))).scalars().all()}
     dnat_targets = await orchestrator.resolve_dnat_targets(session, rows)
+
+    from core.modules.loader import module_loader
+    registered = (await session.execute(
+        select(ModuleChain).order_by(ModuleChain.priority, ModuleChain.chain_name)
+    )).scalars().all()
+    module_jumps, module_chains = module_part(await module_loader.collect_firewall_ir(session), registered)
 
     # One rule nft cannot express is skipped with its companions
     converted: Dict = {}
@@ -391,7 +481,7 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
                            f"gateway protection of {name}")
 
     # --- INPUT ---
-    input_rules = [_jump("gw_excepts"), _jump("gw_protect")]
+    input_rules = [jump("gw_excepts"), jump("gw_protect"), *module_jumps["input"]]
     input_rules.append(rule(action={"type": "accept"}, state="ESTABLISHED,RELATED", counter=False,
                             comment="MADMIN_BUILTIN_ESTABLISHED"))
     input_rules.append(rule(action={"type": "accept"}, in_interface="lo", counter=False,
@@ -430,14 +520,14 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
     nat_marks = {r.id: (i + 1) << 16 for i, r in enumerate(nat_policies[:255])}
     mask = iptables.POLICY_NAT_MARK_MASK
 
-    forward_rules = [rule(action={"type": "accept"}, state="ESTABLISHED,RELATED", counter=False,
+    forward_rules = [*module_jumps["forward"], rule(action={"type": "accept"}, state="ESTABLISHED,RELATED", counter=False,
                           comment="MADMIN_BUILTIN_ESTABLISHED")]
     subchains: List[dict] = []
     for (in_if, out_if), members in groups.items():
         if not members:
             continue
         name = ident(iptables.forward_subchain_name(in_if, out_if))
-        forward_rules.append(_jump(name, in_interface=in_if or None, out_interface=out_if or None))
+        forward_rules.append(jump(name, in_interface=in_if or None, out_interface=out_if or None))
         body: List[dict] = []
         for r in members:
             if r.id in nat_marks:
@@ -462,8 +552,8 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
                               f"FORWARD companion of {r.id}")
 
     # --- NAT ---
-    prerouting = [converted[r.id] for r in of("nat", "PREROUTING")]
-    postrouting = [converted[r.id] for r in of("nat", "POSTROUTING")]
+    prerouting = [*module_jumps["prerouting"], *(converted[r.id] for r in of("nat", "PREROUTING"))]
+    postrouting = [*module_jumps["postrouting"], *(converted[r.id] for r in of("nat", "POSTROUTING"))]
     for r in nat_policies[:255]:
         out_if = policy_nat_fields(r)["out_interface"] or topo["wan_interface"]
         postrouting += safe(lambda: rule(action=nat_target_action(policy_nat_target(r, pools)),
@@ -531,5 +621,6 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
             *subchains,
             {"name": "prerouting", "hook": "prerouting", "rules": prerouting},
             {"name": "postrouting", "hook": "postrouting", "rules": postrouting},
+            *module_chains,
         ],
     }
