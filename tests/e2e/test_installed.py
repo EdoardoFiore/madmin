@@ -166,7 +166,7 @@ def test_config_versions(token):
     assert numbers == sorted(numbers, reverse=True) and len(set(numbers)) == len(numbers)
     by_admin = [v for v in items if v["author"] == "admin" and v["kind"] == "apply"]
     added = next(v for v in by_admin if v["summary"].get("firewall.rules", {}).get("added")
-                 and "e2e" in " ".join(v["summary"]["firewall.rules"]["names"]))
+                 and "FORWARD ACCEPT e2e" in v["summary"]["firewall.rules"]["names"])
     status, d = request("GET", f"/api/config/versions/{added['number']}/diff", token=token)
     assert status == 200 and d["against"] == added["parent"], d
     assert any(r.get("comment") == "e2e" for r in d["changes"]["firewall.rules"]["added"]), d
