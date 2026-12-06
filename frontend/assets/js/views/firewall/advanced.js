@@ -207,27 +207,11 @@ export async function render(container) {
                                 </div>
                                 <div class="col-md-6">
                                     <label class="form-label">${t('firewall.source')}</label>
-                                    <div class="input-group mb-1">
-                                        <select class="form-select" id="rule-source-mode" style="max-width:170px;">
-                                            <option value="ip">IP / CIDR</option>
-                                            <option value="refs">Oggetti / Gruppi</option>
-                                        </select>
-                                        <input type="text" class="form-control" id="rule-source"
-                                               placeholder="es. 192.168.1.0/24">
-                                    </div>
-                                    <div id="rule-source-picker" style="display:none;"></div>
+                                    <div id="rule-source-picker"></div>
                                 </div>
                                 <div class="col-md-6">
                                     <label class="form-label">${t('firewall.destination')}</label>
-                                    <div class="input-group mb-1">
-                                        <select class="form-select" id="rule-destination-mode" style="max-width:170px;">
-                                            <option value="ip">IP / CIDR</option>
-                                            <option value="refs">Oggetti / Gruppi</option>
-                                        </select>
-                                        <input type="text" class="form-control" id="rule-destination"
-                                               placeholder="es. 10.0.0.0/8">
-                                    </div>
-                                    <div id="rule-destination-picker" style="display:none;"></div>
+                                    <div id="rule-destination-picker"></div>
                                 </div>
                                 <div class="col-md-6">
                                     <label class="form-label">${t('firewall.inInterface')}</label>
@@ -685,13 +669,6 @@ function setupEventListeners() {
     // Rule form submit
     document.getElementById('rule-form')?.addEventListener('submit', handleRuleSubmit);
 
-    // Source/destination mode toggles (literal IP/CIDR vs object/group refs)
-    ['source', 'destination'].forEach(field => {
-        document.getElementById(`rule-${field}-mode`)?.addEventListener('change', (e) => {
-            applyFieldMode(field, e.target.value);
-            updateIptablesPreview();
-        });
-    });
 
     // Table selection
     document.querySelectorAll('input[name="fw-table"]').forEach(radio => {
@@ -770,8 +747,7 @@ function setupEventListeners() {
     });
 
     // Update preview on any field change
-    ['rule-chain', 'rule-action', 'rule-protocol', 'rule-port', 'rule-source',
-        'rule-destination', 'rule-in-interface', 'rule-out-interface', 'rule-state',
+    ['rule-chain', 'rule-action', 'rule-protocol', 'rule-port', 'rule-in-interface', 'rule-out-interface', 'rule-state',
         'rule-limit-rate', 'rule-limit-burst', 'rule-to-destination', 'rule-to-source',
         'rule-to-ports', 'rule-log-prefix', 'rule-log-level', 'rule-reject-with']
         .forEach(id => {
@@ -1517,22 +1493,6 @@ function setupRowEvents(container) {
  */
 
 /**
- * Toggle a source/destination field between literal IP/CIDR input and the
- * address-object picker.
- */
-function applyFieldMode(field, mode) {
-    const input  = document.getElementById(`rule-${field}`);
-    const picker = document.getElementById(`rule-${field}-picker`);
-    if (!input || !picker) return;
-    const isRefs = mode === 'refs';
-    input.style.display   = isRefs ? 'none' : '';
-    picker.style.display  = isRefs ? ''     : 'none';
-    // Objects only: the IP / CIDR mode is there just for rules written with a literal
-    const literalAllowed = !document.querySelector(`#rule-${field}-mode option[value="ip"]`)?.hidden;
-    input.closest('.input-group').style.display = isRefs && !literalAllowed ? 'none' : '';
-}
-
-/**
  * Mount the address-object picker for a rule-modal direction.
  * selectedRefs is the rule's existing refs array (RuleAddressRefResponse[]).
  */
@@ -1548,8 +1508,6 @@ function mountDirectionPicker(field, selectedRefs) {
     _pickerGet[field] = buildAddressPicker(container, items, preselected, updateIptablesPreview, {
         placeholder: t('firewall.editor.addrAny'),
         create: {
-            // a rule written with a literal address: offer it as the new object's value
-            prefill: () => document.getElementById(`rule-${field}`)?.value.trim() || '',
             toItem: (obj) => objectPickerItem(obj, 'obj:'),
             onCreated: (obj, item) => {
                 addressObjects.push(obj);
@@ -1561,45 +1519,20 @@ function mountDirectionPicker(field, selectedRefs) {
 }
 
 /**
- * Read a direction's payload from the modal: { literal, refs:[{object_id|group_id}] }.
+ * A direction's payload from the modal: objects and groups only (the backend
+ * refuses written addresses).
  */
 function getDirectionPayload(field) {
-    const mode = document.getElementById(`rule-${field}-mode`)?.value;
-    if (mode === 'refs') {
-        const ids = _pickerGet[field]?.() || [];
-        const refs = ids.map(compositeId => {
-            const [kind, id] = compositeId.split(':');
-            return kind === 'obj' ? { object_id: id } : { group_id: id };
-        });
-        return { literal: null, refs };
-    }
-    return { literal: document.getElementById(`rule-${field}`)?.value || null, refs: [] };
+    const refs = (_pickerGet[field]?.() || []).map(compositeId => {
+        const [kind, id] = compositeId.split(':');
+        return kind === 'obj' ? { object_id: id } : { group_id: id };
+    });
+    return { literal: null, refs };
 }
 
-/**
- * Initialise a direction from a stored rule (literal value or refs array).
- */
+/** Initialise a direction from a stored rule's references. */
 function setDirectionFromRule(field, rule) {
-    const modeSel = document.getElementById(`rule-${field}-mode`);
-    const input   = document.getElementById(`rule-${field}`);
-    const refs    = rule ? rule[`${field}_refs`] : null;
-    if (refs && refs.length) {
-        const ipOpt = modeSel?.querySelector('option[value="ip"]');
-        if (ipOpt) ipOpt.hidden = true;
-        if (modeSel) modeSel.value = 'refs';
-        if (input)   input.value  = '';
-        mountDirectionPicker(field, refs);
-        applyFieldMode(field, 'refs');
-    } else {
-        // A literal is kept as it is (legacy rule); new rules use objects only
-        const literal = (rule && rule[field]) || '';
-        const ipOpt = modeSel?.querySelector('option[value="ip"]');
-        if (ipOpt) ipOpt.hidden = !literal;
-        if (modeSel) modeSel.value = literal ? 'ip' : 'refs';
-        if (input)   input.value  = literal;
-        mountDirectionPicker(field, []);
-        applyFieldMode(field, literal ? 'ip' : 'refs');
-    }
+    mountDirectionPicker(field, rule ? rule[`${field}_refs`] : []);
 }
 
 function openRuleModal(rule = null, isDuplicate = false) {
@@ -1935,24 +1868,18 @@ async function loadAddresses() {
 }
 
 /**
- * iptables-preview fragment for a rule direction (literal or object/group refs).
+ * iptables-preview fragment for a rule direction (object/group refs).
  */
 function directionPreview(field, flag) {
-    const mode = document.getElementById(`rule-${field}-mode`)?.value;
-    if (mode === 'refs') {
-        const ids = _pickerGet[field]?.() || [];
-        if (!ids.length) return '';
-        const names = ids.map(compositeId => {
-            const [kind, id] = compositeId.split(':');
-            const item = kind === 'obj'
-                ? addressObjects.find(o => o.id === id)
-                : addressGroups.find(g => g.id === id);
-            return item?.name || (kind === 'obj' ? 'oggetto' : 'gruppo');
-        });
-        if (names.length === 1) return ` -m set --match-set «${names[0]}» ${flag}`;
-        return ` -m set --match-set «${names.join('», «')}» ${flag}`;
-    }
-    const v = document.getElementById(`rule-${field}`)?.value;
-    return v ? ` -${flag === 'src' ? 's' : 'd'} ${v}` : '';
+    const ids = _pickerGet[field]?.() || [];
+    if (!ids.length) return '';
+    const names = ids.map(compositeId => {
+        const [kind, id] = compositeId.split(':');
+        const item = kind === 'obj'
+            ? addressObjects.find(o => o.id === id)
+            : addressGroups.find(g => g.id === id);
+        return item?.name || (kind === 'obj' ? 'oggetto' : 'gruppo');
+    });
+    return ` -m set --match-set «${names.join('», «')}» ${flag}`;
 }
 

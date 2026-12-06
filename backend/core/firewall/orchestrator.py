@@ -17,6 +17,7 @@ import uuid
 
 import json
 
+from .literals import literals_to_objects
 from .models import (
     MachineFirewallRule, ModuleChain,
     AddressObject, AddressGroup, AddressGroupMember, FirewallRuleAddress,
@@ -777,6 +778,9 @@ class FirewallOrchestrator:
             rule.destination = None
         session.add(rule)
         await session.flush()
+        # Addresses are objects: a written one (rule import, internal caller)
+        # becomes an object reference
+        await literals_to_objects(session, rule)
 
         # Apply rules (callers creating several at once apply once at the end)
         if apply:
@@ -847,6 +851,7 @@ class FirewallOrchestrator:
                 rule.destination = None
         session.add(rule)
         await session.flush()
+        await literals_to_objects(session, rule)
         await session.refresh(rule)
 
         # Apply rules

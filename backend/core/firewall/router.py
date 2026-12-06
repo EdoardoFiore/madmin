@@ -1201,6 +1201,21 @@ async def get_rule(
     return _rule_to_response(rule, refs_map, dnat_obj_names, await _pool_names_map(session))
 
 
+WRITTEN_ADDRESS_REFUSED = (
+    "Sorgente e destinazione si indicano con oggetti indirizzo o gruppi "
+    "(source_refs / destination_refs): crea l'oggetto e usalo nella regola."
+)
+
+
+def _refuse_written_addresses(data, chain: Optional[str]) -> None:
+    """Addresses are objects (FortiGate style): no written source/destination."""
+    from .literals import SYSTEM_CHAINS
+    if chain in SYSTEM_CHAINS:
+        return
+    if getattr(data, "source", None) or getattr(data, "destination", None):
+        raise HTTPException(status_code=422, detail=WRITTEN_ADDRESS_REFUSED)
+
+
 @router.post("/rules", response_model=MachineFirewallRuleResponse, status_code=status.HTTP_201_CREATED)
 async def create_rule(
     rule_data: MachineFirewallRuleCreate,
@@ -1208,6 +1223,7 @@ async def create_rule(
     session: AsyncSession = Depends(get_session)
 ):
     """Create a new firewall rule."""
+    _refuse_written_addresses(rule_data, rule_data.chain)
     await _validate_rule_payload(
         session, rule_data.model_dump(),
         has_source_refs=bool(rule_data.source_refs),
@@ -1253,6 +1269,7 @@ async def update_rule(
     existing = await firewall_orchestrator.get_rule_by_id(session, rule_uuid)
     if not existing:
         raise HTTPException(status_code=404, detail="Rule not found")
+    _refuse_written_addresses(rule_data, getattr(rule_data, "chain", None) or existing.chain)
 
     from core.provisioning.service import MANAGED_NAT_SENTINEL
     if existing.comment == MANAGED_NAT_SENTINEL:

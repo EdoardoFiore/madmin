@@ -45,6 +45,24 @@ def request(method, path, body=None, token=None, form=False, timeout=120):
     return status, payload
 
 
+def upload(path, field, filename, content: bytes, token=None, timeout=120):
+    """POST one file as multipart/form-data."""
+    boundary = "----madmin-e2e-boundary"
+    body = (
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{filename}\"\r\n"
+        "Content-Type: application/octet-stream\r\n\r\n"
+    ).encode() + content + f"\r\n--{boundary}--\r\n".encode()
+    headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(BASE + path, data=body, method="POST", headers=headers)
+    try:
+        with urllib.request.urlopen(req, context=_CTX, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read() or b"null")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(errors="replace")
+
+
 def login(username=USER, password=PASSWORD):
     status, out = request("POST", "/api/auth/token", {"username": username, "password": password}, form=True)
     assert status == 200, f"login {status}: {out}"

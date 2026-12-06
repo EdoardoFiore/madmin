@@ -9,7 +9,9 @@ import time
 
 import pytest
 
-from madmin_client import login, request, restart_madmin, sh, wait_healthy
+import json
+
+from madmin_client import login, request, restart_madmin, sh, upload, wait_healthy
 
 MODULES = ["dns", "dhcp", "wireguard", "openvpn", "strongswan", "reverseproxy"]
 
@@ -107,6 +109,32 @@ def test_firewall_object_and_policy(token):
     assert "443" in saved and "match-set" in saved, saved[-2000:]
     status, out = request("GET", "/api/firewall/preview", token=token)
     assert status == 200 and out["tables"], out
+    request("DELETE", f"/api/firewall/rules/{rule['id']}", token=token)
+    request("DELETE", f"/api/firewall/addresses/{obj['id']}", token=token)
+
+
+def test_written_address_refused(token):
+    """Sources and destinations are objects: the API refuses a written address."""
+    base = {"table_name": "filter", "chain": "INPUT", "action": "ACCEPT", "protocol": "tcp", "port": "8443"}
+    status, out = request("POST", "/api/firewall/rules", {**base, "source": "10.1.2.3"}, token=token)
+    assert status == 422, out
+    status, out = request("POST", "/api/firewall/rules", {**base, "destination": "10.1.2.0/24"}, token=token)
+    assert status == 422, out
+
+
+def test_imported_written_address_becomes_object(token):
+    """A rule export from an older version still imports: its address becomes an object."""
+    rules = [{"table_name": "filter", "chain": "INPUT", "action": "ACCEPT", "protocol": "tcp",
+              "port": "8444", "source": "10.88.0.7", "comment": "e2e-import"}]
+    status, out = upload("/api/firewall/import", "file", "rules.json", json.dumps(rules).encode(), token=token)
+    assert status == 200 and not out.get("errors"), out
+    status, all_rules = request("GET", "/api/firewall/rules", token=token)
+    rule = next(r for r in all_rules if r.get("comment") == "e2e-import")
+    assert rule["source"] is None
+    assert [r["name"] for r in rule["source_refs"]] == ["10.88.0.7"], rule["source_refs"]
+    status, objs = request("GET", "/api/firewall/addresses", token=token)
+    obj = next(o for o in objs if o["name"] == "10.88.0.7")
+    assert obj["type"] == "cidr" and obj["value"] == "10.88.0.7/32"
     request("DELETE", f"/api/firewall/rules/{rule['id']}", token=token)
     request("DELETE", f"/api/firewall/addresses/{obj['id']}", token=token)
 

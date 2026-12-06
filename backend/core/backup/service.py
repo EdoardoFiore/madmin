@@ -1556,6 +1556,15 @@ async def _import_firewall_rules(session: AsyncSession, firewall_file: str) -> t
                         group_id=uuid.UUID(ref["group_id"]), order=i))
         count += 1
 
+    # Archives from before 2.4.0 carry written addresses: they become objects
+    await session.flush()
+    from core.firewall.literals import convert_all
+    converted = await convert_all(session)
+    if converted:
+        warnings.append(
+            f"{converted} regole avevano sorgente/destinazione scritte: ora usano oggetti indirizzo."
+        )
+
     # Contiguous positions per chain, in the archive's order (file order breaks
     # ties): an archive can carry duplicate or sparse values, and every reorder
     # and evaluation-order query expects 0..n-1 without ties.

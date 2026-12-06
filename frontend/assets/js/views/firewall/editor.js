@@ -12,11 +12,10 @@
  * Outbound NAT has no mode of its own: it belongs to the policies.
  *
  * Source/Destination take address objects and groups only (Tabler Combobox);
- * a missing object is created from a modal stacked on the panel. A legacy rule
- * with a written address keeps it until saved, when it becomes an object: the
- * rule's source/destination columns are always null from this editor.
+ * a missing object is created from a modal stacked on the panel. The backend
+ * refuses written addresses (2.4.0: stored ones became objects).
  */
-import { apiGet, apiPost, apiPatch, apiDelete } from '../../api.js';
+import { apiGet, apiPost, apiPatch } from '../../api.js';
 import { showToast, escapeHtml, confirmDialog } from '../../utils.js';
 import { checkPermission, setNavigationGuard, clearNavigationGuard } from '../../app.js';
 import { t } from '../../i18n.js';
@@ -25,7 +24,6 @@ import { loadInterfaces, interfaceSelect, cachedInterfaces, natSourceOptions, na
 import { SERVICE_PRESETS, validateRuleConstraints, isLockedForMode, terminateSessions, closeRevokedSessions,
     natChanged } from './shared.js';
 import { buildAddressPicker, rulePickerItems, objectPickerItem } from './addresses.js';
-import { openObjectCreate } from './object-create.js';
 
 let st = null;   // editor state
 
@@ -62,10 +60,9 @@ export async function openEditor({ container, mode, rule = null, duplicate = fal
         duplicate, natTouched: false,
         dirty: false,
         // initial: composite ids ('obj:<id>' | 'grp:<id>') to preselect;
-        // literals: addresses written in a legacy rule, made objects on save
         fields: {
-            source: { initial: new Set(), literals: [] },
-            destination: { initial: new Set(), literals: [] },
+            source: { initial: new Set() },
+            destination: { initial: new Set() },
         },
         pickers: {},
     };
@@ -168,12 +165,8 @@ function markDirty() {
 
 function seedDirection(field, rule) {
     if (!rule) return;
-    const refs = rule[`${field}_refs`] || [];
-    if (refs.length) {
-        refs.forEach(r => st.fields[field].initial.add(r.object_id ? `obj:${r.object_id}` : `grp:${r.group_id}`));
-    } else if (rule[field]) {
-        st.fields[field].literals.push(rule[field]);
-    }
+    (rule[`${field}_refs`] || []).forEach(r =>
+        st.fields[field].initial.add(r.object_id ? `obj:${r.object_id}` : `grp:${r.group_id}`));
 }
 
 // ---------------------------------------------------------------------------
@@ -211,7 +204,6 @@ function addrFieldHtml(field, label, hint = null) {
         <div class="col-12">
             <label class="form-label">${label}</label>
             <div class="ed-addr-picker" data-field="${field}"></div>
-            <div class="ed-addr-legacy" data-field="${field}"></div>
             <small class="form-hint">${hint ?? t('firewall.editor.addrHint')}</small>
         </div>`;
 }
@@ -508,7 +500,6 @@ function mountAddressPickers() {
                 onCreated: (obj, item) => objectCreated(field, obj, item),
             },
         });
-        renderLegacy(field);
     });
 }
 
@@ -521,91 +512,12 @@ function objectCreated(field, obj, item) {
     markDirty();
 }
 
-/** Addresses written in a legacy rule: shown apart, with a shortcut to make them objects. */
-function renderLegacy(field) {
-    const el = st.container.querySelector(`.ed-addr-legacy[data-field="${field}"]`);
-    if (!el) return;
-    const literals = st.fields[field].literals;
-    el.innerHTML = literals.map((v, i) => `
-        <div class="alert alert-warning d-flex align-items-center gap-2 py-2 mt-2 mb-0">
-            <i class="ti ti-alert-triangle"></i>
-            <div class="flex-grow-1 small">${escapeHtml(t('firewall.editor.legacyAddr', { value: v }))}</div>
-            <button type="button" class="btn btn-sm btn-warning ed-legacy-convert" data-i="${i}">
-                <i class="ti ti-plus me-1"></i>${t('firewall.editor.legacyConvert')}
-            </button>
-        </div>`).join('');
-    el.querySelectorAll('.ed-legacy-convert').forEach(btn => btn.addEventListener('click', async () => {
-        const i = Number(btn.dataset.i);
-        const obj = await openObjectCreate({ value: literals[i] });
-        if (!obj || !st) return;
-        literals.splice(i, 1);
-        const item = objectPickerItem(obj, 'obj:');
-        objectCreated(field, obj, item);
-        st.pickers[field].add(item, true);
-        renderLegacy(field);
-    }));
-}
-
-// ---------------------------------------------------------------------------
-// Save
-// ---------------------------------------------------------------------------
-
-/** Kind of a typed address: 'cidr' (an IP or IP/prefix), 'range' (a-b) or null. */
-function literalKind(value) {
-    const range = value.split('-');
-    if (range.length === 2) {
-        return IPV4_RE.test(range[0].trim()) && IPV4_RE.test(range[1].trim()) ? 'range' : null;
-    }
-    const [ip, prefix, extra] = value.split('/');
-    if (extra !== undefined || !IPV4_RE.test(ip)) return null;
-    if (prefix !== undefined && !(/^\d{1,2}$/.test(prefix) && Number(prefix) <= 32)) return null;
-    return 'cidr';
-}
-
-/** The first typed address that is not an IPv4 address, CIDR or range, or null. */
-function invalidLiteral() {
-    for (const field of ['source', 'destination']) {
-        const bad = st.fields[field].literals.find(v => !literalKind(v));
-        if (bad !== undefined) return bad;
-    }
-    return null;
-}
-
-/**
- * Resolve a direction to { literal: null, refs[] }: objects and groups only.
- * A legacy rule's written address becomes an object, reusing an enabled one
- * with the same value or creating it. Objects created here are recorded in
- * `created` so a failed save can remove them.
- */
-async function resolveDirection(field, created) {
-    const stf = st.fields[field];
-    const refs = (st.pickers[field]?.() || []).map(c => {
+/** { refs[] } of a direction: the picked objects and groups. */
+function directionRefs(field) {
+    return (st.pickers[field]?.() || []).map(c => {
         const [k, id] = c.split(':');
         return k === 'obj' ? { object_id: id } : { group_id: id };
     });
-    for (const value of stf.literals) {
-        const type = literalKind(value);
-        // the backend stores a host as /32
-        const norm = type === 'cidr' && !value.includes('/') ? `${value}/32` : value;
-        let obj = st.objects.find(o => o.enabled && o.type === type && (o.value === value || o.value === norm));
-        if (!obj) {
-            obj = await apiPost('/firewall/addresses', { name: value, type, value });
-            st.objects.push(obj);
-            created.push(obj);
-        }
-        if (!refs.some(r => r.object_id === obj.id)) refs.push({ object_id: obj.id });
-    }
-    return { literal: null, refs };
-}
-
-/** Remove the address objects a failed save created (best effort). */
-async function dropCreated(s, created) {
-    for (const obj of created) {
-        try {
-            await apiDelete(`/firewall/addresses/${obj.id}`);
-            s.objects = s.objects.filter(o => o.id !== obj.id);
-        } catch { /* left in place: visible under Objects */ }
-    }
 }
 
 async function save() {
@@ -614,10 +526,7 @@ async function save() {
     const name = container.querySelector('#ed-name')?.value.trim() || null;
     const enabled = container.querySelector('#ed-enabled')?.checked !== false;
 
-    // Phase 1: read and validate every field that doesn't need a network call.
-    // Must run BEFORE resolveDirection (phase 2), which materialises literal
-    // address chips as address objects via POST — if validation ran after,
-    // a rejected save left those objects orphaned.
+    // Read and validate the fields
     let plain;
     if (mode === 'policy') {
         // The Deny radio only ever represents DROP or REJECT (both render
@@ -675,8 +584,7 @@ async function save() {
         if (!plain.port) { showToast(t('firewall.editor.extPortRequired'), 'error'); return; }
         // Neither an incoming interface nor an external IP: the DNAT would
         // also take the LAN's own traffic to the Internet on that port
-        const dstCount = (st.pickers.destination?.() || []).length + st.fields.destination.literals.length;
-        if (!plain.in_interface && !dstCount) {
+        if (!plain.in_interface && !directionRefs('destination').length) {
             showToast(t('firewall.editor.pfScopeRequired'), 'error');
             return;
         }
@@ -684,32 +592,14 @@ async function save() {
 
     const constraintError = validateRuleConstraints(plain);
     if (constraintError) { showToast(constraintError, 'error'); return; }
-    const badLiteral = invalidLiteral();
-    if (badLiteral !== null) {
-        showToast(t('firewall.editor.invalidAddr', { value: badLiteral }), 'error');
-        return;
-    }
+    // Every mode carries both directions; written addresses are refused
+    const data = {
+        ...plain,
+        source: null, source_refs: directionRefs('source'),
+        destination: null, destination_refs: directionRefs('destination'),
+    };
 
-    // Phase 2: resolve address chips (may create address objects — only
-    // reached once every other field has already passed validation). Every
-    // mode carries both directions.
-    let data;
-    const created = [];
-    try {
-        const src = await resolveDirection('source', created);
-        const dst = await resolveDirection('destination', created);
-        data = {
-            ...plain,
-            source: src.literal, source_refs: src.refs,
-            destination: dst.literal, destination_refs: dst.refs,
-        };
-    } catch (err) {
-        await dropCreated(st0, created);
-        showToast(t('common.errorPrefix') + err.message, 'error');
-        return;
-    }
-
-    // Phase 3: submit.
+    // Submit
     let saved;
     try {
         if (st.isEdit) {
@@ -723,8 +613,6 @@ async function save() {
         st.closing = true;
         st.oc.hide();
     } catch (err) {
-        // the rule was rejected: the objects made for its typed addresses go too
-        await dropCreated(st0, created);
         showToast(t('common.errorPrefix') + err.message, 'error');
         return;
     }

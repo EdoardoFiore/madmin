@@ -392,8 +392,6 @@
             "pfShadowedAdvanced": "an Advanced rule (#{n})"
         },
         "editor": {
-            "legacyConvert": "Create object",
-            "legacyAddr": "Address written in the rule: {value}. Saving turns it into an object.",
             "addrAny": "Any",
             "anyInterface": "any",
             "editPrefix": "Edit",
