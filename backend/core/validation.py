@@ -210,6 +210,8 @@ _IFACE_RE = re.compile(r'[A-Za-z0-9_.-]{1,15}')
 
 
 def iface_name(value, field: str = "interface") -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field}: nome interfaccia non valido")
     v = _clean(value, field)
     if not _IFACE_RE.fullmatch(v) or v in (".", ".."):
         raise ValueError(f"{field}: nome interfaccia non valido: {v[:20]}")
