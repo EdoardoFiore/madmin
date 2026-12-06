@@ -333,8 +333,8 @@ class ModuleLoader:
         Execute a module lifecycle hook script.
         Hook files are Python scripts with a 'run()' async function.
 
-        Hooks come in two flavours: 'run()' (post_install/on_disable — no DB
-        access) and 'run(session)' (on_startup — desired-state reconciliation).
+        Hooks come in two flavours: 'run()' (post_install — no DB access) and
+        'run(session)' (on_startup, post_restore, on_disable when it declares it).
         When the hook's run() declares parameters and a session is provided, the
         session is passed through; otherwise run() is called with no arguments.
 
@@ -364,7 +364,7 @@ class ModuleLoader:
             if hasattr(hook_module, "run"):
                 run_fn = hook_module.run
                 # Pass the session only to hooks that declare a parameter for it
-                # (on_startup); no-arg hooks (post_install/on_disable) call run().
+                # (on_startup, on_disable); no-arg hooks call run().
                 args = (session,) if session is not None and len(inspect.signature(run_fn).parameters) >= 1 else ()
                 # Sync hooks run subprocesses (systemctl, iptables, sysctl) and
                 # sleeps: off the event loop, so activation doesn't freeze the API
@@ -822,10 +822,13 @@ class ModuleLoader:
             manifest = self._parse_manifest(manifest_path)
             if manifest and manifest.install_hooks.on_disable:
                 logger.info(f"Running on_disable hook for {module_id}")
+                # The session lets the hook read its own rows (still there:
+                # tables are dropped below) and remove only what they name
                 hook_ok = await self.execute_hook(
                     manifest.install_hooks.on_disable,
                     module_path,
-                    "on_disable"
+                    "on_disable",
+                    session=session,
                 )
                 if not hook_ok:
                     errors.append("Hook on_disable ha riportato errori (pulizia di sistema potenzialmente incompleta)")
