@@ -8,6 +8,26 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.10.0] - 2026-12-06
+
+madmind loads the firewall with nftables when `FIREWALL_ENGINE=nftables` (in `/opt/madmin/etc/madmin.env`). iptables stays the default until 2.11.0 removes it.
+
+### Added
+- madmind `firewall_apply`: the IR (core and modules) checked, compiled and loaded with `nft -f` as table `inet madmin` in one transaction. Nothing changes when the same ruleset is already loaded and intact; a refused one leaves the previous ruleset in place. The loaded script is kept as the boot copy `/var/lib/madmind/firewall.nft` (0600).
+- madmind repairs the table: every 30 s it compares the table with what it loaded, and loads it again when someone changed or deleted it (`firewall_status` counts the repairs).
+- `madmind fw-boot`: `madmin-firewall-boot` loads the boot copy before the network comes up, or a fail-closed table (loopback and established flows only) when there is none or it does not load. Without a boot copy the iptables guard runs as before.
+- madmind `firewall_counters`, `firewall_clear`, `firewall_status`; `GET /api/firewall/engine`.
+- Under nftables the modules' iptables and ipset calls run nothing and ask for the ruleset to be built again (loaded when it changed, within about a second; also every minute, for state changed without a firewall call, such as a service stopped). Address object refreshes reload it too.
+- Switching engine: to nftables, MADMIN's iptables chains, jumps and ipsets are removed and the iptables INPUT/FORWARD policies opened (other tools' rules stay); back to iptables, the table and its boot copy are removed.
+- e2e: real traffic in network namespaces (LAN, WAN): INPUT closed then opened, FORWARD denied then allowed with policy NAT, port forward, LAN isolation, counters; run on iptables, on nftables and again on iptables after switching back. On nftables also: iptables released, boot copy equal to the compiled ruleset, a module change reaching the table, repair, restart, `fw-boot` in a namespace (boot copy, missing, broken).
+
+### Changed
+- `madmind.service`: `CAP_NET_ADMIN`, `AF_NETLINK`, state directory `/var/lib/madmind`.
+- The `nftables` package is installed (installer and updater) and the distribution's `nftables.service` masked: its `/etc/nftables.conf` starts with `flush ruleset`.
+
+### Fixed
+- `madmin-firewall-boot.service`: documentation URL systemd refused.
+
 ## [2.9.0] - 2026-12-06
 
 The modules' firewall is part of the nftables ruleset. The rules are still loaded with iptables (each module's own code, as before); the switch is 2.10.0.
