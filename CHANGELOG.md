@@ -8,6 +8,17 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.5.0] - 2026-12-06
+
+Phase 1 of MADMIN 2: madmind, the privileged reconciler, is installed and running. It does nothing privileged yet: the firewall moves to it in phase 2.
+
+### Added
+- `madmind/`: Rust workspace (rustc 1.93 of Ubuntu 26.04). `madmind-api` is the wire protocol (one JSON line per request, `hello` with the protocol version, `health`; unknown methods or fields are refused; `madmind schema` prints its JSON Schema). `madmind` is the daemon: unix socket `/run/madmind/madmind.sock` (0660 in a 0750 directory), peer credentials checked (root only for now), 1 MiB line limit, 64 connections at most, idle timeout. No `unsafe`.
+- `madmind.service`: no capabilities, `AF_UNIX` only, `@system-service` system calls, read-only system. Started and stopped with `madmin.service` for now.
+- Releases carry `native/madmind`, built by `build-release.sh`; a first install builds it from the checkout (the installer adds `cargo` and `rustc`). The update health gate also asks madmind.
+- Backend: `core/madmind` client (`MOCK_MADMIND` for tests), madmind's version logged at startup, `GET /api/system/madmind`.
+- CI: fmt, clippy, tests and `cargo deny` (advisories, licenses, sources) for madmind on ubuntu-26.04; unit tests of the Python client; e2e checks the unit, the socket and that other users are refused.
+
 ## [2.4.0] - 2026-12-06
 
 ### Changed
