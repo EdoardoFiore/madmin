@@ -8,6 +8,25 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.9.0] - 2026-12-06
+
+The modules' firewall is part of the nftables ruleset. The rules are still loaded with iptables (each module's own code, as before); the switch is 2.10.0.
+
+### Added
+- Modules declare `firewall_ir_hook` in the manifest: `async def run(session)` returns their chains as typed IR, built from their own tables with no side effect. The core jumps to them where iptables does today (INPUT after the LAN isolation, FORWARD and the nat hooks before MADMIN's rules, by priority). A module whose part is not self-contained (a name of the core or of another module, a jump outside its chains, an address set) is left out whole, with an error.
+- WireGuard (1.7.0) and OpenVPN (1.5.0): instances that are running, server and client mode: port and tunnel input, groups and their rules, clients with overrides (WireGuard: filter and NAT chains), remote LANs, site-to-site (accept and NAT exemption), split tunnel routes or the default policy, NAT of the subnet. Shared parts in `core/firewall/ir_vpn.py`.
+- strongSwan (1.4.0): IKE, NAT-T and ESP once a tunnel exists; for every enabled Child SA, the jumps for each pair of traffic selector subnets, its rules in and out with their policy, the NAT exemptions both ways.
+- DNS (1.3.0): port 53 while bind9 is meant to run. Reverse proxy (1.3.0): ports 80 and 443.
+- madmind: interface negation (`iif_not`, `oif_not`, the `! -o wg0` of the WireGuard client NAT).
+- e2e: with a WireGuard instance (client with override, group with a rule) and an IPsec tunnel (Child SA with a rule), every module chain has the same rules and jumps in iptables and in the nft script, and `nft -c` accepts it.
+
+### Changed
+- madmind refuses a chain that no hook reaches: its rules could not be checked against the hook they run in. The core loads only the module chains its jumps reach.
+
+### Differences from the iptables code, on purpose
+- OpenVPN: a client's remote LAN accept is there whenever the instance runs; iptables adds it when the client is created and loses it at the next start of the instance.
+- DNS: port 53 closes when bind9 is stopped; iptables leaves it open.
+
 ## [2.8.0] - 2026-12-06
 
 Phase 2 of MADMIN 2 starts: the firewall ruleset compiles to nftables. The rules are still loaded with iptables; nftables is shown in the preview and checked in the tests, so the switch (2.10.0) and the removal of iptables (2.11.0) come as soon as possible.
