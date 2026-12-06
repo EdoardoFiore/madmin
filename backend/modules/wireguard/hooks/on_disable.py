@@ -2,9 +2,12 @@
 WireGuard Module - on_disable Hook
 
 Executed when the module is deactivated:
-1. Stop all WireGuard interfaces
+1. Stop the WireGuard interfaces of MADMIN instances
 2. Remove all iptables chains (instance, group, client, module)
-3. Remove generated config files from /etc/wireguard/
+3. Remove the config files of MADMIN instances from /etc/wireguard/
+
+Only what the module's own rows name is touched: tunnels and .conf files
+created outside MADMIN stay up and on disk.
 
 Does NOT remove:
 - /etc/wireguard/ directory itself (post_install recreates it)
@@ -17,43 +20,57 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+WG_DIR = Path("/etc/wireguard")
 
-async def run():
+
+async def run(session=None):
     """on_disable hook for WireGuard module."""
     logger.info("Running WireGuard on_disable hook")
-    
-    # 1. Stop all WireGuard interfaces
-    try:
-        result = subprocess.run(
-            ["wg", "show", "interfaces"],
-            capture_output=True,
-            text=True, timeout=30
-        )
-        
-        if result.returncode == 0 and result.stdout.strip():
-            interfaces = result.stdout.strip().split('\n')
-            for iface in interfaces:
-                if iface:
-                    logger.info(f"Stopping WireGuard interface: {iface}")
-                    subprocess.run(["wg-quick", "down", iface], capture_output=True, timeout=60)
-    except Exception as e:
-        logger.warning(f"Error stopping interfaces: {e}")
-    
+
+    interfaces = await _madmin_interfaces(session)
+
+    # 1. Stop the MADMIN interfaces
+    for iface in interfaces:
+        logger.info(f"Stopping WireGuard interface: {iface}")
+        try:
+            subprocess.run(["wg-quick", "down", iface], capture_output=True, timeout=60)
+        except Exception as e:
+            logger.warning(f"Error stopping {iface}: {e}")
+
     # 2. Remove all WireGuard iptables chains
     _cleanup_iptables_chains()
-    
-    # 3. Remove generated config files from /etc/wireguard/
-    wg_dir = Path("/etc/wireguard")
-    if wg_dir.exists():
-        for conf_file in wg_dir.glob("*.conf"):
-            try:
-                conf_file.unlink()
-                logger.info(f"Removed config: {conf_file}")
-            except Exception as e:
-                logger.warning(f"Failed to remove {conf_file}: {e}")
-    
+
+    # 3. Remove the MADMIN config files
+    for iface in interfaces:
+        conf_file = WG_DIR / f"{iface}.conf"
+        try:
+            conf_file.unlink(missing_ok=True)
+            logger.info(f"Removed config: {conf_file}")
+        except Exception as e:
+            logger.warning(f"Failed to remove {conf_file}: {e}")
+
     logger.info("WireGuard on_disable complete")
     return True
+
+
+async def _madmin_interfaces(session) -> list:
+    """The valid interface names of the module's instances (none without a session)."""
+    if session is None:
+        logger.warning("No DB session: WireGuard interfaces and files left in place")
+        return []
+    from sqlalchemy import select
+    from modules.wireguard.models import WgInstance
+    from modules.wireguard.service import check_wg_interface
+    names = []
+    try:
+        for (iface,) in (await session.execute(select(WgInstance.interface))).all():
+            try:
+                names.append(check_wg_interface(iface))
+            except (ValueError, TypeError):
+                logger.warning(f"Skipping invalid interface name {iface!r}")
+    except Exception as e:
+        logger.warning(f"Cannot read WireGuard instances: {e}")
+    return names
 
 
 def _cleanup_iptables_chains():

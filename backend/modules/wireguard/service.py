@@ -5,17 +5,18 @@ Business logic for WireGuard operations: key generation, config management,
 interface control, IP allocation, QR code generation.
 """
 import asyncio
+import re
 import subprocess
 import logging
 import urllib.request
 from typing import Tuple, List, Optional
 from pathlib import Path
-from ipaddress import ip_network
+from ipaddress import ip_interface, ip_network
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from .models import WgInstance, WgClient
-from core.validation import check_client_name, check_endpoint
+from core.validation import check_client_name, check_endpoint, valid_ifaces
 from core.network.utils import get_public_ip, get_default_interface
 from core.firewall import iptables as core_iptables
 from core.fsutil import atomic_write
@@ -28,6 +29,37 @@ def _check_wg_values(*values) -> None:
     for v in values:
         if v is not None and any(ord(c) < 32 or ord(c) == 127 for c in str(v)):
             raise ValueError(f"Invalid character in WireGuard setting {v!r}")
+
+
+# What wg-quick accepts as an interface name, without '+' (an iptables
+# wildcard: "wg+" would match every WireGuard interface). The name is also the
+# file name under /etc/wireguard, so no '/' may ever reach it.
+_WG_INTERFACE_RE = re.compile(r"[A-Za-z0-9_=.-]{1,15}")
+# A WireGuard key: 32 bytes in base64 (43 characters, the last one limited by
+# the padding bits, then '=').
+_WG_KEY_RE = re.compile(r"[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=")
+
+
+def check_wg_interface(name: str) -> str:
+    """The interface name, or ValueError when wg-quick or a path would misread it."""
+    if not isinstance(name, str) or not _WG_INTERFACE_RE.fullmatch(name) or name in (".", ".."):
+        raise ValueError(f"Invalid WireGuard interface name {name!r}")
+    return name
+
+
+def check_wg_key(key: str) -> str:
+    """A base64 WireGuard key, or ValueError."""
+    if not isinstance(key, str) or not _WG_KEY_RE.fullmatch(key):
+        raise ValueError("Invalid WireGuard key")
+    return key
+
+
+def check_wg_allowed_ips(value: str) -> str:
+    """A comma-separated list of IP networks, normalized, or ValueError."""
+    parts = [p.strip() for p in str(value or "").split(",") if p.strip()]
+    if not parts:
+        raise ValueError("Empty AllowedIPs")
+    return ", ".join(str(ip_network(p, strict=False)) for p in parts)
 WIREGUARD_CONFIG_DIR = Path("/etc/wireguard")
 
 
@@ -63,7 +95,15 @@ class WireGuardService:
     
     @staticmethod
     def create_server_config(interface: str, port: int, private_key: str, address: str) -> str:
-        """Generate server interface config."""
+        """Generate server interface config. Every value is checked here, also
+        for rows that come from a restored archive: wg-quick runs the file as
+        root, so a newline in a value would add directives (PostUp)."""
+        check_wg_interface(interface)
+        check_wg_key(private_key)
+        port = int(port)
+        if not 1 <= port <= 65535:
+            raise ValueError(f"Invalid WireGuard port {port}")
+        address = str(ip_interface(address))
         return f"""[Interface]
 Address = {address}
 ListenPort = {port}
@@ -77,16 +117,24 @@ SaveConfig = false
         """Append peer to config file."""
         # wg-quick runs this file as root: a newline in a value adds
         # directives, PostUp included
-        _check_wg_values(comment, public_key, psk, allowed_ips)
-        peer_block = f"""
-[Peer]
-# {comment}
-PublicKey = {public_key}
-PresharedKey = {psk}
-AllowedIPs = {allowed_ips}
-"""
-        with open(config_path, "a") as f:
-            f.write(peer_block)
+        peer_block = WireGuardService.peer_block(public_key, psk, allowed_ips, comment)
+        # Read + atomic rewrite instead of an append: a crash mid-write
+        # never leaves a truncated file that wg-quick refuses
+        current = config_path.read_text() if config_path.exists() else ""
+        atomic_write(config_path, current + peer_block, mode=0o600)
+
+    @staticmethod
+    def peer_block(public_key: str, psk: Optional[str], allowed_ips: str, comment: str = "") -> str:
+        """One [Peer] section, every value checked."""
+        _check_wg_values(comment)
+        check_wg_key(public_key)
+        if psk:
+            check_wg_key(psk)
+        allowed_ips = check_wg_allowed_ips(allowed_ips)
+        block = f"\n[Peer]\n# {comment}\nPublicKey = {public_key}\n"
+        if psk:
+            block += f"PresharedKey = {psk}\n"
+        return block + f"AllowedIPs = {allowed_ips}\n"
     
     @staticmethod
     def remove_peer_from_config(config_path: Path, public_key: str) -> None:
@@ -629,7 +677,7 @@ PersistentKeepalive = 25
 
         # ---- CLIENT MODE ----
         if direction == "client":
-            lan_ifaces = [l for l in (client_lan_interfaces or []) if l]
+            lan_ifaces = valid_ifaces(client_lan_interfaces)
 
             core_iptables.run_safe("filter", [
                 "-A", input_chain, "-i", interface,
@@ -749,7 +797,11 @@ PersistentKeepalive = 25
         if tunnel_mode == "split" and routes:
             for route in routes:
                 network = route.get('network') if isinstance(route, dict) else route
-                out_interface = route.get('interface') if isinstance(route, dict) and route.get('interface') else wan_interface
+                route_iface = route.get('interface') if isinstance(route, dict) else None
+                if route_iface and not valid_ifaces([route_iface]):
+                    logger.warning(f"Route {network}: invalid interface {route_iface!r}, skipped")
+                    continue
+                out_interface = route_iface or wan_interface
                 if network:
                     core_iptables.run_safe("nat", [
                         "-A", nat_chain, "-s", subnet, "-d", network, "-o", out_interface, "-j", "MASQUERADE"
@@ -821,7 +873,7 @@ PersistentKeepalive = 25
                 "-j", "ACCEPT"
             ], suppress_errors=True)
         # Client-mode LAN interface jumps
-        for lan in (client_lan_interfaces or []):
+        for lan in valid_ifaces(client_lan_interfaces):
             core_iptables.remove_interface_jump_rule(
                 WireGuardService.WG_FORWARD_CHAIN, forward_chain, "filter",
                 input_interface=lan,

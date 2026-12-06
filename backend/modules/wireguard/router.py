@@ -32,9 +32,9 @@ from .models import (
     WgMagicToken, SendConfigRequest,
     WgInstanceDefaultsUpdate, WgClientUpdate
 )
-from core.validation import VpnInstanceValidators
+from core.validation import VpnInstanceValidators, iface_list
 import ipaddress
-from .service import wireguard_service, WIREGUARD_CONFIG_DIR, WireGuardService, get_public_ip
+from .service import wireguard_service, WIREGUARD_CONFIG_DIR, WireGuardService, get_public_ip, check_wg_interface
 from core.network.service import NetworkService
 from core.fsutil import atomic_write
 
@@ -121,7 +121,11 @@ async def create_instance(
 ):
     """Create new WireGuard instance."""
     interface_name = f"wg_{data.name.lower().replace(' ', '_')[:10]}"
-    
+    try:
+        check_wg_interface(interface_name)
+    except ValueError:
+        raise HTTPException(400, "Nome non valido: usare lettere, cifre, spazi, _ . -")
+
     existing = await db.execute(
         select(WgInstance).where(
             (WgInstance.port == data.port) | (WgInstance.interface == interface_name)
@@ -530,6 +534,10 @@ async def import_client_instance(
             raise ValueError
     except Exception:
         raise HTTPException(400, "client_lan_interfaces deve essere un JSON array")
+    try:
+        lan_ifaces = iface_list(lan_ifaces, "client_lan_interfaces")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
     sanitized = re.sub(r'[^a-zA-Z0-9_-]', '_', name.lower())[:20]
     instance_id = f"wcli_{sanitized}"
