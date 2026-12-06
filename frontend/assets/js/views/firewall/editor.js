@@ -20,6 +20,7 @@ import { apiGet, apiPost, apiPatch, apiDelete } from '../../api.js';
 import { showToast, escapeHtml, confirmDialog } from '../../utils.js';
 import { checkPermission, setNavigationGuard, clearNavigationGuard } from '../../app.js';
 import { t } from '../../i18n.js';
+import { combobox } from '../../combobox.js';
 import { loadInterfaces, interfaceSelect, cachedInterfaces, natSourceOptions, natSourceValue, natSourcePayload } from './interfaces.js';
 import { SERVICE_PRESETS, validateRuleConstraints, isLockedForMode, terminateSessions, closeRevokedSessions,
     natChanged } from './shared.js';
@@ -366,7 +367,7 @@ function formFields(rule) {
             <div class="col-md-6">
                 <label class="form-label">${t('firewall.editor.intIp')}</label>
                 <input type="text" class="form-control" id="ed-intip" value="${escapeHtml(ip)}"
-                       placeholder="10.0.0.5" ${hasIntObj ? 'disabled' : ''}>
+                       placeholder="10.0.0.5">
             </div>
             <div class="col-md-6">
                 <label class="form-label">${t('firewall.editor.intPort')}</label>
@@ -374,9 +375,11 @@ function formFields(rule) {
             </div>
             <div class="col-12">
                 <label class="form-label">${t('firewall.editor.intObj')}</label>
-                <select class="form-select" id="ed-intobj">
-                    <option value="">—</option>
-                    ${intObjOptions.map(o => `<option value="${escapeHtml(o.id)}" ${hasIntObj && rule.to_destination_object_id === o.id ? 'selected' : ''}>${escapeHtml(o.name)} (${escapeHtml(o.value)})</option>`).join('')}
+                <select class="form-select" id="ed-intobj" data-placeholder="${escapeHtml(t('firewall.addr.pickerNone'))}">
+                    <option value=""></option>
+                    ${intObjOptions.map(o => `<option value="${escapeHtml(o.id)}" ${hasIntObj && rule.to_destination_object_id === o.id ? 'selected' : ''}
+                        data-custom-properties="<i class='ti ti-network text-secondary'></i>"
+                        data-hint="${escapeHtml(o.value)}">${escapeHtml(o.name)}</option>`).join('')}
                 </select>
                 <small class="form-hint">${t('firewall.editor.intObjHint')}</small>
             </div>
@@ -461,16 +464,17 @@ function bindForm() {
     });
 
     // Internal target: literal IP and address object are mutually exclusive.
+    // Typing an IP clears the object, choosing an object clears the IP.
+    combobox(container.querySelector('#ed-intobj'));
     container.querySelector('#ed-intobj')?.addEventListener('change', (e) => {
         const intIp = container.querySelector('#ed-intip');
-        if (!intIp) return;
-        if (e.target.value) { intIp.value = ''; intIp.disabled = true; }
-        else { intIp.disabled = false; }
+        if (intIp && e.target.value) intIp.value = '';
     });
     container.querySelector('#ed-intip')?.addEventListener('input', (e) => {
-        if (!e.target.value) return;
         const intObj = container.querySelector('#ed-intobj');
-        if (intObj) intObj.value = '';
+        if (!e.target.value || !intObj?.value) return;
+        intObj.value = '';
+        combobox(intObj);
     });
 
     // Combined address fields

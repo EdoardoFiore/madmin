@@ -9,6 +9,7 @@ import { apiGet, apiPost, apiPatch, apiDelete, apiPut, apiFetch } from '../../ap
 import { showToast, confirmDialog, actionBadge, emptyState, escapeHtml } from '../../utils.js';
 import { setPageActions, checkPermission } from '../../app.js';
 import { t } from '../../i18n.js';
+import { combobox } from '../../combobox.js';
 import { buildAddressPicker } from './addresses.js';
 import { MANAGED_NAT_SENTINEL, validateRuleConstraints, groupBySections, terminateSessions, closeRevokedSessions, shadowBadge, natBadge, portForwardWarnings,
     natChanged } from './shared.js';
@@ -739,8 +740,10 @@ function setupEventListeners() {
         updateIptablesPreview();
     });
     document.getElementById('rule-to-destination')?.addEventListener('input', (e) => {
-        if (e.target.value) {
-            document.getElementById('rule-to-destination-object').value = '';
+        const obj = document.getElementById('rule-to-destination-object');
+        if (e.target.value && obj?.value) {
+            obj.value = '';
+            combobox(obj);
             syncDnatTargetFields();
         }
     });
@@ -886,13 +889,18 @@ function fillDnatObject(current = '') {
     if (!sel) return;
     const opts = addressObjects.filter(o =>
         (o.enabled && o.type === 'cidr' && o.value.endsWith('/32')) || o.id === current);
-    sel.innerHTML = '<option value="">—</option>' + opts.map(o =>
-        `<option value="${escapeHtml(o.id)}" ${o.id === current ? 'selected' : ''}>${escapeHtml(`${o.name} (${o.value})`)}</option>`
+    sel.dataset.placeholder = t('firewall.addr.pickerNone');
+    sel.innerHTML = '<option value=""></option>' + opts.map(o =>
+        `<option value="${escapeHtml(o.id)}" ${o.id === current ? 'selected' : ''}
+            data-custom-properties="<i class='ti ti-network text-secondary'></i>"
+            data-hint="${escapeHtml(o.value)}">${escapeHtml(o.name)}</option>`
     ).join('');
+    sel.value = opts.some(o => o.id === current) ? current : '';
+    combobox(sel);
     syncDnatTargetFields();
 }
 
-/** The object's port only with an object; the literal field off with one. */
+/** The object's port only with an object (typing a literal target clears the object). */
 function syncDnatTargetFields() {
     const withObj = !!document.getElementById('rule-to-destination-object')?.value;
     const port = document.getElementById('rule-to-destination-port');
@@ -900,8 +908,6 @@ function syncDnatTargetFields() {
         port.disabled = !withObj;
         if (!withObj) port.value = '';
     }
-    const literal = document.getElementById('rule-to-destination');
-    if (literal) literal.disabled = withObj;
 }
 
 /** {to_destination, to_destination_object_id, to_destination_port} of a DNAT; all null otherwise. */

@@ -9,6 +9,7 @@ import { apiGet, apiPost, apiPatch, apiDelete } from '../../api.js';
 import { showToast, confirmDialog, emptyState, escapeHtml, escapeAttr } from '../../utils.js';
 import { setPageActions, checkPermission } from '../../app.js';
 import { t } from '../../i18n.js';
+import { combobox } from '../../combobox.js';
 
 let addressObjects = [];
 let addressGroups = [];
@@ -606,187 +607,49 @@ async function deleteGroup(id) {
 }
 
 // ---------------------------------------------------------------------------
-// Address picker component
-// Compact dropdown-style tags input.
-// Returns a getSelected() function → string[]
-// items: [{id, label, subtitle, icon, kind, value?, resolved_ips?, members?}]
+// Address picker component (Tabler Combobox, multiple)
+// items: [{id, label, subtitle, icon, kind, value?, members?}]
 // onChange: optional callback fired on every selection change
 // ---------------------------------------------------------------------------
 
-function _pickerItemIcon(item) {
-    if (item.kind === 'group')
-        return '<i class="ti ti-stack-2 text-azure me-1"></i>';
-    const map = { cidr: 'ti-network', range: 'ti-arrows-left-right', fqdn: 'ti-link', geo: 'ti-world' };
-    return `<i class="ti ${map[item.icon] || 'ti-box'} text-secondary me-1"></i>`;
+const _PICKER_ICONS = { cidr: 'ti-network', range: 'ti-arrows-left-right', fqdn: 'ti-link', geo: 'ti-world' };
+
+function _pickerOption(item, selected) {
+    const icon = item.kind === 'group'
+        ? "<i class='ti ti-stack-2 text-azure'></i>"
+        : `<i class='ti ${_PICKER_ICONS[item.icon] || 'ti-box'} text-secondary'></i>`;
+    const hint = item.kind === 'group'
+        ? t('firewall.addr.pickerMembers', { n: (item.members || []).length })
+        : (item.value || item.subtitle || '');
+    return `<option value="${escapeAttr(item.id)}" ${selected.has(item.id) ? 'selected' : ''}
+                data-custom-properties="${escapeAttr(icon)}"
+                data-hint="${escapeAttr(hint)}">${escapeHtml(item.label)}</option>`;
 }
 
-function _pickerItemPopover(item) {
-    if (item.kind === 'group') {
-        const members = item.members || [];
-        if (!members.length)
-            return `<b>${escapeHtml(item.label)}</b> <span class="badge bg-azure-lt">gruppo</span><br><small class="text-muted">nessun membro</small>`;
-        const typeIcon = { cidr: '🌐', range: '↔', fqdn: '🔗', geo: '🌍' };
-        const lines = members.slice(0, 6).map(m => {
-            const ico = typeIcon[m.type] || '•';
-            let line = `${ico} <b>${escapeHtml(m.name)}</b>`;
-            if (m.value) line += ` — <code>${escapeHtml(m.value)}</code>`;
-            if (m.resolved_ips && m.resolved_ips.length) {
-                const ips = m.resolved_ips.slice(0, 3).map(ip => escapeHtml(ip)).join(', ');
-                const plus = m.resolved_ips.length > 3 ? ` +${m.resolved_ips.length - 3}` : '';
-                line += `<br><small class="text-muted ms-2">→ ${ips}${plus}</small>`;
-            }
-            return line;
-        }).join('<br>');
-        const more = members.length > 6 ? `<br><small class="text-muted">…e altri ${members.length - 6}</small>` : '';
-        return `<b>${escapeHtml(item.label)}</b> <span class="badge bg-azure-lt">gruppo</span><br>${lines}${more}`;
-    }
-    const labels = { cidr: 'CIDR', range: 'Range', fqdn: 'FQDN', geo: 'Geo' };
-    let body = `<b>${escapeHtml(item.label)}</b> <span class="badge bg-secondary-lt">${labels[item.icon] || ''}</span>`;
-    if (item.value) body += `<br><code>${escapeHtml(item.value)}</code>`;
-    if (item.resolved_ips && item.resolved_ips.length) {
-        const preview = item.resolved_ips.slice(0, 4).map(ip => escapeHtml(ip)).join(', ');
-        const more = item.resolved_ips.length > 4 ? ` <small>+${item.resolved_ips.length - 4}</small>` : '';
-        body += `<br><small class="text-muted">→ ${preview}${more}</small>`;
-    }
-    return body;
-}
-
+/**
+ * Multiple Tabler Combobox: search, tags, objects and groups in two sections.
+ * Returns a function giving the selected ids.
+ */
 export function buildAddressPicker(container, items, selectedIds = new Set(), onChange = null) {
-    let selected = new Set(selectedIds);
+    const selected = new Set(selectedIds);
+    const objects = items.filter(i => i.kind !== 'group');
+    const groups = items.filter(i => i.kind === 'group');
+    const section = (label, list) => `<optgroup label="${escapeAttr(label)}">${list.map(i => _pickerOption(i, selected)).join('')}</optgroup>`;
+    const options = groups.length
+        ? (objects.length ? section(t('firewall.addr.tabObjects'), objects) : '') + section(t('firewall.addr.tabGroups'), groups)
+        : objects.map(i => _pickerOption(i, selected)).join('');
 
     container.innerHTML = `
-        <div class="addr-picker" style="position:relative;">
-            <div class="addr-picker-ctrl form-control d-flex flex-wrap gap-1 align-items-center"
-                 style="height:auto;min-height:38px;cursor:text;padding:3px 6px;">
-                <div class="addr-picker-chips d-flex flex-wrap gap-1 align-items-center"></div>
-                <input class="addr-picker-search"
-                       type="search" autocomplete="off"
-                       placeholder="${t('firewall.addr.pickerSearch')}"
-                       style="border:none;outline:none;background:transparent;min-width:90px;padding:2px 0;font-size:inherit;flex:1;">
-            </div>
-            <div class="addr-picker-drop border rounded shadow-sm bg-white"
-                 style="display:none;position:absolute;top:calc(100% + 2px);left:0;right:0;z-index:500;max-height:220px;overflow-y:auto;"></div>
-        </div>
-    `;
-
-    const pickerEl = container.querySelector('.addr-picker');
-    const ctrlEl   = container.querySelector('.addr-picker-ctrl');
-    const chipsEl  = container.querySelector('.addr-picker-chips');
-    const searchEl = container.querySelector('.addr-picker-search');
-    const dropEl   = container.querySelector('.addr-picker-drop');
-
-    function openDrop() {
-        if (dropEl.style.display !== 'none') return;
-        dropEl.style.display = '';
-        renderDrop(searchEl.value);
-    }
-
-    function closeDrop() {
-        dropEl.querySelectorAll('[data-bs-toggle="popover"]').forEach(el =>
-            bootstrap.Popover.getInstance(el)?.dispose()
-        );
-        dropEl.style.display = 'none';
-        searchEl.value = '';
-    }
-
-    function itemHtml(item) {
-        const checked = selected.has(item.id);
-        const pop = escapeAttr(_pickerItemPopover(item));
-        return `
-            <label class="d-flex align-items-center gap-2 px-2 py-1 picker-item ${checked ? 'picker-item-selected' : ''}"
-                   style="cursor:pointer;margin:0;user-select:none;"
-                   data-bs-toggle="popover" data-bs-html="true"
-                   data-bs-trigger="hover" data-bs-placement="right"
-                   data-bs-content="${pop}">
-                <input type="checkbox" class="form-check-input m-0 flex-shrink-0"
-                       value="${escapeHtml(item.id)}" ${checked ? 'checked' : ''}>
-                <span class="flex-grow-1 text-truncate">${_pickerItemIcon(item)}${escapeHtml(item.label)}</span>
-                <small class="text-muted flex-shrink-0">${escapeHtml(item.subtitle || '')}</small>
-            </label>`;
-    }
-
-    function renderDrop(query = '') {
-        const q = query.toLowerCase();
-        const filtered = items.filter(item =>
-            !q || item.label.toLowerCase().includes(q) ||
-            (item.subtitle || '').toLowerCase().includes(q)
-        );
-        if (!filtered.length) {
-            dropEl.innerHTML = `<div class="px-3 py-2 text-muted small">${t('common.noResults')}</div>`;
-            return;
-        }
-        const objects = filtered.filter(i => i.kind !== 'group');
-        const groups  = filtered.filter(i => i.kind === 'group');
-        let html = objects.map(itemHtml).join('');
-        if (objects.length && groups.length) {
-            html += `<div class="px-2 py-1 text-muted small border-top bg-light d-flex align-items-center gap-1">
-                         <i class="ti ti-stack-2"></i>${t('firewall.addr.tabGroups')}
-                     </div>`;
-        }
-        html += groups.map(itemHtml).join('');
-        dropEl.innerHTML = html;
-
-        dropEl.querySelectorAll('input[type=checkbox]').forEach(chk => {
-            chk.addEventListener('change', () => {
-                if (chk.checked) selected.add(chk.value);
-                else selected.delete(chk.value);
-                renderChips();
-                renderDrop(searchEl.value);
-            });
-        });
-        dropEl.querySelectorAll('label.picker-item').forEach(lbl =>
-            lbl.addEventListener('click', e => e.stopPropagation())
-        );
-        dropEl.querySelectorAll('[data-bs-toggle="popover"]').forEach(el =>
-            bootstrap.Popover.getOrCreateInstance(el, {
-                trigger: 'hover', html: true, placement: 'right', container: 'body',
-                delay: { show: 600, hide: 100 },
-            })
-        );
-    }
-
-    function renderChips() {
-        chipsEl.innerHTML = [...selected].map(id => {
-            const item = items.find(i => i.id === id);
-            if (!item) return '';
-            return `<span class="badge bg-azure-lt d-inline-flex align-items-center gap-1 picker-chip" data-id="${id}">
-                        ${_pickerItemIcon(item)}${escapeHtml(item.label)}
-                        <button type="button" class="btn-close"
-                                style="font-size:0.65em;filter:none;opacity:0.8;width:1em;height:1em;"
-                                aria-label="${t('common.delete')}"></button>
-                    </span>`;
-        }).join('');
-        searchEl.placeholder = selected.size ? '' : t('firewall.addr.pickerSearch');
-        chipsEl.querySelectorAll('.picker-chip').forEach(chip => {
-            chip.querySelector('.btn-close').addEventListener('click', e => {
-                e.stopPropagation();
-                selected.delete(chip.dataset.id);
-                renderChips();
-                if (dropEl.style.display !== 'none') renderDrop(searchEl.value);
-            });
-        });
-        onChange?.();
-    }
-
-    ctrlEl.addEventListener('click', e => {
-        if (e.target.classList.contains('btn-close')) return;
-        openDrop();
-        searchEl.focus();
+        <select class="form-select" multiple data-bs-tags-overflow="wrap"
+                data-placeholder="${escapeAttr(t('firewall.addr.pickerPlaceholder'))}">${options}</select>`;
+    const select = container.querySelector('select');
+    combobox(select, {
+        searchPlaceholder: t('firewall.addr.pickerSearch'),
+        noResultsText: t('common.noResults'),
     });
-    searchEl.addEventListener('input', () => {
-        openDrop();
-        renderDrop(searchEl.value);
-    });
-    searchEl.addEventListener('keydown', e => {
-        if (e.key === 'Escape') { closeDrop(); e.stopPropagation(); }
-    });
-    document.addEventListener('click', e => {
-        if (!pickerEl.contains(e.target)) closeDrop();
-    });
+    if (onChange) select.addEventListener('change', () => onChange());
 
-    renderChips();
-
-    return () => [...selected];
+    return () => Array.from(select.selectedOptions, o => o.value);
 }
 
 // ---------------------------------------------------------------------------
