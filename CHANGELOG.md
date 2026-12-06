@@ -8,6 +8,11 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.3.1] - 2026-12-06
+
+### Added
+- `e2e.yml`: every push to `feat/madmin-2` and every 2.x tag installs MADMIN with `setup-madmin.sh` on a clean Ubuntu 26.04 runner and tests the running system: units, auth, every GET route without parameters, firewall apply with an object-based policy, every module activated and loaded after a restart, firewall kept across restarts (`tests/e2e`). Then Playwright drives the SPA: login logo, icon fonts, every menu route without errors or CSP violations, object creation from the policy editor, FQDN hint, code block preview (`tests/frontend`). Logs and screenshots are uploaded on failure.
+
 ## [2.3.0] - 2026-12-06
 
 ### Changed
