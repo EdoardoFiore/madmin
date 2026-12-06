@@ -8,6 +8,20 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.7.0] - 2026-12-06
+
+The firewall manages fewer chains, and no rule can cut the application off from itself.
+
+### Changed
+- Managed chains: filter INPUT and FORWARD, nat PREROUTING and POSTROUTING. filter OUTPUT, nat OUTPUT, mangle and raw are gone from the Advanced view and from the API (400). Their MADMIN chains and jumps are removed at startup.
+- INPUT keeps its structure (the admin opens UI, SSH, ping and the rest), between rules of the engine: ESTABLISHED,RELATED and loopback (`-i lo`, hidden, not editable) first, an implicit DROP last (listed as a read-only row, like the FORWARD one). The application talks to itself over localhost (nginx → backend, PostgreSQL, resolver, bind, OpenVPN management), so it keeps working whatever the INPUT rules are. Locking the admin out is still possible.
+- New installs no longer create the loopback rule and the final DROP as rules.
+- Tracer: a connection from the machine to itself is accepted by the loopback rule; an INPUT connection no rule decides ends in the implicit deny. Session revocation leaves INPUT connections no rule decides alone (a module chain may accept them).
+
+### Migration
+- Core schema step 0003: rules in the retired chains are disabled (they do not move to nftables). INPUT: the loopback accept and the final DROP that matches everything are removed (the engine does the same); an INPUT that did not end with a DROP gets an explicit ACCEPT at the bottom, so it stays open as it was, with a warning.
+- Backup archives from before 2.7.0 are normalized the same way on import, with warnings.
+
 ## [2.6.0] - 2026-12-06
 
 Phase 1 of MADMIN 2 is complete: configuration versions are in the database.
