@@ -1,76 +1,94 @@
 """
 WireGuard Module - on_disable Hook
 
-Executed when the module is deactivated:
-1. Stop the WireGuard interfaces of MADMIN instances
+Deactivating the module removes everything WireGuard on this machine, as if
+the module had never been activated (by design: the module owns WireGuard):
+1. Bring down every WireGuard interface and disable any wg-quick@ unit
 2. Remove all iptables chains (instance, group, client, module)
-3. Remove the config files of MADMIN instances from /etc/wireguard/
+3. Empty /etc/wireguard/ (every config, MADMIN's or not)
+4. Remove the sysctl file written by post_install
 
-Only what the module's own rows name is touched: tunnels and .conf files
-created outside MADMIN stay up and on disk.
+The deactivation exports the whole configuration first and stops if that
+export fails, so the archive is the way back.
 
-Does NOT remove:
-- /etc/wireguard/ directory itself (post_install recreates it)
-- IP forwarding sysctl config (shared, innocuous)
-- apt packages (always pre-installed)
+Kept: the /etc/wireguard directory (owned by wireguard-tools), net.ipv4.ip_forward
+(MADMIN's own sysctl, needed by the firewall), apt packages.
 """
-import subprocess
 import logging
+import shutil
+import subprocess
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 WG_DIR = Path("/etc/wireguard")
+SYSCTL_FILE = Path("/etc/sysctl.d/99-wireguard.conf")
 
 
-async def run(session=None):
+async def run():
     """on_disable hook for WireGuard module."""
     logger.info("Running WireGuard on_disable hook")
 
-    interfaces = await _madmin_interfaces(session)
-
-    # 1. Stop the MADMIN interfaces
-    for iface in interfaces:
-        logger.info(f"Stopping WireGuard interface: {iface}")
-        try:
-            subprocess.run(["wg-quick", "down", iface], capture_output=True, timeout=60)
-        except Exception as e:
-            logger.warning(f"Error stopping {iface}: {e}")
-
-    # 2. Remove all WireGuard iptables chains
+    _disable_units()
+    _bring_down_interfaces()
     _cleanup_iptables_chains()
-
-    # 3. Remove the MADMIN config files
-    for iface in interfaces:
-        conf_file = WG_DIR / f"{iface}.conf"
-        try:
-            conf_file.unlink(missing_ok=True)
-            logger.info(f"Removed config: {conf_file}")
-        except Exception as e:
-            logger.warning(f"Failed to remove {conf_file}: {e}")
+    _empty_dir(WG_DIR)
+    _unlink(SYSCTL_FILE)
 
     logger.info("WireGuard on_disable complete")
     return True
 
 
-async def _madmin_interfaces(session) -> list:
-    """The valid interface names of the module's instances (none without a session)."""
-    if session is None:
-        logger.warning("No DB session: WireGuard interfaces and files left in place")
-        return []
-    from sqlalchemy import select
-    from modules.wireguard.models import WgInstance
-    from modules.wireguard.service import check_wg_interface
-    names = []
+def _disable_units():
+    """Stop and disable every wg-quick@ unit (loaded or only enabled)."""
+    units = set()
+    for args in (["list-units", "--all"], ["list-unit-files"]):
+        try:
+            out = subprocess.run(["systemctl", *args, "--plain", "--no-legend", "wg-quick@*"],
+                                 capture_output=True, text=True, timeout=30).stdout
+            units.update(l.split()[0] for l in out.splitlines() if l.split() and "@." not in l.split()[0])
+        except Exception as e:
+            logger.warning(f"Cannot list wg-quick units: {e}")
+    for unit in sorted(units):
+        subprocess.run(["systemctl", "disable", "--now", unit], capture_output=True, timeout=60)
+        logger.info(f"Stopped and disabled {unit}")
+
+
+def _bring_down_interfaces():
+    """Every WireGuard interface goes: wg-quick down when it has a config, else ip link del."""
     try:
-        for (iface,) in (await session.execute(select(WgInstance.interface))).all():
-            try:
-                names.append(check_wg_interface(iface))
-            except (ValueError, TypeError):
-                logger.warning(f"Skipping invalid interface name {iface!r}")
+        out = subprocess.run(["wg", "show", "interfaces"], capture_output=True, text=True, timeout=30).stdout
     except Exception as e:
-        logger.warning(f"Cannot read WireGuard instances: {e}")
-    return names
+        logger.warning(f"Cannot list WireGuard interfaces: {e}")
+        return
+    for iface in out.split():
+        if (WG_DIR / f"{iface}.conf").is_file():
+            subprocess.run(["wg-quick", "down", iface], capture_output=True, timeout=60)
+        # Without a config (or if wg-quick left it up) the link is removed directly
+        subprocess.run(["ip", "link", "delete", "dev", iface], capture_output=True, timeout=30)
+        logger.info(f"Removed WireGuard interface: {iface}")
+
+
+def _empty_dir(directory: Path):
+    """Remove every entry of directory, keeping the directory itself."""
+    if not directory.is_dir():
+        return
+    for entry in directory.iterdir():
+        try:
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
+            logger.info(f"Removed {entry}")
+        except Exception as e:
+            logger.warning(f"Failed to remove {entry}: {e}")
+
+
+def _unlink(path: Path):
+    try:
+        path.unlink(missing_ok=True)
+    except Exception as e:
+        logger.warning(f"Failed to remove {path}: {e}")
 
 
 def _cleanup_iptables_chains():
@@ -82,7 +100,7 @@ def _cleanup_iptables_chains():
                 capture_output=True,
                 text=True, timeout=30
             )
-            
+
             chains_to_remove = []
             for line in result.stdout.split('\n'):
                 # Match WG_*, MOD_WG_*, WG_GRP_*, WG_CLI_*
@@ -90,16 +108,16 @@ def _cleanup_iptables_chains():
                     chain_name = line.split()[1]
                     if chain_name.startswith(('WG_', 'MOD_WG_')):
                         chains_to_remove.append(chain_name)
-            
+
             # Remove references first, then flush and delete
             for chain in chains_to_remove:
                 _remove_references_to_chain(table, chain)
                 subprocess.run(["iptables", "-w", "-t", table, "-F", chain], capture_output=True, timeout=30)
-            
+
             for chain in chains_to_remove:
                 subprocess.run(["iptables", "-w", "-t", table, "-X", chain], capture_output=True, timeout=30)
                 logger.info(f"Removed chain: {chain} ({table})")
-                
+
         except Exception as e:
             logger.warning(f"Error cleaning up {table} table: {e}")
 
@@ -112,7 +130,7 @@ def _remove_references_to_chain(table: str, chain_name: str):
             capture_output=True,
             text=True, timeout=30
         )
-        
+
         for line in result.stdout.split('\n'):
             if f"-j {chain_name}" in line and line.startswith('-A '):
                 parts = line.split()
