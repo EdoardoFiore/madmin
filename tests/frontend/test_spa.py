@@ -1,0 +1,81 @@
+"""SPA smoke and firewall editor flows (Tabler 1.8 Combobox, stacked modal, code block)."""
+import time
+
+from madmin_client import BASE
+
+
+def test_login_page_has_logo(page, errors):
+    page.goto(BASE + "/login")
+    page.wait_for_selector(".login-brand-logo")
+    assert page.locator(".login-brand-logo").evaluate("img => img.complete && img.naturalWidth > 0")
+    assert not errors, errors
+
+
+def test_icon_fonts_load(app, errors):
+    app.wait_for_function("document.fonts.status === 'loaded'")
+    loaded = app.evaluate(
+        "[...document.fonts].filter(f => f.family.includes('tabler-icons') && f.status === 'loaded').length")
+    assert loaded > 0
+    assert not errors, errors
+
+
+def test_every_menu_route(app, errors):
+    routes = app.eval_on_selector_all(
+        "#sidebar-menu a[href^='#']",
+        "links => [...new Set(links.map(a => a.getAttribute('href')).filter(h => h.length > 1))]")
+    assert len(routes) >= 5, routes
+    for route in routes:
+        app.goto(BASE + "/" + route)
+        app.wait_for_load_state("networkidle")
+        time.sleep(0.3)
+        assert not errors, f"{route}: {errors}"
+
+
+def test_policy_object_created_from_editor(app, errors, cleanup_objects):
+    app.goto(BASE + "/#firewall/standard")
+    app.click("#btn-new-policy")
+    src = ".fw-editor-oc.show .ed-addr-picker[data-field=source]"
+    app.wait_for_selector(f"{src} .combobox-toggle")
+
+    app.click(f"{src} .addr-picker-new")
+    app.wait_for_selector("#oc-new-form", state="visible")
+    app.fill("#oc-new-name", "ui-host")
+    app.fill("#oc-new-value", "10.77.0.5")
+    app.click("#oc-new-save")
+    app.wait_for_selector("#oc-new-form", state="detached")
+
+    # the editor is still open, the object selected in Source and listed in Destination
+    assert app.is_visible(".fw-editor-oc.show")
+    picked = app.eval_on_selector_all(f"{src} select option:checked", "os => os.map(o => o.textContent)")
+    assert picked == ["ui-host"]
+    dst = app.eval_on_selector_all(
+        ".fw-editor-oc.show .ed-addr-picker[data-field=destination] select option",
+        "os => os.map(o => o.textContent)")
+    assert "ui-host" in dst
+    assert not errors, errors
+
+
+def test_fqdn_hint_shows_resolution(app, errors, api_token, cleanup_objects):
+    from madmin_client import request
+    status, _ = request("POST", "/api/firewall/addresses",
+                        {"name": "ui-fqdn", "type": "fqdn", "value": "localhost"}, token=api_token)
+    assert status in (200, 201)
+    app.goto(BASE + "/#firewall/standard")
+    app.click("#btn-new-policy")
+    src = ".fw-editor-oc.show .ed-addr-picker[data-field=source]"
+    app.click(f"{src} .combobox-toggle")
+    hint = app.locator(f"{src} .dropdown-item:has-text('ui-fqdn') .dropdown-item-hint")
+    assert "localhost →" in hint.text_content()
+    assert not errors, errors
+
+
+def test_advanced_preview_is_code_block(app, errors):
+    app.goto(BASE + "/#firewall/advanced")
+    app.click("#btn-add-rule")
+    app.wait_for_selector("#rule-modal.show")
+    block = app.locator("#rule-modal .code-block")
+    assert block.locator(".code-block-copy").count() == 1
+    assert "iptables -t filter" in app.text_content("#iptables-preview")
+    # objects only: no IP / CIDR mode for a new rule
+    assert not app.is_visible("#rule-source-mode")
+    assert not errors, errors

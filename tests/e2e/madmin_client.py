@@ -1,0 +1,80 @@
+"""Small client for a MADMIN installed on this machine (e2e and frontend tests).
+
+Standard library only: the tests run from a plain venv beside the install.
+MADMIN_URL defaults to the nginx front (https://localhost:7443, self-signed).
+"""
+import json
+import os
+import ssl
+import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BASE = os.environ.get("MADMIN_URL", "https://localhost:7443").rstrip("/")
+USER = os.environ.get("MADMIN_E2E_USER", "admin")
+PASSWORD = os.environ.get("MADMIN_E2E_PASSWORD", "")
+_CTX = ssl._create_unverified_context()  # the install's self-signed certificate
+
+
+def request(method, path, body=None, token=None, form=False, timeout=120):
+    headers = {}
+    data = None
+    if body is not None:
+        if form:
+            data = urllib.parse.urlencode(body).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        else:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, context=_CTX, timeout=timeout) as resp:
+            raw = resp.read()
+            status = resp.status
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        status = e.code
+    try:
+        payload = json.loads(raw) if raw else None
+    except ValueError:
+        payload = raw.decode(errors="replace")
+    return status, payload
+
+
+def login(username=USER, password=PASSWORD):
+    status, out = request("POST", "/api/auth/token", {"username": username, "password": password}, form=True)
+    assert status == 200, f"login {status}: {out}"
+    return out["access_token"]
+
+
+def wait_healthy(timeout=180):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        try:
+            status, out = request("GET", "/api/health", timeout=5)
+            if status == 200:
+                return out
+            last = (status, out)
+        except OSError as e:
+            last = e
+        time.sleep(2)
+    raise AssertionError(f"MADMIN not healthy after {timeout}s: {last}")
+
+
+def sh(*cmd, check=True):
+    """Run a command as root (the CI runner has passwordless sudo)."""
+    res = subprocess.run(["sudo", "-n", *cmd], capture_output=True, text=True)
+    if check and res.returncode != 0:
+        raise AssertionError(f"{' '.join(cmd)} -> {res.returncode}\n{res.stdout}\n{res.stderr}")
+    return res
+
+
+def restart_madmin():
+    sh("systemctl", "restart", "madmin")
+    time.sleep(2)
+    return wait_healthy()

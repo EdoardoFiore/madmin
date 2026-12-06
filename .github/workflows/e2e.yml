@@ -1,0 +1,71 @@
+name: e2e
+
+# Full install on a clean Ubuntu 26.04 runner, then tests against the
+# running system: tests/e2e (API, firewall, modules, restarts) and
+# tests/frontend (Playwright on the SPA behind nginx).
+
+on:
+  push:
+    branches: [feat/madmin-2]
+    tags: ["v2.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MADMIN_URL: https://localhost:7443
+  MADMIN_E2E_USER: admin
+  # throwaway runner: a fixed test password is fine
+  MADMIN_E2E_PASSWORD: E2e-Madmin-2026!
+
+jobs:
+  install-and-test:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MADMIN
+        run: sudo MADMIN_ADMIN_PASSWORD="$MADMIN_E2E_PASSWORD" bash scripts/setup-madmin.sh -u "$MADMIN_E2E_USER"
+
+      - name: Turn DEBUG on (openapi.json lists the served routes)
+        run: |
+          echo "DEBUG=true" | sudo tee -a /opt/madmin/etc/madmin.env >/dev/null
+          sudo systemctl restart madmin
+          for i in $(seq 60); do curl -skf "$MADMIN_URL/api/health" >/dev/null && exit 0; sleep 2; done
+          exit 1
+
+      - name: Test tools
+        run: |
+          python3 -m venv /tmp/e2e
+          /tmp/e2e/bin/pip install -q pytest pytest-asyncio pytest-playwright
+          /tmp/e2e/bin/playwright install --with-deps chromium
+
+      - name: System and API (tests/e2e)
+        run: /tmp/e2e/bin/pytest -p no:cacheprovider -v tests/e2e
+
+      - name: Frontend (tests/frontend)
+        if: ${{ !cancelled() }}
+        run: /tmp/e2e/bin/pytest -p no:cacheprovider -v tests/frontend --browser chromium --screenshot only-on-failure --output /tmp/e2e-results
+
+      - name: Collect logs
+        if: ${{ failure() }}
+        run: |
+          mkdir -p /tmp/e2e-results/logs
+          sudo journalctl -u madmin --no-pager -n 2000 > /tmp/e2e-results/logs/madmin.log || true
+          sudo journalctl -b --no-pager -p warning -n 500 > /tmp/e2e-results/logs/warnings.log || true
+          sudo cp /var/log/nginx/error.log /tmp/e2e-results/logs/nginx-error.log || true
+          sudo iptables-save > /tmp/e2e-results/logs/iptables.txt || true
+          sudo chmod -R a+r /tmp/e2e-results
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() }}
+        with:
+          name: e2e-results
+          path: /tmp/e2e-results
+          retention-days: 7
