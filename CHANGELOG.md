@@ -8,6 +8,22 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.1.0] - 2026-12-06
+
+Phase 0 of MADMIN 2: dependencies at their newest versions, Tabler 1.8.1, first deploy and in-place update tested on the Ubuntu 26.04 staging VM.
+
+### Changed
+- Python packages: lock resolved on Ubuntu 26.04 (Python 3.14.4) at the newest versions: SQLAlchemy 2.1, sqlmodel 0.0.50, FastAPI 0.165, Starlette 1.10, bcrypt 5.1, cryptography 51, paramiko 5.1, pillow 13, websockets 17.4. The `sqlmodel<0.0.45` cap and the `bcrypt==4.0.1` pin are gone.
+- Time is aware UTC everywhere (`core.timeutil`). Core schema step 0001 turns every `timestamp` column into `timestamptz`, reading stored values as UTC: no instant changes. Archives from 1.x are imported as UTC. The API now sends timestamps with their offset (`Z`): the browser no longer shows UTC times as local time, an hour off in Italy.
+- bcrypt 5 refuses passwords over 72 bytes: MADMIN cuts them as bcrypt 4 did, so existing hashes still match.
+- Frontend: Tabler 1.8.1, Tabler Icons 3.55.0, Vanilla Calendar Pro 3.4.0 (the one Tabler 1.8.1 ships). ApexCharts stays on 4.7.0, the last MIT release. `scripts/update-frontend-vendor.sh` checks every npm tarball against the registry's sha512 integrity.
+- CI: unit tests on Python 3.14 with the lock and on 3.15 with the newest packages.
+
+### Fixed
+- WireGuard could not start on Ubuntu 26.04: its AppArmor profile for wg-quick changes profile for `ip` and `wg`, which the kernel refuses under `NoNewPrivileges`. Removed from `madmin.service`. wg-quick errors are now logged (module wireguard 1.6.2).
+- DNS module (1.2.1) depends on `bind9-dnsutils`: `dnsutils` is virtual on 26.04, so every update reinstalled it.
+- Login lockouts stored in the database were read back as local time.
+
 ## [2.0.1] - 2026-12-06
 
 ### Fixed
