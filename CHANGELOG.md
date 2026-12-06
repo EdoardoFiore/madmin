@@ -8,6 +8,25 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.8.0] - 2026-12-06
+
+Phase 2 of MADMIN 2 starts: the firewall ruleset compiles to nftables. The rules are still loaded with iptables; nftables is shown in the preview and checked in the tests, so the switch (2.10.0) and the removal of iptables (2.11.0) come as soon as possible.
+
+### Added
+- Typed ruleset (`madmind-api::firewall`, in the JSON Schema of `madmind schema`): sets, chains, rules, actions. madmind checks every value before compiling: names, IPv4 addresses, networks and ranges, interface names (`+` wildcard), ports, comments and log prefixes (no quotes or braces), jumps to existing chains without loops, actions allowed only in their hook (DNAT/REDIRECT in prerouting, SNAT/MASQUERADE in postrouting).
+- `madmind-nft`: the compiler from the typed ruleset to an nft script, `table inet madmin` replaced in one transaction. Base chains at the iptables priorities (filter, dstnat, srcnat), IPv6 accepted as today. Golden tests in CI, and `nft -c` on the golden scripts.
+- madmind method `firewall_compile` (changes nothing) and `madmind fw-compile [FILE]`.
+- `core/firewall/ir.py`: the ruleset of the current configuration as the typed IR, with the same meaning as the iptables builder: engine rules (established, loopback, implicit denies), LAN isolation and IP pool guard, FORWARD groups in section order, policy NAT by conntrack mark, IP pools (SNAT range persistent, NETMAP as `snat ip prefix`), port forward companions (FORWARD and INPUT accept, hairpin), address objects and groups as nft sets with their entries. A rule that cannot be expressed is skipped with its companions, as in the iptables builder.
+- `GET /api/firewall/preview/nft` (`firewall.view`, `include_ir=true` adds the IR) and an nftables tab in the ruleset preview.
+- `FIREWALL_ENGINE` setting (`iptables`, the default, or `nftables`); until 2.10.0 it does not change what is loaded.
+- e2e: the real ruleset of the installed instance (objects, policy NAT, port forward with hairpin, REDIRECT, REJECT with limit) compiles, every rule tagged in the iptables ruleset is in the nft script, and `nft -c` accepts it.
+
+### Fixed
+- A port forward to a port range (`ip:9000-9010`) had no FORWARD accept (nor its INPUT or hairpin companion): the range reached iptables as `--dport 9000-9010` and the companion was skipped.
+
+### Changed
+- Request and reply lines up to 32 MiB (large address sets such as countries), in madmind and in its client; only root may connect.
+
 ## [2.7.0] - 2026-12-06
 
 The firewall manages fewer chains, and no rule can cut the application off from itself.
