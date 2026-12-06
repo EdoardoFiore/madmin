@@ -33,7 +33,7 @@ from .models import (
     OvpnSiteToSiteUpdate,
     OvpnMagicToken, SendConfigRequest, PKIStatusRead, CertRenewRequest,
 )
-from core.validation import VpnInstanceValidators
+from core.validation import VpnInstanceValidators, iface_list
 import ipaddress
 import json
 from fastapi import UploadFile, File, Form, Query
@@ -115,7 +115,9 @@ async def create_instance(
     """Create new OpenVPN instance with PKI."""
     # Generate instance ID from name
     instance_id = re.sub(r'[^a-z0-9]', '', data.name.lower())[:20]
-    
+    if not instance_id:
+        raise HTTPException(400, "Il nome deve contenere almeno una lettera o cifra")
+
     # Check if exists
     existing = await db.execute(
         select(OvpnInstance).where(OvpnInstance.id == instance_id)
@@ -506,6 +508,10 @@ async def import_client_instance(
             raise ValueError
     except Exception:
         raise HTTPException(400, "client_lan_interfaces deve essere un JSON array")
+    try:
+        lan_ifaces = iface_list(lan_ifaces, "client_lan_interfaces")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
     sanitized = re.sub(r'[^a-zA-Z0-9_-]', '_', name.lower())[:20]
     instance_id = f"cli_{sanitized}"

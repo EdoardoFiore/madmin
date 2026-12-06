@@ -13,12 +13,12 @@ import urllib.request
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple
 from datetime import datetime, timedelta
-from ipaddress import IPv4Network
+from ipaddress import IPv4Address, IPv4Network
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from .models import OvpnInstance, OvpnClient
-from core.validation import check_client_name, check_endpoint
+from core.validation import check_client_name, check_endpoint, valid_ifaces
 from core.network.utils import get_public_ip, get_default_interface
 from core.firewall import iptables as core_iptables
 from core.fsutil import atomic_write
@@ -26,11 +26,40 @@ from core.fsutil import atomic_write
 logger = logging.getLogger(__name__)
 
 
+# Instance ids become directory and file names under /etc/openvpn and
+# /var/log/openvpn ("<name>" reduced to [a-z0-9], or "cli_<name>").
+_OVPN_ID_RE = re.compile(r"[a-z0-9_-]{1,24}")
+# Interface names: what the kernel accepts, without '+' (an iptables wildcard)
+_OVPN_IFACE_RE = re.compile(r"[A-Za-z0-9_.-]{1,15}")
+
+
+def check_instance_id(instance_id: str) -> str:
+    """An instance id safe as a path component, or ValueError."""
+    if not isinstance(instance_id, str) or not _OVPN_ID_RE.fullmatch(instance_id):
+        raise ValueError(f"Invalid OpenVPN instance id {instance_id!r}")
+    return instance_id
+
+
+def check_interface(name: str) -> str:
+    """A tun interface name, or ValueError."""
+    if not isinstance(name, str) or not _OVPN_IFACE_RE.fullmatch(name) or name in (".", ".."):
+        raise ValueError(f"Invalid OpenVPN interface name {name!r}")
+    return name
+
+
 def _check_directive_values(instance) -> None:
     """
     Values of the instance written as OpenVPN directives. The API validates
     them; rows restored from an archive or older data did not go through it.
+    OpenVPN runs as root while it reads the file: a newline in a value would
+    add directives (script-security 2 + up = a root command).
     """
+    check_instance_id(instance.id)
+    check_interface(instance.interface)
+    if getattr(instance, "port", None) is not None and not 1 <= int(instance.port) <= 65535:
+        raise ValueError(f"Invalid OpenVPN port {instance.port!r}")
+    if getattr(instance, "subnet", None):
+        IPv4Network(instance.subnet, strict=False)
     values = [instance.name, instance.protocol, instance.cipher,
               getattr(instance, "auth", ""), getattr(instance, "tls_version_min", ""),
               *(instance.dns_servers or [])]
@@ -58,8 +87,8 @@ class OpenVPNService:
     
     @staticmethod
     def get_instance_dir(instance_id: str) -> Path:
-        """Get the directory for an instance."""
-        return OPENVPN_BASE_DIR / instance_id
+        """Get the directory for an instance (the id is checked: it is a path)."""
+        return OPENVPN_BASE_DIR / check_instance_id(instance_id)
     
     @staticmethod
     def get_easyrsa_dir(instance_id: str) -> Path:
@@ -457,10 +486,12 @@ class OpenVPNService:
                         remote_lans: list = None) -> bool:
         """Create CCD file for static IP assignment and optional site-to-site iroutes."""
         ccd_dir = OpenVPNService.get_ccd_dir(instance_id)
-        ccd_file = ccd_dir / client_name
 
         try:
-            ip_only = static_ip.split('/')[0]
+            # The name is the file name, the IP a directive: both checked,
+            # also for rows that come from a restored archive
+            ccd_file = ccd_dir / check_client_name(client_name)
+            ip_only = str(IPv4Address(static_ip.split('/')[0]))
             lines = [f"ifconfig-push {ip_only} 255.255.255.0\n"]
 
             # iroute tells the OpenVPN daemon to route these subnets through
@@ -483,9 +514,8 @@ class OpenVPNService:
     @staticmethod
     def delete_ccd_file(instance_id: str, client_name: str) -> bool:
         """Delete CCD file for a client."""
-        ccd_file = OpenVPNService.get_ccd_dir(instance_id) / client_name
-        
         try:
+            ccd_file = OpenVPNService.get_ccd_dir(instance_id) / check_client_name(client_name)
             if ccd_file.exists():
                 ccd_file.unlink()
                 logger.info(f"CCD file deleted: {client_name}")
@@ -849,7 +879,7 @@ class OpenVPNService:
 
     @staticmethod
     def get_client_dir(instance_id: str) -> Path:
-        return OPENVPN_CLIENT_DIR / instance_id
+        return OPENVPN_CLIENT_DIR / check_instance_id(instance_id)
 
     @staticmethod
     def parse_imported_ovpn(text: str) -> dict:
@@ -960,6 +990,10 @@ class OpenVPNService:
 
         auth_line = None
         if instance.auth_username and instance.auth_password:
+            # auth.txt is one value per line
+            for v in (instance.auth_username, instance.auth_password):
+                if any(ord(c) < 32 or ord(c) == 127 for c in v):
+                    raise ValueError("Invalid character in OpenVPN credentials")
             auth_txt = client_dir / "auth.txt"
             atomic_write(auth_txt, f"{instance.auth_username}\n{instance.auth_password}\n", mode=0o600)
             auth_line = f"auth-user-pass {auth_txt}"
@@ -1297,7 +1331,7 @@ class OpenVPNService:
 
         # ---- CLIENT MODE ----
         if direction == "client":
-            lan_ifaces = [l for l in (client_lan_interfaces or []) if l]
+            lan_ifaces = valid_ifaces(client_lan_interfaces)
 
             # INPUT: allow return traffic from the upstream VPN
             core_iptables.run_safe("filter", [
@@ -1424,7 +1458,11 @@ class OpenVPNService:
         if tunnel_mode == "split" and routes:
             for route in routes:
                 network = route.get('network') if isinstance(route, dict) else route
-                out_iface = route.get('interface') if isinstance(route, dict) and route.get('interface') else wan_interface
+                route_iface = route.get('interface') if isinstance(route, dict) else None
+                if route_iface and not valid_ifaces([route_iface]):
+                    logger.warning(f"Route {network}: invalid interface {route_iface!r}, skipped")
+                    continue
+                out_iface = route_iface or wan_interface
                 if network:
                     core_iptables.run_safe("nat", [
                         "-A", nat_chain, "-s", subnet, "-d", network, "-o", out_iface, "-j", "MASQUERADE"
@@ -1514,7 +1552,7 @@ class OpenVPNService:
                 output_interface=interface,
             )
         # Client-mode LAN interface jumps
-        for lan in (client_lan_interfaces or []):
+        for lan in valid_ifaces(client_lan_interfaces):
             core_iptables.remove_interface_jump_rule(
                 OpenVPNService.OVPN_FORWARD_CHAIN, forward_chain, "filter",
                 input_interface=lan,

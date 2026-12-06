@@ -2,9 +2,12 @@
 OpenVPN Module - on_disable Hook
 
 Executed when the module is deactivated:
-1. Stop and disable all openvpn-server@* services
+1. Stop and disable the openvpn-server@/openvpn-client@ units of MADMIN instances
 2. Remove all iptables chains (instance, group, module)
-3. Remove generated config files (server.conf, CCD)
+3. Remove the generated config files of MADMIN instances (.conf, CCD)
+
+Only what the module's own rows name is touched: OpenVPN units and files
+created outside MADMIN are left alone.
 
 Does NOT remove:
 - /etc/openvpn/server/*/pki/ directories (PKI is irrecoverable)
@@ -12,80 +15,78 @@ Does NOT remove:
 - IP forwarding sysctl config
 - apt packages
 """
+import shutil
 import subprocess
 import logging
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+SERVER_DIR = Path("/etc/openvpn/server")
+CLIENT_DIR = Path("/etc/openvpn/client")
 
-async def run():
+
+async def run(session=None):
     """on_disable hook for OpenVPN module."""
     logger.info("Running OpenVPN on_disable hook")
-    
-    # 1. Stop and disable all OpenVPN instances
-    try:
-        result = subprocess.run(
-            ["systemctl", "list-units", "--type=service", "--state=running",
-             "--plain", "--no-legend"],
-            capture_output=True,
-            text=True, timeout=30
-        )
-        for line in result.stdout.split('\n'):
-            if 'openvpn-server@' in line:
-                service = line.split()[0]
-                subprocess.run(["systemctl", "stop", service], capture_output=True, timeout=60)
-                subprocess.run(["systemctl", "disable", service], capture_output=True, timeout=60)
-                logger.info(f"Stopped and disabled service: {service}")
-    except Exception as e:
-        logger.warning(f"Error stopping services: {e}")
-    
+
+    instances = await _madmin_instances(session)
+
+    # 1. Stop and disable the MADMIN units
+    for instance_id, direction in instances:
+        service = f"openvpn-{'client' if direction == 'client' else 'server'}@{instance_id}"
+        try:
+            subprocess.run(["systemctl", "stop", service], capture_output=True, timeout=60)
+            subprocess.run(["systemctl", "disable", service], capture_output=True, timeout=60)
+            logger.info(f"Stopped and disabled service: {service}")
+        except Exception as e:
+            logger.warning(f"Error stopping {service}: {e}")
+
     # 2. Remove all OpenVPN iptables chains
     _cleanup_iptables_chains()
-    
+
     # 3. Remove generated config files but KEEP PKI
-    server_dir = Path("/etc/openvpn/server")
-    if server_dir.exists():
-        for instance_dir in server_dir.iterdir():
-            if not instance_dir.is_dir():
-                continue
-            
-            # Remove server.conf
-            server_conf = instance_dir / "server.conf"
-            if server_conf.exists():
-                try:
-                    server_conf.unlink()
-                    logger.info(f"Removed {server_conf}")
-                except Exception as e:
-                    logger.warning(f"Failed to remove {server_conf}: {e}")
-            
-            # Remove CCD directory (client-config-dir)
-            ccd_dir = instance_dir / "ccd"
-            if ccd_dir.exists():
-                try:
-                    import shutil
-                    shutil.rmtree(ccd_dir)
-                    logger.info(f"Removed CCD directory: {ccd_dir}")
-                except Exception as e:
-                    logger.warning(f"Failed to remove {ccd_dir}: {e}")
-            
-            # PKI directory is preserved intentionally
-            pki_dir = instance_dir / "pki"
-            if pki_dir.exists():
-                logger.info(f"Preserving PKI directory: {pki_dir}")
-    
-    # Remove .conf files from /etc/openvpn/ root
-    openvpn_root = Path("/etc/openvpn")
-    if openvpn_root.exists():
-        for conf_file in openvpn_root.glob("*.conf"):
+    for instance_id, direction in instances:
+        base = CLIENT_DIR if direction == "client" else SERVER_DIR
+        conf_file = base / f"{instance_id}.conf"
+        try:
+            conf_file.unlink(missing_ok=True)
+            logger.info(f"Removed config: {conf_file}")
+        except Exception as e:
+            logger.warning(f"Failed to remove {conf_file}: {e}")
+        ccd_dir = base / instance_id / "ccd"
+        if ccd_dir.is_dir() and not ccd_dir.is_symlink():
             try:
-                conf_file.unlink()
-                logger.info(f"Removed config: {conf_file}")
+                shutil.rmtree(ccd_dir)
+                logger.info(f"Removed CCD directory: {ccd_dir}")
             except Exception as e:
-                logger.warning(f"Failed to remove {conf_file}: {e}")
-    
+                logger.warning(f"Failed to remove {ccd_dir}: {e}")
+        if (base / instance_id / "pki").exists():
+            logger.info(f"Preserving PKI directory: {base / instance_id / 'pki'}")
+
     logger.info("OpenVPN on_disable complete")
     return True
+
+
+async def _madmin_instances(session) -> list:
+    """(id, direction) of the module's instances with a valid id (none without a session)."""
+    if session is None:
+        logger.warning("No DB session: OpenVPN units and files left in place")
+        return []
+    from sqlalchemy import select
+    from modules.openvpn.models import OvpnInstance
+    from modules.openvpn.service import check_instance_id
+    out = []
+    try:
+        rows = (await session.execute(select(OvpnInstance.id, OvpnInstance.direction))).all()
+        for instance_id, direction in rows:
+            try:
+                out.append((check_instance_id(instance_id), direction))
+            except (ValueError, TypeError):
+                logger.warning(f"Skipping invalid instance id {instance_id!r}")
+    except Exception as e:
+        logger.warning(f"Cannot read OpenVPN instances: {e}")
+    return out
 
 
 def _cleanup_iptables_chains():
