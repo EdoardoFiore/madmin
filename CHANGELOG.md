@@ -4,9 +4,19 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 - **patch** (1.3.1): fixes only;
 - **minor** (1.4.0): new features, or a change to a module (modules ship inside MADMIN);
-- **major**: a break of compatibility (installation layout, manager protocol v1): not planned.
+- **major**: a break of compatibility. 2.0.0 is MADMIN 2 (Ubuntu 26.04, branch `feat/madmin-2`); 1.5.x stays on Ubuntu 24.04 for fixes only.
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
+
+## [2.0.0] - 2026-12-06
+
+First version of MADMIN 2: Ubuntu 26.04, a privileged reconciler (`madmind`, Rust) under an unprivileged backend, versioned commits with confirm and rollback. Design in `docs/madmin2/architettura.md`, starting point in `docs/madmin2/preanalisi.md`. Same code as 1.5.3 otherwise.
+
+### Changed
+- `MIN_UPGRADE_FROM = "2.0.0"`: a 1.x instance does not update in place to 2.x. It is replaced by a 26.04 VM (install, restore of the 1.5.x archive, re-enroll with the manager).
+
+### Added
+- `tests/` (unit, api, frontend, e2e, fuzz) and the `ci` workflow in GitHub Actions: lint, compile, shell syntax, unit tests on Python 3.12 with the lock and on 3.14 with the newest packages. Regression tests for the 1.5.3 fixes.
 
 ## [1.5.3] - 2026-12-06
 
