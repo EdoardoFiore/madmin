@@ -8,6 +8,15 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.2.0] - 2026-12-06
+
+### Added
+- Firewall: address objects are picked with the Tabler 1.8 Combobox. The picker of group members and of the Source/Destination references in the advanced editor has search, tags and objects and groups in two sections, with the address (or the number of members) beside each name. The DNAT target object is a searchable combobox; typing a literal IP clears the object instead of the field being disabled.
+- Login page with the sidebar logo (white) above the card.
+
+### Fixed
+- Icons shown as empty boxes: Tabler Icons 3.55 splits its font into subsets by code range and only one was shipped. `update-frontend-vendor.sh` now copies every subset the stylesheet names.
+
 ## [2.1.1] - 2026-12-06
 
 ### Fixed
