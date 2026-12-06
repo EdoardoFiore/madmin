@@ -199,6 +199,17 @@ def match(rule: RuleView, flow: Flow, chain: str, topo: Topology) -> Optional[bo
     return True
 
 
+def is_local_source(flow: Flow, topo: Topology) -> bool:
+    """Sent by this machine to itself: it arrives on lo, which the built-in
+    loopback accept of MADMIN_INPUT takes before any rule."""
+    try:
+        if ipaddress.ip_address(flow.src).is_loopback:
+            return True
+    except ValueError:
+        return False
+    return flow.src in topo.local_ips
+
+
 def chain_of(flow: Flow, topo: Topology) -> str:
     """INPUT for connections to this machine (not DNATed elsewhere), else FORWARD."""
     if flow.dst in topo.local_ips and not flow.dnat:
@@ -295,13 +306,15 @@ def select_revoked(
             else:
                 decision = rule.action
             break
+        if chain == "INPUT" and is_local_source(flow, topo):
+            decision = "ACCEPT"             # the built-in loopback accept
         if decision is None:
             if chain == "FORWARD" and not flow.dnat:
                 decision = "DROP"           # the implicit deny
-            elif chain == "FORWARD":
-                decision = "uncertain"      # the port forward's accept may take it
             else:
-                decision = "ACCEPT"         # INPUT: chain policy
+                # FORWARD: the port forward's accept may take it; INPUT: a
+                # module chain (before MADMIN_INPUT) may, else the implicit deny
+                decision = "uncertain"
         if decision == "ACCEPT":
             out["kept"].append(flow)
         elif decision == "uncertain":

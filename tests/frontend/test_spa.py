@@ -82,3 +82,16 @@ def test_advanced_preview_is_code_block(app, errors):
     # objects only: no IP / CIDR mode for a new rule
     assert not app.is_visible("#rule-source-mode")
     assert not errors, errors
+
+
+def test_advanced_only_managed_tables(app, errors):
+    """2.7.0: filter (INPUT, FORWARD) and nat (PREROUTING, POSTROUTING) only."""
+    app.goto(BASE + "/#firewall/advanced")
+    app.wait_for_selector("#table-filter")
+    tables = app.eval_on_selector_all("input[name='fw-table']", "els => els.map(e => e.value)")
+    assert tables == ["filter", "nat"], tables
+    app.click("#btn-add-rule")
+    app.wait_for_selector("#rule-modal.show")
+    chains = app.eval_on_selector_all("#rule-chain option", "els => els.map(e => e.value)")
+    assert "OUTPUT" not in chains, chains
+    assert not errors, errors

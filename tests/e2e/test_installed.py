@@ -157,6 +157,50 @@ def test_imported_written_address_becomes_object(token):
     request("DELETE", f"/api/firewall/addresses/{obj['id']}", token=token)
 
 
+def test_input_builtins():
+    """MADMIN_INPUT: established, loopback, ..., implicit drop; the app always reaches itself."""
+    lines = [l for l in sh("iptables", "-S", "MADMIN_INPUT").stdout.splitlines() if l.startswith("-A")]
+    assert "MADMIN_BUILTIN_ESTABLISHED" in lines[0], lines
+    assert "-i lo" in lines[1] and "MADMIN_BUILTIN_LOOPBACK" in lines[1] and lines[1].endswith("-j ACCEPT"), lines
+    assert "MADMIN_INPUT_IMPLICIT_DENY" in lines[-1] and lines[-1].endswith("-j DROP"), lines
+    # the defaults no longer carry a loopback rule or a final DROP of their own
+    assert sum("-i lo" in l for l in lines) == 1, lines
+
+
+def test_input_rules_listing(token):
+    status, rules = request("GET", "/api/firewall/rules?chain=INPUT", token=token)
+    assert status == 200, rules
+    assert rules[-1]["id"] == "auto-input-implicit-deny", rules[-1]
+    assert not any(r.get("in_interface") == "lo" for r in rules), rules
+
+
+@pytest.mark.parametrize("table,chain,action", [
+    ("filter", "OUTPUT", "ACCEPT"), ("nat", "OUTPUT", "DNAT"),
+    ("mangle", "PREROUTING", "ACCEPT"), ("raw", "PREROUTING", "NOTRACK"),
+])
+def test_retired_chains_refused(token, table, chain, action):
+    status, out = request("POST", "/api/firewall/rules", {
+        "table_name": table, "chain": chain, "action": action, "protocol": "tcp", "port": "9999",
+        "to_destination": "10.0.0.1" if action == "DNAT" else None,
+    }, token=token)
+    assert status in (400, 422), out
+
+
+def test_retired_chains_absent():
+    for table, chain in (("filter", "MADMIN_OUTPUT"), ("nat", "MADMIN_OUTPUT_NAT"),
+                         ("mangle", "MADMIN_PREROUTING_MANGLE"), ("raw", "MADMIN_PREROUTING_RAW")):
+        saved = sh("iptables-save", "-t", table).stdout
+        assert chain not in saved, (table, chain)
+
+
+def test_trace_loopback_and_implicit_drop(token):
+    status, out = request("POST", "/api/firewall/trace", {
+        "protocol": "tcp", "source": "127.0.0.1", "destination": "127.0.0.1", "dport": 5432,
+    }, token=token)
+    assert status == 200, out
+    assert out["decision"] == {"auto": "loopback", "action": "ACCEPT"}, out
+
+
 def test_config_versions(token):
     """Every change that reaches the firewall is a numbered version, with its author."""
     status, out = request("GET", "/api/config/versions?limit=500", token=token)

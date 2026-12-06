@@ -479,7 +479,7 @@ async def _import_plain_archive(session: AsyncSession, archive_path: str) -> dic
         # 2b. Firewall rules
         firewall_file = os.path.join(core_path, "firewall.json")
         if os.path.exists(firewall_file):
-            count, fw_warnings = await _import_firewall_rules(session, firewall_file)
+            count, fw_warnings = await _import_firewall_rules(session, firewall_file, source_version)
             result["firewall_rules_imported"] = count
             result["warnings"].extend(fw_warnings)
             logger.info(f"Imported {count} firewall rules")
@@ -1464,7 +1464,7 @@ async def _import_forward_sections(session: AsyncSession, sections_file: str) ->
     await session.flush()
 
 
-async def _import_firewall_rules(session: AsyncSession, firewall_file: str) -> tuple:
+async def _import_firewall_rules(session: AsyncSession, firewall_file: str, source_version: str = "") -> tuple:
     """Import firewall rules. Replaces all existing rules and their address refs.
 
     Resolves source_refs/destination_refs (by name) against the already-imported
@@ -1596,6 +1596,10 @@ async def _import_firewall_rules(session: AsyncSession, firewall_file: str) -> t
         for i, (_, _, rule) in enumerate(items):
             rule.order = i
     await session.flush()
+
+    # Archives from before 2.7.0: retired chains, INPUT loopback / final DROP
+    from core.firewall.surface import before_surface, normalize
+    warnings.extend(await normalize(session, legacy_input=before_surface(source_version)))
 
     return count, warnings
 

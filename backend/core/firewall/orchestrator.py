@@ -2,7 +2,7 @@
 MADMIN Firewall Orchestrator
 
 High-level firewall management that coordinates:
-- Core MADMIN chains (MADMIN_INPUT, MADMIN_OUTPUT, MADMIN_FORWARD)
+- Core MADMIN chains (MADMIN_INPUT, MADMIN_FORWARD, nat PREROUTING/POSTROUTING; see surface.py)
 - Module chains with priority-based ordering
 - Rule application from database
 """
@@ -23,7 +23,7 @@ from .models import (
     AddressObject, AddressGroup, AddressGroupMember, FirewallRuleAddress,
     RuleCounter, ForwardSection, RuleTrafficSample, NatPool,
 )
-from . import iptables, addresses, natpool
+from . import iptables, addresses, natpool, surface
 from core.concurrency import resource_lock, spawn_background
 from core.timeutil import utcnow
 
@@ -1329,6 +1329,11 @@ class FirewallOrchestrator:
         # companion (FORWARD/INPUT/hairpin/NAT) is derived from a skipped rule.
         usable = []
         for rule in rules:
+            if not surface.is_managed(rule.table_name, rule.chain):
+                # Retired chain (2.7.0): step 0003 disables these; one left
+                # enabled (an old archive, a direct DB edit) is never applied
+                logger.error(f"Firewall rule {rule.id} skipped: {rule.table_name}/{rule.chain} is not managed")
+                continue
             chain = iptables.get_madmin_chain(rule.table_name, rule.chain) or iptables.MADMIN_FORWARD_CHAIN
             try:
                 _restore_line(chain, rule, eff_map, dnat_targets.get(rule.id), pools)
@@ -1349,6 +1354,12 @@ class FirewallOrchestrator:
                     lines.append(
                         f"-A {madmin_chain} -m conntrack --ctstate ESTABLISHED,RELATED"
                         f" -j ACCEPT -m comment --comment MADMIN_BUILTIN_ESTABLISHED"
+                    )
+                # The application talks to itself over localhost: never
+                # subject to a rule (surface.py)
+                if table == "filter" and parent_chain == "INPUT":
+                    lines.append(
+                        f"-A {madmin_chain} -i lo -m comment --comment {surface.LOOPBACK_COMMENT} -j ACCEPT"
                     )
                 chain_rules[table][madmin_chain] = lines
 
@@ -1640,6 +1651,12 @@ class FirewallOrchestrator:
         chain_rules["filter"][iptables.MADMIN_FORWARD_CHAIN].append(
             f"-A {iptables.MADMIN_FORWARD_CHAIN}"
             f" -m comment --comment {IMPLICIT_DENY_COMMENT} -j DROP"
+        )
+        # ... and the always-last INPUT drop: what the admin did not open on
+        # the machine itself (module chains run before MADMIN_INPUT)
+        chain_rules["filter"][iptables.MADMIN_INPUT_CHAIN].append(
+            f"-A {iptables.MADMIN_INPUT_CHAIN}"
+            f" -m comment --comment {surface.INPUT_DENY_COMMENT} -j DROP"
         )
 
         return chain_rules, subchain_map, rules, topo

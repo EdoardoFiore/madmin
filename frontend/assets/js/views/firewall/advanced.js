@@ -51,16 +51,15 @@ const ALL_COLUMNS = {
 const DEFAULT_COLUMNS = {
     filter: ['protocol', 'source', 'destination', 'port', 'state', 'in_interface', 'out_interface', 'policy_nat', 'comment'],
     nat: ['protocol', 'source', 'destination', 'port', 'in_interface', 'out_interface', 'to_destination', 'to_source', 'comment'],
-    mangle: ['protocol', 'source', 'destination', 'port', 'state', 'in_interface', 'out_interface', 'comment'],
-    raw: ['protocol', 'source', 'destination', 'port', 'state', 'in_interface', 'out_interface', 'comment']
 };
 
-// Table definitions with their chains
+// Table definitions with their chains: only the managed ones (backend
+// surface.MANAGED_CHAINS; filter OUTPUT, nat OUTPUT, mangle and raw were
+// retired in 2.7.0). INPUT is the reachability of the machine itself; its
+// loopback accept and final drop are the engine's.
 const TABLES = {
-    filter: { label: 'Filter', chains: ['INPUT', 'OUTPUT', 'FORWARD'], icon: 'shield' },
-    nat: { label: 'NAT', chains: ['PREROUTING', 'POSTROUTING', 'OUTPUT'], icon: 'arrows-exchange' },
-    mangle: { label: 'Mangle', chains: ['PREROUTING', 'INPUT', 'FORWARD', 'OUTPUT', 'POSTROUTING'], icon: 'adjustments' },
-    raw: { label: 'Raw', chains: ['PREROUTING', 'OUTPUT'], icon: 'bolt' }
+    filter: { label: 'Filter', chains: ['INPUT', 'FORWARD'], icon: 'shield' },
+    nat: { label: 'NAT', chains: ['PREROUTING', 'POSTROUTING'], icon: 'arrows-exchange' },
 };
 
 // Actions available per table, mirrors the backend _TABLE_ACTIONS. No
@@ -69,8 +68,6 @@ const TABLES = {
 const TABLE_ACTIONS = {
     filter: ['ACCEPT', 'DROP', 'REJECT', 'LOG', 'RETURN'],
     nat: ['SNAT', 'DNAT', 'MASQUERADE', 'REDIRECT', 'ACCEPT', 'RETURN'],
-    mangle: ['ACCEPT', 'RETURN'],
-    raw: ['NOTRACK', 'ACCEPT', 'RETURN']
 };
 
 /**
@@ -796,7 +793,7 @@ function renderChainTabs() {
  */
 function updateModalChains(table) {
     const chainSelect = document.getElementById('rule-chain');
-    const chains = TABLES[table].chains;
+    const chains = (TABLES[table] || TABLES.filter).chains;
     chainSelect.innerHTML = chains.map(c => `<option value="${c}">${c}</option>`).join('');
 }
 

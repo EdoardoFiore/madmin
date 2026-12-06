@@ -44,6 +44,8 @@ Gli aggiornamenti automatici dei dati (set FQDN/geo) sono operazioni sui dati. N
 
 - **Firewall**:
   - `table inet madmin` caricata via libnftables (FFI, JSON) in una sola transazione;
+  - solo quattro hook gestiti (dalla 2.7.0): input (raggiungibilità della macchina), forward (policy), prerouting dnat (port forward), postrouting snat; niente output, mangle o raw;
+  - input: established/related e loopback del motore in cima, drop implicito in fondo, così l'applicazione raggiunge sempre sé stessa;
   - set e verdict map, contatori nominati persistenti;
   - priorità equivalenti a quelle di iptables (raw −300 … srcnat 100), così la semantica attuale resta invariata;
   - policy IPv6 esplicita (ICMPv6 ND/RA);

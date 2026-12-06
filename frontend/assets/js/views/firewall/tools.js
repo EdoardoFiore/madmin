@@ -223,7 +223,7 @@ export async function openPreview() {
                 content.innerHTML = `<div class="text-muted">${t('firewall.preview.noLines')}</div>`;
                 return;
             }
-            // One tab per iptables table (filter, nat, mangle, raw), each with
+            // One tab per iptables table (filter, nat), each with
             // its own copy button; the text filter applies to the active tab.
             content.innerHTML = `
                 <ul class="nav nav-tabs mb-2" role="tablist">

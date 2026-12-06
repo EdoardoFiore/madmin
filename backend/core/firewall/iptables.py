@@ -170,10 +170,10 @@ def read_rule_counters() -> Dict[str, Tuple[int, int]]:
 
 # Extended mapping: (logical_chain, table) -> MADMIN chain name
 # This allows rules to specify table_name and chain, and we route to correct MADMIN chain
+# Managed chains only (core.firewall.surface.MANAGED_CHAINS).
 CHAIN_MAP: Dict[str, Dict[str, str]] = {
     "filter": {
         "INPUT": MADMIN_INPUT_CHAIN,
-        "OUTPUT": MADMIN_OUTPUT_CHAIN,
         "FORWARD": MADMIN_FORWARD_CHAIN,
         # GW_EXCEPTIONS is a virtual key (not a real iptables parent chain).
         # Rules with chain="GW_EXCEPTIONS" are routed to MADMIN_GW_EXCEPTS by apply_rules().
@@ -182,9 +182,15 @@ CHAIN_MAP: Dict[str, Dict[str, str]] = {
     },
     "nat": {
         "PREROUTING": MADMIN_PREROUTING_NAT_CHAIN,
-        "OUTPUT": MADMIN_OUTPUT_NAT_CHAIN,
         "POSTROUTING": MADMIN_POSTROUTING_NAT_CHAIN,
     },
+}
+
+# Retired in 2.7.0: their jumps and chains are removed at startup
+# (retire_chains), their rules are disabled (schema step 0003).
+RETIRED_CHAIN_MAP: Dict[str, Dict[str, str]] = {
+    "filter": {"OUTPUT": MADMIN_OUTPUT_CHAIN},
+    "nat": {"OUTPUT": MADMIN_OUTPUT_NAT_CHAIN},
     "mangle": {
         "PREROUTING": MADMIN_PREROUTING_MANGLE_CHAIN,
         "INPUT": MADMIN_INPUT_MANGLE_CHAIN,
@@ -1392,19 +1398,38 @@ def build_gateway_protect_lines(
     return lines
 
 
+def retire_chains() -> int:
+    """Remove the retired MADMIN chains and every jump to them (idempotent).
+    Returns how many chains were removed."""
+    if settings.mock_iptables:
+        return 0
+    removed = 0
+    for table, chains in RETIRED_CHAIN_MAP.items():
+        for parent_chain, madmin_chain in chains.items():
+            if not chain_exists(madmin_chain, table):
+                continue
+            purge_jumps_to(parent_chain, madmin_chain, table)
+            if delete_chain(madmin_chain, table):
+                removed += 1
+                logger.info(f"Retired chain {madmin_chain} removed from {table}/{parent_chain}")
+            else:
+                logger.warning(f"Retired chain {madmin_chain} ({table}) could not be removed")
+    return removed
+
+
 def initialize_core_chains() -> bool:
     """
     Initialize all MADMIN core chains across all tables.
     
     Creates chains for:
-    - filter: MADMIN_INPUT, MADMIN_OUTPUT, MADMIN_FORWARD
-    - nat: MADMIN_PREROUTING, MADMIN_OUTPUT_NAT, MADMIN_POSTROUTING
-    - mangle: MADMIN_*_MANGLE for all 5 chains
-    - raw: MADMIN_PREROUTING_RAW, MADMIN_OUTPUT_RAW
+    - filter: MADMIN_INPUT, MADMIN_FORWARD
+    - nat: MADMIN_PREROUTING, MADMIN_POSTROUTING
+    (the retired ones are removed first: retire_chains)
     
     And sets up jump rules from each parent chain to its MADMIN chain.
     """
     logger.info("Initializing MADMIN core firewall chains for all tables...")
+    retire_chains()
     success = True
 
     # Built-in iptables parent chains — only these have real jump rules from parent
@@ -1444,8 +1469,6 @@ def initialize_core_chains() -> bool:
         logger.info("All MADMIN core chains initialized successfully")
         logger.info(f"  filter: {list(CHAIN_MAP['filter'].values())}")
         logger.info(f"  nat: {list(CHAIN_MAP['nat'].values())}")
-        logger.info(f"  mangle: {list(CHAIN_MAP['mangle'].values())}")
-        logger.info(f"  raw: {list(CHAIN_MAP['raw'].values())}")
     else:
         logger.warning("Some MADMIN chains failed to initialize")
     

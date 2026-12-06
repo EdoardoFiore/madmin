@@ -22,10 +22,10 @@ export const MANAGED_NAT_SENTINEL = 'MADMIN_MANAGED_LAN_NAT';
 // sync with the backend — a mismatch either blocks a rule the engine accepts
 // or lets through one it will reject on apply.
 export const IN_IFACE_VALID_CHAINS = ['PREROUTING', 'INPUT', 'FORWARD'];
-export const OUT_IFACE_VALID_CHAINS = ['POSTROUTING', 'OUTPUT', 'FORWARD'];
+export const OUT_IFACE_VALID_CHAINS = ['POSTROUTING', 'FORWARD'];
 export const NAT_ACTION_VALID_CHAINS = {
-    DNAT: ['PREROUTING', 'OUTPUT'],
-    REDIRECT: ['PREROUTING', 'OUTPUT'],
+    DNAT: ['PREROUTING'],
+    REDIRECT: ['PREROUTING'],
     SNAT: ['POSTROUTING'],
     MASQUERADE: ['POSTROUTING'],
 };
@@ -33,10 +33,8 @@ export const NAT_ACTION_VALID_CHAINS = {
 // Valid chains per table, mirrors the backend _TABLE_CHAINS
 // (GW_EXCEPTIONS is the virtual filter chain).
 export const TABLE_CHAINS = {
-    filter: ['INPUT', 'OUTPUT', 'FORWARD', 'GW_EXCEPTIONS'],
-    nat: ['PREROUTING', 'POSTROUTING', 'OUTPUT'],
-    mangle: ['PREROUTING', 'INPUT', 'FORWARD', 'OUTPUT', 'POSTROUTING'],
-    raw: ['PREROUTING', 'OUTPUT'],
+    filter: ['INPUT', 'FORWARD', 'GW_EXCEPTIONS'],
+    nat: ['PREROUTING', 'POSTROUTING'],
 };
 
 // Common service presets for the editor's quick service picker.

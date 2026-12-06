@@ -521,6 +521,7 @@
             "decidedBy": "decided by rule {rule} ({action})",
             "auto_dnat_companion": "accepted by the port forward's automatic rule",
             "auto_implicit_deny": "no rule matches: implicit deny",
+            "auto_loopback": "the machine's traffic to itself (loopback): always accepted",
             "auto_chain_policy": "no MADMIN rule matches: the chain policy applies",
             "match": "match",
             "unknown": "uncertain",

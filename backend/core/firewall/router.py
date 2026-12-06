@@ -61,7 +61,7 @@ from .orchestrator import (
 from .iptables import IptablesError
 from . import flowmatch
 from .protected_ports import validate_protected_port_collision, port_specs_overlap
-from . import addresses, geoip, natpool
+from . import addresses, geoip, natpool, surface
 from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
@@ -75,28 +75,21 @@ router = APIRouter(prefix="/api/firewall", tags=["Firewall"])
 # Denylist applicata DOPO la validazione table/chain/action: blocca solo le
 # combinazioni note-incompatibili, lasciando passare quelle non elencate.
 _IN_IFACE_VALID = {"PREROUTING", "INPUT", "FORWARD"}
-_OUT_IFACE_VALID = {"POSTROUTING", "OUTPUT", "FORWARD"}
+_OUT_IFACE_VALID = {"POSTROUTING", "FORWARD"}
 _NAT_TARGET_HOOK = {
-    "DNAT": {"PREROUTING", "OUTPUT"},
-    "REDIRECT": {"PREROUTING", "OUTPUT"},
+    "DNAT": {"PREROUTING"},
+    "REDIRECT": {"PREROUTING"},
     "SNAT": {"POSTROUTING"},
     "MASQUERADE": {"POSTROUTING"},
 }
 
 # Chain e azioni valide per tabella (GW_EXCEPTIONS è la chain virtuale filter).
-_TABLE_CHAINS = {
-    "filter": ("INPUT", "OUTPUT", "FORWARD", "GW_EXCEPTIONS"),
-    "nat": ("PREROUTING", "POSTROUTING", "OUTPUT"),
-    "mangle": ("PREROUTING", "INPUT", "FORWARD", "OUTPUT", "POSTROUTING"),
-    "raw": ("PREROUTING", "OUTPUT"),
-}
+# Solo le catene gestite (surface.MANAGED_CHAINS): filter OUTPUT, nat OUTPUT,
+# mangle e raw sono state ritirate nella 2.7.0.
+_TABLE_CHAINS = surface.MANAGED_CHAINS
 _TABLE_ACTIONS = {
     "filter": ("ACCEPT", "DROP", "REJECT", "LOG", "RETURN"),
     "nat": ("SNAT", "DNAT", "MASQUERADE", "REDIRECT", "ACCEPT", "RETURN"),
-    # No MARK/TOS/TTL: the rule model has no field for their value and
-    # iptables-restore rejects them without one (see build_rule_args)
-    "mangle": ("ACCEPT", "RETURN"),
-    "raw": ("NOTRACK", "ACCEPT", "RETURN"),
 }
 
 # Fields the duplicate port-forward check depends on (enabled included: re-
@@ -423,7 +416,7 @@ def _validate_rule_constraints(table: str, chain: str, action: str,
         raise HTTPException(
             status_code=400,
             detail=f"Interfaccia di uscita (-o) non valida nella catena {chain}: "
-                   f"disponibile solo in POSTROUTING, OUTPUT, FORWARD."
+                   f"disponibile solo in POSTROUTING, FORWARD."
         )
     if action in _NAT_TARGET_HOOK and chain not in _NAT_TARGET_HOOK[action]:
         raise HTTPException(
@@ -813,16 +806,18 @@ def _auto_input_response(rule, fields: dict, label: str) -> MachineFirewallRuleR
     )
 
 
-def _implicit_deny_response() -> MachineFirewallRuleResponse:
+def _implicit_deny_response(chain: str = "FORWARD") -> MachineFirewallRuleResponse:
     """
-    Read-only synthetic row for the always-last FORWARD implicit deny appended
-    by apply_rules(). Informational only: not a DB rule, cannot be edited (the
-    'auto-' id prefix locks it in both views).
+    Read-only synthetic row for the always-last FORWARD / INPUT implicit deny
+    appended by apply_rules(). Informational only: not a DB rule, cannot be
+    edited (the 'auto-' id prefix locks it in both views). The INPUT loopback
+    accept is not listed: it is the application's own, nothing to decide on.
     """
     now = utcnow()
+    is_input = chain == "INPUT"
     return MachineFirewallRuleResponse(
-        id="auto-implicit-deny",
-        chain="FORWARD",
+        id="auto-input-implicit-deny" if is_input else "auto-implicit-deny",
+        chain=chain,
         action="DROP",
         protocol=None,
         source=None,
@@ -839,7 +834,7 @@ def _implicit_deny_response() -> MachineFirewallRuleResponse:
         log_prefix=None,
         log_level=None,
         reject_with=None,
-        comment=IMPLICIT_DENY_COMMENT,
+        comment=surface.INPUT_DENY_COMMENT if is_input else IMPLICIT_DENY_COMMENT,
         table_name="filter",
         order=999_999,  # always last
         enabled=True,
@@ -993,6 +988,8 @@ async def list_rules(
         )
         responses.append(_implicit_deny_response())
         _annotate_blocked_forwards(responses)
+    if chain in (None, "INPUT"):
+        responses.append(_implicit_deny_response("INPUT"))
     for r, resp in zip(rules, responses):
         if (r.table_name == "nat" and r.chain == "PREROUTING" and r.action in ("DNAT", "REDIRECT")
                 and not port_forward_scoped(r.in_interface, r.destination, bool(resp.destination_refs))):
@@ -1650,7 +1647,10 @@ async def trace_packet(
     seq = await _seq_map(session, chain)
     steps = []
     decision = None
-    for view in await _rule_views(session, chain):
+    if chain == "INPUT" and flowmatch.is_local_source(flow, ttopo):
+        # The built-in loopback accept, before every rule (surface.py)
+        decision = {"auto": "loopback", "action": "ACCEPT"}
+    for view in ([] if decision else await _rule_views(session, chain)):
         m = flowmatch.match(view, flow, chain, ttopo)
         steps.append({"rule_id": view.id, "seq": seq.get(view.id), "action": view.action,
                       "result": "match" if m else ("unknown" if m is None else "no")})
@@ -1662,10 +1662,10 @@ async def trace_packet(
     if decision is None:
         if chain == "FORWARD" and dnat and dnat["action"] == "DNAT":
             decision = {"auto": "dnat_companion", "action": "ACCEPT"}
-        elif chain == "FORWARD":
-            decision = {"auto": "implicit_deny", "action": "DROP"}
         else:
-            decision = {"auto": "chain_policy", "action": "ACCEPT"}
+            # FORWARD and INPUT both end with the engine's implicit deny
+            # (module chains, before MADMIN_INPUT, may have accepted first)
+            decision = {"auto": "implicit_deny", "action": "DROP"}
     snat = None
     if chain == "FORWARD" and decision["action"] == "ACCEPT":
         snat = await _trace_snat(session, flow, ttopo, decision)

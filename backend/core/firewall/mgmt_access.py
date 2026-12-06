@@ -1,7 +1,7 @@
 """
 Firewall side of a management-port change.
 
-INPUT ends with an ordinary DROP rule (defaults.py), so moving nginx to a new
+INPUT ends with the engine's implicit DROP (surface.py), so moving nginx to a new
 port without a rule that accepts it locks the admin out. The Settings page
 lists the INPUT rules that open the current port; the chosen ones are cloned
 for the new port at the top of INPUT before nginx moves, and the old ones are
