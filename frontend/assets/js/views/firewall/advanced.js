@@ -6,11 +6,11 @@
  */
 
 import { apiGet, apiPost, apiPatch, apiDelete, apiPut, apiFetch } from '../../api.js';
-import { showToast, confirmDialog, actionBadge, emptyState, escapeHtml } from '../../utils.js';
+import { showToast, confirmDialog, actionBadge, emptyState, escapeHtml, codeBlock } from '../../utils.js';
 import { setPageActions, checkPermission } from '../../app.js';
 import { t } from '../../i18n.js';
 import { combobox } from '../../combobox.js';
-import { buildAddressPicker } from './addresses.js';
+import { buildAddressPicker, rulePickerItems, objectPickerItem } from './addresses.js';
 import { MANAGED_NAT_SENTINEL, validateRuleConstraints, groupBySections, terminateSessions, closeRevokedSessions, shadowBadge, natBadge, portForwardWarnings,
     natChanged } from './shared.js';
 import { loadInterfaces, natSourceOptions, natSourcePayload } from './interfaces.js';
@@ -369,10 +369,7 @@ export async function render(container) {
                                 <!-- iptables Preview -->
                                 <div class="col-12">
                                     <label class="form-label">${t('firewall.iptablesPreview')}</label>
-                                    <pre class="bg-dark text-success p-3 rounded" id="iptables-preview" 
-                                         style="font-family: monospace; font-size: 0.85rem; overflow-x: auto;">
-iptables -t filter -A INPUT -j ACCEPT
-                                    </pre>
+                                    ${codeBlock({ id: 'iptables-preview', title: 'iptables', lang: 'shell', wrap: true })}
                                 </div>
                             </div>
                             <div class="field-drop-info mt-3" style="display:none">
@@ -1530,6 +1527,9 @@ function applyFieldMode(field, mode) {
     const isRefs = mode === 'refs';
     input.style.display   = isRefs ? 'none' : '';
     picker.style.display  = isRefs ? ''     : 'none';
+    // Objects only: the IP / CIDR mode is there just for rules written with a literal
+    const literalAllowed = !document.querySelector(`#rule-${field}-mode option[value="ip"]`)?.hidden;
+    input.closest('.input-group').style.display = isRefs && !literalAllowed ? 'none' : '';
 }
 
 /**
@@ -1540,34 +1540,24 @@ function mountDirectionPicker(field, selectedRefs) {
     const container = document.getElementById(`rule-${field}-picker`);
     if (!container) return;
 
-    const items = [
-        ...addressObjects.map(o => ({
-            id:          `obj:${o.id}`,
-            label:       o.name,
-            subtitle:    o.type,
-            icon:        o.type,
-            kind:        'object',
-            value:       o.value,
-            resolved_ips: o.resolved_ips,
-        })),
-        ...addressGroups.map(g => ({
-            id:      `grp:${g.id}`,
-            label:   g.name,
-            subtitle: 'gruppo',
-            icon:    'group',
-            kind:    'group',
-            members: (g.members || []).map(m => {
-                const obj = m.object_id ? addressObjects.find(o => o.id === m.object_id) : null;
-                return { ...m, value: obj?.value, resolved_ips: obj?.resolved_ips };
-            }),
-        })),
-    ];
-
+    const items = rulePickerItems(addressObjects, addressGroups);
     const preselected = new Set(
         (selectedRefs || []).map(r => r.object_id ? `obj:${r.object_id}` : `grp:${r.group_id}`)
     );
 
-    _pickerGet[field] = buildAddressPicker(container, items, preselected, updateIptablesPreview);
+    _pickerGet[field] = buildAddressPicker(container, items, preselected, updateIptablesPreview, {
+        placeholder: t('firewall.editor.addrAny'),
+        create: {
+            // a rule written with a literal address: offer it as the new object's value
+            prefill: () => document.getElementById(`rule-${field}`)?.value.trim() || '',
+            toItem: (obj) => objectPickerItem(obj, 'obj:'),
+            onCreated: (obj, item) => {
+                addressObjects.push(obj);
+                const other = field === 'source' ? 'destination' : 'source';
+                _pickerGet[other]?.add(item, false);
+            },
+        },
+    });
 }
 
 /**
@@ -1594,15 +1584,21 @@ function setDirectionFromRule(field, rule) {
     const input   = document.getElementById(`rule-${field}`);
     const refs    = rule ? rule[`${field}_refs`] : null;
     if (refs && refs.length) {
+        const ipOpt = modeSel?.querySelector('option[value="ip"]');
+        if (ipOpt) ipOpt.hidden = true;
         if (modeSel) modeSel.value = 'refs';
         if (input)   input.value  = '';
         mountDirectionPicker(field, refs);
         applyFieldMode(field, 'refs');
     } else {
-        if (modeSel) modeSel.value = 'ip';
-        if (input)   input.value  = (rule && rule[field]) || '';
+        // A literal is kept as it is (legacy rule); new rules use objects only
+        const literal = (rule && rule[field]) || '';
+        const ipOpt = modeSel?.querySelector('option[value="ip"]');
+        if (ipOpt) ipOpt.hidden = !literal;
+        if (modeSel) modeSel.value = literal ? 'ip' : 'refs';
+        if (input)   input.value  = literal;
         mountDirectionPicker(field, []);
-        applyFieldMode(field, 'ip');
+        applyFieldMode(field, literal ? 'ip' : 'refs');
     }
 }
 

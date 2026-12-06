@@ -5,7 +5,7 @@
  * no unsaved state, so clicking outside or Esc simply closes them.
  */
 import { apiGet, apiPost } from '../../api.js';
-import { showToast, escapeHtml, actionBadge, copyButton } from '../../utils.js';
+import { showToast, escapeHtml, actionBadge, codeBlock } from '../../utils.js';
 import { t } from '../../i18n.js';
 import { loadInterfaces, interfaceSelect } from './interfaces.js';
 
@@ -238,9 +238,8 @@ export async function openPreview() {
                 <input type="search" class="form-control mb-2" id="pv-filter" placeholder="${escapeHtml(t('firewall.preview.filter'))}">
                 <div class="tab-content">
                     ${tables.map((tb, i) => `
-                    <div class="tab-pane position-relative ${i === 0 ? 'active show' : ''}" id="pv-tab-${escapeHtml(tb.table)}" role="tabpanel">
-                        <div class="position-absolute top-0 end-0 m-2">${copyButton(`#pv-text-${tb.table}`, 'btn btn-icon btn-sm btn-dark')}</div>
-                        <pre class="small pe-5" id="pv-text-${escapeHtml(tb.table)}" style="white-space:pre-wrap;word-break:break-all"></pre>
+                    <div class="tab-pane ${i === 0 ? 'active show' : ''}" id="pv-tab-${escapeHtml(tb.table)}" role="tabpanel">
+                        ${codeBlock({ id: `pv-text-${tb.table}`, title: `iptables-restore · ${tb.table}`, lang: 'iptables', scroll: '65vh', wrap: true })}
                     </div>`).join('')}
                 </div>`;
             const filterInput = content.querySelector('#pv-filter');

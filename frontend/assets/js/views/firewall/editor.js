@@ -1,8 +1,8 @@
 /**
  * MADMIN - Firewall rule editor (side panel)
  *
- * FortiGate-style editor in a wide right-hand offcanvas over the rule list,
- * with the "Select Entries" panel as its right column. Clicking outside or
+ * FortiGate-style editor in a right-hand offcanvas over the rule list.
+ * Clicking outside or
  * Esc closes it when nothing changed and asks for confirmation otherwise;
  * onClose runs once it is gone. Two curated modes:
  *   policy      -> filter/FORWARD ACCEPT|DROP with optional NAT (policy_nat),
@@ -11,10 +11,10 @@
  *   portforward -> nat/PREROUTING DNAT
  * Outbound NAT has no mode of its own: it belongs to the policies.
  *
- * Source/Destination are combined fields: type a CIDR/IP (Enter) or pick/create
- * address objects via the entries panel. Mapping to the backend: a single typed
- * literal with no refs uses the rule's source/destination column; otherwise each
- * literal is materialised as an address object and everything goes through refs.
+ * Source/Destination take address objects and groups only (Tabler Combobox);
+ * a missing object is created from a modal stacked on the panel. A legacy rule
+ * with a written address keeps it until saved, when it becomes an object: the
+ * rule's source/destination columns are always null from this editor.
  */
 import { apiGet, apiPost, apiPatch, apiDelete } from '../../api.js';
 import { showToast, escapeHtml, confirmDialog } from '../../utils.js';
@@ -24,7 +24,8 @@ import { combobox } from '../../combobox.js';
 import { loadInterfaces, interfaceSelect, cachedInterfaces, natSourceOptions, natSourceValue, natSourcePayload } from './interfaces.js';
 import { SERVICE_PRESETS, validateRuleConstraints, isLockedForMode, terminateSessions, closeRevokedSessions,
     natChanged } from './shared.js';
-import { createEntriesPanel } from './entries-panel.js';
+import { buildAddressPicker, rulePickerItems, objectPickerItem } from './addresses.js';
+import { openObjectCreate } from './object-create.js';
 
 let st = null;   // editor state
 
@@ -59,13 +60,14 @@ export async function openEditor({ container, mode, rule = null, duplicate = fal
         origAction: rule?.action || null,
         objects: [], groups: [], pools: [],
         duplicate, natTouched: false,
-        activeField: null,
-        panel: null,
         dirty: false,
+        // initial: composite ids ('obj:<id>' | 'grp:<id>') to preselect;
+        // literals: addresses written in a legacy rule, made objects on save
         fields: {
-            source: { refs: new Set(), literals: [] },
-            destination: { refs: new Set(), literals: [] },
+            source: { initial: new Set(), literals: [] },
+            destination: { initial: new Set(), literals: [] },
         },
+        pickers: {},
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     setNavigationGuard(() => !st?.dirty || confirmUnsaved());
@@ -168,7 +170,7 @@ function seedDirection(field, rule) {
     if (!rule) return;
     const refs = rule[`${field}_refs`] || [];
     if (refs.length) {
-        refs.forEach(r => st.fields[field].refs.add(r.object_id ? `obj:${r.object_id}` : `grp:${r.group_id}`));
+        refs.forEach(r => st.fields[field].initial.add(r.object_id ? `obj:${r.object_id}` : `grp:${r.group_id}`));
     } else if (rule[field]) {
         st.fields[field].literals.push(rule[field]);
     }
@@ -191,17 +193,7 @@ function renderLayout(rule, duplicate) {
             <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="${escapeHtml(t('common.cancel'))}"></button>
         </div>
         <div class="offcanvas-body">
-            <div class="row g-4">
-                <div class="col-lg-7">
-                    <div id="ed-form" class="row g-3">${formFields(rule)}</div>
-                </div>
-                <div class="col-lg-5 fw-editor-entries">
-                    <div class="text-uppercase text-muted small fw-bold mb-2">
-                        <i class="ti ti-box me-1"></i>${t('firewall.entries.title')}
-                    </div>
-                    <div id="ed-entries"></div>
-                </div>
-            </div>
+            <div id="ed-form" class="row g-3">${formFields(rule)}</div>
         </div>
         <div class="border-top p-3 d-flex justify-content-end gap-2">
             <button class="btn btn-link" id="ed-cancel">${t('common.cancel')}</button>
@@ -209,9 +201,7 @@ function renderLayout(rule, duplicate) {
         </div>`;
 
     bindForm();
-    mountEntriesPanel();
-    renderChips('source');
-    renderChips('destination');
+    mountAddressPickers();
     updateIfaceExclusion();
     updatePortVisibility();
 }
@@ -220,13 +210,8 @@ function addrFieldHtml(field, label, hint = null) {
     return `
         <div class="col-12">
             <label class="form-label">${label}</label>
-            <div class="form-control fw-addr-field d-flex flex-wrap align-items-center gap-1"
-                 data-field="${field}" style="min-height:38px;cursor:text;height:auto">
-                <span class="fw-chips d-flex flex-wrap gap-1"></span>
-                <input type="text" class="fw-addr-input border-0 flex-grow-1"
-                       style="outline:none;min-width:120px;background:transparent"
-                       placeholder="${t('firewall.editor.addrPlaceholder')}">
-            </div>
+            <div class="ed-addr-picker" data-field="${field}"></div>
+            <div class="ed-addr-legacy" data-field="${field}"></div>
             <small class="form-hint">${hint ?? t('firewall.editor.addrHint')}</small>
         </div>`;
 }
@@ -420,10 +405,10 @@ function bindForm() {
     container.querySelector('#ed-cancel')?.addEventListener('click', close);
     container.querySelector('#ed-save')?.addEventListener('click', save);
 
-    // Unsaved-changes tracking (chip add/remove and panel toggles mark dirty
-    // where they mutate state)
+    // Unsaved-changes tracking (the address pickers mark dirty on change)
     const form = container.querySelector('#ed-form');
-    form?.addEventListener('input', markDirty);
+    // (typing in a combobox's search field changes nothing)
+    form?.addEventListener('input', (e) => { if (!e.target.closest('.dropdown-menu')) markDirty(); });
     form?.addEventListener('change', markDirty);
 
     // Service preset -> protocol/port
@@ -476,31 +461,6 @@ function bindForm() {
         intObj.value = '';
         combobox(intObj);
     });
-
-    // Combined address fields
-    container.querySelectorAll('.fw-addr-field').forEach(fieldEl => {
-        const field = fieldEl.dataset.field;
-        const input = fieldEl.querySelector('.fw-addr-input');
-        fieldEl.addEventListener('click', (e) => {
-            if (e.target.closest('.fw-chip-x')) return;
-            setActive(field);
-            input.focus();
-        });
-        input.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                const v = input.value.trim();
-                if (v) { st.fields[field].literals.push(v); input.value = ''; renderChips(field); markDirty(); }
-            }
-        });
-    });
-}
-
-function setActive(field) {
-    st.activeField = field;
-    st.container.querySelectorAll('.fw-addr-field').forEach(el =>
-        el.classList.toggle('border-primary', el.dataset.field === field));
-    st.panel?.render();
 }
 
 /** Hide the port field when the protocol carries no port (anything but tcp/udp).
@@ -532,61 +492,58 @@ function updateIfaceExclusion() {
     apply(outSel, inSel.value);
 }
 
-function mountEntriesPanel() {
-    const panelEl = st.container.querySelector('#ed-entries');
-    if (!panelEl) return;
-    st.panel = createEntriesPanel(panelEl, {
-        objects: st.objects,
-        groups: st.groups,
-        isSelected: (c) => st.activeField ? st.fields[st.activeField].refs.has(c) : false,
-        onToggle: (c) => {
-            if (!st.activeField) return;
-            const set = st.fields[st.activeField].refs;
-            set.has(c) ? set.delete(c) : set.add(c);
-            renderChips(st.activeField);
-            markDirty();
-        },
-        onCreated: (obj) => {
-            st.objects.push(obj);
-            if (st.activeField) { st.fields[st.activeField].refs.add(`obj:${obj.id}`); renderChips(st.activeField); markDirty(); }
-        },
-        activeLabel: () => {
-            if (!st.activeField) return null;
-            return st.activeField === 'source' ? t('firewall.std.colSource') : t('firewall.std.colDest');
-        },
+/**
+ * Source / Destination: address objects and groups only (Tabler Combobox).
+ * The "+" button creates a missing object on top of the panel, without
+ * losing the rule being edited, and selects it.
+ */
+function mountAddressPickers() {
+    const items = rulePickerItems(st.objects, st.groups);
+    st.container.querySelectorAll('.ed-addr-picker').forEach(el => {
+        const field = el.dataset.field;
+        st.pickers[field] = buildAddressPicker(el, items, st.fields[field].initial, markDirty, {
+            placeholder: t('firewall.editor.addrAny'),
+            create: {
+                toItem: (obj) => objectPickerItem(obj, 'obj:'),
+                onCreated: (obj, item) => objectCreated(field, obj, item),
+            },
+        });
+        renderLegacy(field);
     });
 }
 
-function renderChips(field) {
-    const fieldEl = st.container.querySelector(`.fw-addr-field[data-field="${field}"]`);
-    if (!fieldEl) return;
-    const chipsEl = fieldEl.querySelector('.fw-chips');
-    const stf = st.fields[field];
+/** A new object: listed in the other direction too; selected in its own. */
+function objectCreated(field, obj, item) {
+    st.objects.push(obj);
+    for (const [other, picker] of Object.entries(st.pickers)) {
+        if (other !== field) picker.add(item, false);
+    }
+    markDirty();
+}
 
-    const refChips = [...stf.refs].map(c => {
-        const [k, id] = c.split(':');
-        const item = k === 'obj' ? st.objects.find(o => o.id === id) : st.groups.find(g => g.id === id);
-        const icon = k === 'grp' ? 'ti-stack-2' : 'ti-box';
-        return chip(c, `<i class="ti ${icon} me-1"></i>${escapeHtml(item ? item.name : id)}`);
-    });
-    const litChips = stf.literals.map((v, i) => chip(`lit:${i}`, `<code>${escapeHtml(v)}</code>`));
-    chipsEl.innerHTML = refChips.concat(litChips).join('');
-
-    chipsEl.querySelectorAll('.fw-chip-x').forEach(x => x.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const c = x.dataset.c;
-        if (c.startsWith('lit:')) stf.literals.splice(parseInt(c.slice(4)), 1);
-        else stf.refs.delete(c);
-        renderChips(field);
-        st.panel?.render();
-        markDirty();
+/** Addresses written in a legacy rule: shown apart, with a shortcut to make them objects. */
+function renderLegacy(field) {
+    const el = st.container.querySelector(`.ed-addr-legacy[data-field="${field}"]`);
+    if (!el) return;
+    const literals = st.fields[field].literals;
+    el.innerHTML = literals.map((v, i) => `
+        <div class="alert alert-warning d-flex align-items-center gap-2 py-2 mt-2 mb-0">
+            <i class="ti ti-alert-triangle"></i>
+            <div class="flex-grow-1 small">${escapeHtml(t('firewall.editor.legacyAddr', { value: v }))}</div>
+            <button type="button" class="btn btn-sm btn-warning ed-legacy-convert" data-i="${i}">
+                <i class="ti ti-plus me-1"></i>${t('firewall.editor.legacyConvert')}
+            </button>
+        </div>`).join('');
+    el.querySelectorAll('.ed-legacy-convert').forEach(btn => btn.addEventListener('click', async () => {
+        const i = Number(btn.dataset.i);
+        const obj = await openObjectCreate({ value: literals[i] });
+        if (!obj || !st) return;
+        literals.splice(i, 1);
+        const item = objectPickerItem(obj, 'obj:');
+        objectCreated(field, obj, item);
+        st.pickers[field].add(item, true);
+        renderLegacy(field);
     }));
-}
-
-function chip(c, inner) {
-    return `<span class="badge bg-azure-lt d-inline-flex align-items-center gap-1">${inner}
-        <button type="button" class="fw-chip-x btn-close" data-c="${escapeHtml(c)}"
-                style="font-size:.6em;filter:none;opacity:.8;width:1em;height:1em"></button></span>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -615,21 +572,17 @@ function invalidLiteral() {
 }
 
 /**
- * Resolve a direction to { literal, refs[] }. A single IP/CIDR with no refs
- * uses the rule's own column; anything else goes through address objects,
- * reusing an enabled one with the same value or creating it. Objects created
- * here are recorded in `created` so a failed save can remove them.
+ * Resolve a direction to { literal: null, refs[] }: objects and groups only.
+ * A legacy rule's written address becomes an object, reusing an enabled one
+ * with the same value or creating it. Objects created here are recorded in
+ * `created` so a failed save can remove them.
  */
 async function resolveDirection(field, created) {
     const stf = st.fields[field];
-    const refs = [...stf.refs].map(c => {
+    const refs = (st.pickers[field]?.() || []).map(c => {
         const [k, id] = c.split(':');
         return k === 'obj' ? { object_id: id } : { group_id: id };
     });
-    if (refs.length === 0 && stf.literals.length <= 1
-            && (!stf.literals.length || literalKind(stf.literals[0]) === 'cidr')) {
-        return { literal: stf.literals[0] || null, refs: [] };
-    }
     for (const value of stf.literals) {
         const type = literalKind(value);
         // the backend stores a host as /32
@@ -640,7 +593,7 @@ async function resolveDirection(field, created) {
             st.objects.push(obj);
             created.push(obj);
         }
-        refs.push({ object_id: obj.id });
+        if (!refs.some(r => r.object_id === obj.id)) refs.push({ object_id: obj.id });
     }
     return { literal: null, refs };
 }
@@ -722,8 +675,8 @@ async function save() {
         if (!plain.port) { showToast(t('firewall.editor.extPortRequired'), 'error'); return; }
         // Neither an incoming interface nor an external IP: the DNAT would
         // also take the LAN's own traffic to the Internet on that port
-        const dstField = st.fields.destination;
-        if (!plain.in_interface && !dstField.refs.size && !dstField.literals.length) {
+        const dstCount = (st.pickers.destination?.() || []).length + st.fields.destination.literals.length;
+        if (!plain.in_interface && !dstCount) {
             showToast(t('firewall.editor.pfScopeRequired'), 'error');
             return;
         }

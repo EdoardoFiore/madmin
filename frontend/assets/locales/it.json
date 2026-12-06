@@ -392,6 +392,9 @@
             "pfShadowedAdvanced": "una regola di Advanced (#{n})"
         },
         "editor": {
+            "legacyConvert": "Crea oggetto",
+            "legacyAddr": "Indirizzo scritto nella regola: {value}. Al salvataggio diventa un oggetto.",
+            "addrAny": "Qualsiasi",
             "anyInterface": "qualsiasi",
             "editPrefix": "Modifica",
             "newPrefix": "Nuovo",
@@ -400,7 +403,7 @@
             "name": "Nome",
             "namePlaceholder": "Etichetta opzionale",
             "addrPlaceholder": "scrivi un CIDR + Invio, oppure scegli →",
-            "addrHint": "Vuoto = qualsiasi. Scrivi un IP/CIDR o scegli oggetti dal pannello.",
+            "addrHint": "Vuoto = qualsiasi. Solo oggetti e gruppi: se manca, crealo con +.",
             "servicePreset": "Preset",
             "accept": "Consenti",
             "deny": "Nega",
@@ -592,6 +595,9 @@
         "gatewayLoadError": "Errore caricamento: {error}",
         "orderUpdated": "Ordine aggiornato",
         "addr": {
+            "newObjectHint": "Nuovo oggetto indirizzo",
+            "unresolved": "non risolto",
+            "createAndUse": "Crea e usa",
             "tabObjects": "Indirizzi",
             "tabGroups": "Gruppi",
             "newObject": "Nuovo indirizzo",

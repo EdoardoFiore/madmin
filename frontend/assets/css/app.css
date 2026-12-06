@@ -703,18 +703,9 @@ tr.fw-drop-below > td {
     cursor: grabbing;
 }
 
-/* Firewall rule editor: wide side panel, form + "Select Entries" side by side */
+/* Firewall rule editor: side panel */
 .fw-editor-oc.offcanvas-end {
-    width: min(1100px, 96vw);
-}
-@media (min-width: 992px) {
-    .fw-editor-oc .fw-editor-entries {
-        border-left: 1px solid var(--tblr-border-color);
-    }
-}
-.fw-editor-oc #ed-preview-lines {
-    white-space: pre-wrap;
-    word-break: break-all;
+    width: min(760px, 96vw);
 }
 
 /* Packet tracer: the rule it points to, highlighted in the list */

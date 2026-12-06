@@ -392,6 +392,9 @@
             "pfShadowedAdvanced": "an Advanced rule (#{n})"
         },
         "editor": {
+            "legacyConvert": "Create object",
+            "legacyAddr": "Address written in the rule: {value}. Saving turns it into an object.",
+            "addrAny": "Any",
             "anyInterface": "any",
             "editPrefix": "Edit",
             "newPrefix": "New",
@@ -400,7 +403,7 @@
             "name": "Name",
             "namePlaceholder": "Optional label",
             "addrPlaceholder": "type a CIDR + Enter, or pick →",
-            "addrHint": "Leave empty for any. Type an IP/CIDR or pick objects from the panel.",
+            "addrHint": "Empty = any. Objects and groups only: create a missing one with +.",
             "servicePreset": "Preset",
             "accept": "Accept",
             "deny": "Deny",
@@ -592,6 +595,9 @@
         "gatewayLoadError": "Loading error: {error}",
         "orderUpdated": "Order updated",
         "addr": {
+            "newObjectHint": "New address object",
+            "unresolved": "not resolved",
+            "createAndUse": "Create and use",
             "tabObjects": "Addresses",
             "tabGroups": "Groups",
             "newObject": "New address",

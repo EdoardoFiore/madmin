@@ -10,6 +10,7 @@ import { showToast, confirmDialog, emptyState, escapeHtml, escapeAttr } from '..
 import { setPageActions, checkPermission } from '../../app.js';
 import { t } from '../../i18n.js';
 import { combobox } from '../../combobox.js';
+import { openObjectCreate } from './object-create.js';
 
 let addressObjects = [];
 let addressGroups = [];
@@ -544,21 +545,18 @@ function openGroupModal(group = null) {
     document.getElementById('ag-name').value = group?.name || '';
     document.getElementById('ag-description').value = group?.description || '';
 
-    const items = addressObjects.map(o => ({
-        id:          o.id,
-        label:       o.name,
-        subtitle:    typeLabel(o.type),
-        icon:        o.type,
-        kind:        'object',
-        value:       o.value,
-        resolved_ips: o.resolved_ips,
-    }));
+    const items = addressObjects.map(o => objectPickerItem(o));
     const selected = new Set(
         (group?.members || []).filter(m => m.object_id).map(m => m.object_id)
     );
 
     groupPickerGetSelected = buildAddressPicker(
-        document.getElementById('ag-picker'), items, selected
+        document.getElementById('ag-picker'), items, selected, null, {
+            create: {
+                toItem: (obj) => objectPickerItem(obj),
+                onCreated: (obj) => { addressObjects.push(obj); renderObjects(); },
+            },
+        },
     );
 
     new bootstrap.Modal(document.getElementById('ag-modal')).show();
@@ -614,42 +612,121 @@ async function deleteGroup(id) {
 
 const _PICKER_ICONS = { cidr: 'ti-network', range: 'ti-arrows-left-right', fqdn: 'ti-link', geo: 'ti-world' };
 
+/** "a, b, c +N" */
+function _shortList(values, max = 3) {
+    const more = values.length > max ? ` +${values.length - max}` : '';
+    return values.slice(0, max).join(', ') + more;
+}
+
+/** Text beside a picker entry: the address, what an FQDN resolves to, a group's members. */
+function _pickerHint(item) {
+    if (item.kind === 'group') {
+        const names = (item.members || []).map(m => m.name).filter(Boolean);
+        const count = t('firewall.addr.pickerMembers', { n: (item.members || []).length });
+        return names.length ? `${count}: ${_shortList(names)}` : count;
+    }
+    if (item.icon === 'fqdn') {
+        const ips = item.resolved_ips || [];
+        return `${item.value} → ${ips.length ? _shortList(ips) : t('firewall.addr.unresolved')}`;
+    }
+    return item.value || item.subtitle || '';
+}
+
 function _pickerOption(item, selected) {
     const icon = item.kind === 'group'
         ? "<i class='ti ti-stack-2 text-azure'></i>"
         : `<i class='ti ${_PICKER_ICONS[item.icon] || 'ti-box'} text-secondary'></i>`;
-    const hint = item.kind === 'group'
-        ? t('firewall.addr.pickerMembers', { n: (item.members || []).length })
-        : (item.value || item.subtitle || '');
     return `<option value="${escapeAttr(item.id)}" ${selected.has(item.id) ? 'selected' : ''}
                 data-custom-properties="${escapeAttr(icon)}"
-                data-hint="${escapeAttr(hint)}">${escapeHtml(item.label)}</option>`;
+                data-hint="${escapeAttr(_pickerHint(item))}">${escapeHtml(item.label)}</option>`;
+}
+
+/** Picker entry of an address object; prefix '' (plain id) or 'obj:' (composite). */
+export function objectPickerItem(o, prefix = '') {
+    return {
+        id: `${prefix}${o.id}`, label: o.name, subtitle: typeLabel(o.type), icon: o.type,
+        kind: 'object', value: o.value, resolved_ips: o.resolved_ips,
+    };
+}
+
+/** Picker entries (composite ids) of every object and group, for a rule direction. */
+export function rulePickerItems(objects, groups) {
+    return [
+        ...objects.map(o => objectPickerItem(o, 'obj:')),
+        ...groups.map(g => ({
+            id: `grp:${g.id}`, label: g.name, subtitle: 'gruppo', icon: 'group', kind: 'group',
+            members: (g.members || []).map(m => {
+                const obj = m.object_id ? objects.find(o => o.id === m.object_id) : null;
+                return { ...m, name: m.name || obj?.name, value: obj?.value, resolved_ips: obj?.resolved_ips };
+            }),
+        })),
+    ];
 }
 
 /**
  * Multiple Tabler Combobox: search, tags, objects and groups in two sections.
- * Returns a function giving the selected ids.
+ *
+ * opts.placeholder: text of the empty field.
+ * opts.create: { toItem(obj) → item, onCreated(obj, item), prefill() → value }
+ *   adds a "+" button that opens the new-object modal on top of the editor and
+ *   selects the object it creates.
+ *
+ * Returns a function giving the selected ids; get.add(item, selected) lists a
+ * new entry (an object created from another picker).
  */
-export function buildAddressPicker(container, items, selectedIds = new Set(), onChange = null) {
+export function buildAddressPicker(container, items, selectedIds = new Set(), onChange = null, opts = {}) {
     const selected = new Set(selectedIds);
-    const objects = items.filter(i => i.kind !== 'group');
-    const groups = items.filter(i => i.kind === 'group');
-    const section = (label, list) => `<optgroup label="${escapeAttr(label)}">${list.map(i => _pickerOption(i, selected)).join('')}</optgroup>`;
-    const options = groups.length
-        ? (objects.length ? section(t('firewall.addr.tabObjects'), objects) : '') + section(t('firewall.addr.tabGroups'), groups)
-        : objects.map(i => _pickerOption(i, selected)).join('');
+    const all = [...items];
+    const html = () => {
+        const objects = all.filter(i => i.kind !== 'group');
+        const groups = all.filter(i => i.kind === 'group');
+        const section = (label, list) => `<optgroup label="${escapeAttr(label)}">${list.map(i => _pickerOption(i, selected)).join('')}</optgroup>`;
+        return groups.length
+            ? (objects.length ? section(t('firewall.addr.tabObjects'), objects) : '') + section(t('firewall.addr.tabGroups'), groups)
+            : objects.map(i => _pickerOption(i, selected)).join('');
+    };
 
-    container.innerHTML = `
-        <select class="form-select" multiple data-bs-tags-overflow="wrap"
-                data-placeholder="${escapeAttr(t('firewall.addr.pickerPlaceholder'))}">${options}</select>`;
+    const placeholder = opts.placeholder || t('firewall.addr.pickerPlaceholder');
+    const selectHtml = `<select class="form-select" multiple data-bs-tags-overflow="wrap"
+                data-placeholder="${escapeAttr(placeholder)}">${html()}</select>`;
+    container.innerHTML = opts.create
+        ? `<div class="d-flex gap-2 align-items-start">
+               <div class="flex-grow-1" style="min-width:0">${selectHtml}</div>
+               <button type="button" class="btn btn-icon btn-outline-primary flex-shrink-0 addr-picker-new"
+                       title="${escapeAttr(t('firewall.addr.newObjectHint'))}" aria-label="${escapeAttr(t('firewall.addr.newObjectHint'))}">
+                   <i class="ti ti-plus"></i>
+               </button>
+           </div>`
+        : selectHtml;
     const select = container.querySelector('select');
-    combobox(select, {
-        searchPlaceholder: t('firewall.addr.pickerSearch'),
-        noResultsText: t('common.noResults'),
-    });
-    if (onChange) select.addEventListener('change', () => onChange());
+    const cbOpts = { searchPlaceholder: t('firewall.addr.pickerSearch'), noResultsText: t('common.noResults') };
+    combobox(select, cbOpts);
 
-    return () => Array.from(select.selectedOptions, o => o.value);
+    const readSelection = () => {
+        selected.clear();
+        for (const o of select.selectedOptions) selected.add(o.value);
+    };
+    select.addEventListener('change', () => { readSelection(); onChange?.(); });
+
+    const get = () => Array.from(select.selectedOptions, o => o.value);
+    get.add = (item, pick = false) => {
+        readSelection();
+        if (!all.some(i => i.id === item.id)) all.push(item);
+        if (pick) selected.add(item.id);
+        select.innerHTML = html();
+        combobox(select, cbOpts);
+        if (pick) onChange?.();
+    };
+
+    container.querySelector('.addr-picker-new')?.addEventListener('click', async () => {
+        const obj = await openObjectCreate({ value: opts.create.prefill?.() || '' });
+        if (!obj) return;
+        const item = opts.create.toItem(obj);
+        opts.create.onCreated?.(obj, item);   // first: onChange may look the object up
+        get.add(item, true);
+    });
+
+    return get;
 }
 
 // ---------------------------------------------------------------------------

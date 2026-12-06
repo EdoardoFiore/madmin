@@ -520,6 +520,26 @@ export function copyButton(target, cls = 'btn btn-icon btn-outline-secondary') {
 }
 
 /**
+ * Tabler code block: tinted <pre> with a header (title, language) and a copy
+ * button. Fill it with textContent on the <pre> of the given id.
+ * @param {object} o - { id, title, lang, text, scroll (max height, e.g. '24rem'), wrap }
+ * @returns {string} HTML
+ */
+export function codeBlock({ id, title = '', lang = '', text = '', scroll = null, wrap = false }) {
+    const style = scroll ? ` style="--tblr-code-block-max-height: ${escapeAttr(scroll)}"` : '';
+    const preStyle = wrap ? ' style="white-space:pre-wrap;word-break:break-all"' : '';
+    return `
+        <div class="code-block${scroll ? ' code-block-scroll' : ''}"${style}>
+            <div class="code-block-header">
+                <span class="code-block-title">${escapeHtml(title)}</span>
+                ${lang ? `<span class="code-block-lang">${escapeHtml(lang)}</span>` : ''}
+                ${copyButton(`#${id}`, 'code-block-copy')}
+            </div>
+            <pre id="${escapeAttr(id)}"${preStyle}>${escapeHtml(text)}</pre>
+        </div>`;
+}
+
+/**
  * Password strength meter (Tabler Strength) for the field matched by input.
  * Place it right after the field, in the same parent. It is a hint only: the
  * password policy is enforced by the backend.
