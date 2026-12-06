@@ -96,15 +96,105 @@ _BLOCKED_NGINX_DIRECTIVES = frozenset({
 })
 
 
+# Directive families refused by prefix/suffix: scripting modules, files read or
+# written by the root master (logs, temp paths, certificates, *_file), stores.
+_BLOCKED_NGINX_PREFIXES = ("perl", "js_", "lua_", "proxy_store", "fastcgi_store",
+                           "uwsgi_store", "scgi_store")
+_BLOCKED_NGINX_SUFFIXES = ("_by_lua", "_by_lua_block", "_by_lua_file", "_file", "_path",
+                           "_log", "_certificate", "_certificate_key")
+_NGINX_NAME_RE = re.compile(r'[a-zA-Z_][a-zA-Z0-9_]*')
+
+
+def _nginx_tokens(snippet: str):
+    """Tokenize like nginx's ngx_conf_read_token: yields (kind, value) with kind
+    'word' or one of ';', '{', '}'. A '#' starts a comment only at the start of a
+    word and never inside quotes; quotes open a word only at its start; a
+    backslash escapes the next character. Raises ValueError on an open quote."""
+    i, n = 0, len(snippet)
+    while i < n:
+        c = snippet[i]
+        if c.isspace():
+            i += 1
+        elif c == '#':
+            while i < n and snippet[i] != '\n':
+                i += 1
+        elif c in ';{}':
+            yield c, c
+            i += 1
+        elif c in '"\'':
+            j, buf = i + 1, []
+            while True:
+                if j >= n:
+                    raise ValueError("Virgolette non chiuse nella configurazione nginx")
+                if snippet[j] == '\\' and j + 1 < n:
+                    buf.append(snippet[j + 1]); j += 2; continue
+                if snippet[j] == c:
+                    break
+                buf.append(snippet[j]); j += 1
+            yield 'word', ''.join(buf)
+            i = j + 1
+        else:
+            j, buf = i, []
+            while j < n and not snippet[j].isspace() and snippet[j] not in ';{}':
+                if snippet[j] == '\\' and j + 1 < n:
+                    buf.append(snippet[j + 1]); j += 2; continue
+                buf.append(snippet[j]); j += 1
+            yield 'word', ''.join(buf)
+            i = j
+
+
 def validate_custom_nginx_config(snippet: str) -> None:
-    """Raise ValueError if snippet contains a blocked nginx directive."""
+    """Raise ValueError unless snippet is a balanced list of allowed directives.
+
+    The snippet is placed inside the host's server block: braces must balance and
+    never close it, every directive name must be a plain word, and blocked names
+    are refused wherever they appear (also nested, quoted or escaped)."""
     if not snippet:
         return
-    # Strip line comments before extracting directive names.
-    cleaned = re.sub(r'#[^\n]*', '', snippet)
-    for token in re.findall(r'\b([a-zA-Z_][a-zA-Z0-9_]*)\b', cleaned):
-        if token.lower() in _BLOCKED_NGINX_DIRECTIVES:
-            raise ValueError(f"Directive '{token}' is not allowed in custom nginx config")
+    if '\x00' in snippet:
+        raise ValueError("Carattere NUL non ammesso nella configurazione nginx")
+    depth = 0
+    expect_name = True
+    for kind, value in _nginx_tokens(snippet):
+        if kind == '{':
+            if expect_name:
+                raise ValueError("Blocco senza direttiva nella configurazione nginx")
+            depth += 1
+            expect_name = True
+        elif kind == '}':
+            if not expect_name:
+                raise ValueError("Direttiva non terminata da ';' prima di '}'")
+            depth -= 1
+            if depth < 0:
+                raise ValueError("'}' in eccesso: la configurazione non può chiudere il blocco server")
+        elif kind == ';':
+            if expect_name:
+                continue
+            expect_name = True
+        elif expect_name:
+            expect_name = False
+            name = value.lower()
+            if not _NGINX_NAME_RE.fullmatch(name):
+                raise ValueError(f"Nome di direttiva non valido: {value[:40]!r}")
+            if (name in _BLOCKED_NGINX_DIRECTIVES
+                    or name.startswith(_BLOCKED_NGINX_PREFIXES)
+                    or name.endswith(_BLOCKED_NGINX_SUFFIXES)):
+                raise ValueError(f"Directive '{value}' is not allowed in custom nginx config")
+    if depth != 0:
+        raise ValueError("Parentesi graffe non bilanciate nella configurazione nginx")
+    if not expect_name:
+        raise ValueError("Ultima direttiva non terminata da ';'")
+
+
+def safe_custom_nginx_config(snippet: Optional[str], host_name: str = "") -> str:
+    """The snippet if it passes validation, else "" (rows restored from an archive
+    or written before the validator existed are checked again at render time)."""
+    try:
+        validate_custom_nginx_config(snippet or "")
+        return snippet or ""
+    except ValueError as e:
+        logger.warning(f"Custom nginx config of host {host_name!r} dropped: {e}")
+        return ""
 
 
 # ============================================================================
@@ -334,7 +424,7 @@ def render_host_vhost(
         "block_exploits": host.block_exploits,
         "caching_enabled": host.caching_enabled,
         "websockets_support": host.websockets_support,
-        "custom_nginx_config": host.custom_nginx_config or "",
+        "custom_nginx_config": safe_custom_nginx_config(host.custom_nginx_config, host.name),
     }
 
     proxy_block = _jinja.get_template("proxy_block.conf.j2").render(
