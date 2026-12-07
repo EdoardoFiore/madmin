@@ -8,6 +8,15 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.18.0] - 2026-12-07
+
+### Changed
+- Simulate packet runs in madmind (`firewall_trace`) on the ruleset of the current configuration, with the same evaluation the Active sessions use: the port forward of prerouting, the routing decision, input or forward, then the source NAT of postrouting. Module chains (WireGuard, OpenVPN, IPsec, DNS) are now simulated too and shown as "module chain" steps; a decision taken by a module, by gateway protection or by a REDIRECT companion is named. A rule whose match cannot be known (a rate limit) is passed over and noted; when one decides, the result is uncertain (yellow).
+- `core/firewall/flowmatch.py` (the Python evaluator) is gone: no firewall semantics left outside madmind's compiler and evaluator.
+
+### Tests
+- Unit: the tracer's mapping (rule ids, module steps, automatic decisions, policy NAT). e2e: the tracer agrees with real traffic (INPUT implicit drop then the rule, policy NAT leaving with the WAN address, port forward and its companion). Frontend: the panel on a loopback packet.
+
 ## [2.17.1] - 2026-12-07
 
 ### Fixed
