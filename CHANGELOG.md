@@ -8,6 +8,11 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.12.2] - 2026-12-07
+
+### Security
+- madmind: serde_json 1.0.154 → 1.0.157 (RUSTSEC-2026-0649, RawValue from a Map skips validation; RUSTSEC-2026-0650, stack overflow past the nesting limit with crafted RawValue input), minimum raised in the crates' `Cargo.toml`. madmind does not use `RawValue`; `cargo deny` in CI refused the lock.
+
 ## [2.12.1] - 2026-12-07
 
 ### Fixed
