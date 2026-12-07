@@ -8,6 +8,15 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.12.1] - 2026-12-07
+
+### Fixed
+- Installer: the default firewall rules and the managed LAN, applied with the admin's token, were left on trial and undone at the next restart of MADMIN (or after 2 minutes), back to the configuration before them. The installer now confirms them.
+- madmind test formatting (rustfmt).
+
+### Changed
+- e2e: a restart of the MADMIN service while a change is on trial (madmind is `PartOf=madmin`, an update restarts it too) is checked to end it with the confirmed configuration, in the table and in the database; documented in the user manual.
+
 ## [2.12.0] - 2026-12-07
 
 Commit-confirm for the firewall: a change that can cut off access to the machine is loaded on trial and undone by madmind unless it is confirmed in time.
