@@ -406,8 +406,10 @@ def test_fast_path_offloads_and_benchmark(token):
             without = _iperf()
         finally:
             _set_flowtable(True)
-        print(f"\nthroughput lan->wan: fast path {with_fast / 1e9:.2f} Gbit/s, "
-              f"chains only {without / 1e9:.2f} Gbit/s ({with_fast / max(without, 1):.2f}x)")
+        line = (f"throughput lan->wan (iperf3, policy NAT): fast path {with_fast / 1e9:.2f} Gbit/s, "
+                f"chains only {without / 1e9:.2f} Gbit/s ({with_fast / max(without, 1):.2f}x)\n")
+        with open("/tmp/madmin-throughput.txt", "w") as f:
+            f.write(line)
         # CI machines are noisy: only a clear loss fails
         assert with_fast > 0.7 * without, (with_fast, without)
     finally:

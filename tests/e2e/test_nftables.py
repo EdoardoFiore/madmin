@@ -2,6 +2,7 @@
 ruleset, iptables is left to others, the table is repaired, kept across
 restarts and loaded at boot. Runs after test_installed.py (modules active).
 """
+import re
 import subprocess
 
 import pytest
@@ -54,7 +55,11 @@ def test_boot_copy_is_the_compiled_ruleset(token):
     code, preview = request("GET", "/api/firewall/preview/nft", token=token)
     assert code == 200, preview
     assert sh("stat", "-c", "%a %U", STATE).stdout.split() == ["600", "root"]
-    assert sh("cat", STATE).stdout == preview["script"]
+    # the boot copy leaves the fast path out (a device may not exist yet at boot)
+    script = re.sub(r"\tflowtable fastpath \{\n.*?\n\t\}\n", "", preview["script"], flags=re.S)
+    script = re.sub(r"\t\tmeta l4proto \{ tcp, udp \}[^\n]*MADMIN_FASTPATH\"\n", "", script)
+    boot = sh("cat", STATE).stdout
+    assert "flowtable" not in boot and boot == script
 
 
 def test_module_change_reaches_the_table(token):

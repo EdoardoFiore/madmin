@@ -52,6 +52,10 @@ jobs:
       - name: System and API (tests/e2e)
         run: /tmp/e2e/bin/pytest -p no:cacheprovider -v tests/e2e
 
+      - name: Throughput (fast path benchmark)
+        if: always()
+        run: cat /tmp/madmin-throughput.txt || true
+
       - name: Frontend (tests/frontend)
         if: ${{ !cancelled() }}
         run: /tmp/e2e/bin/pytest -p no:cacheprovider -v tests/frontend --browser chromium --screenshot only-on-failure --output /tmp/e2e-results
