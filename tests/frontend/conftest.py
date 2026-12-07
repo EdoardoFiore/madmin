@@ -32,6 +32,8 @@ def errors(page):
         if msg.type == "error" and not any(i in msg.text for i in IGNORED_CONSOLE):
             found.append(f"console: {msg.text}")
     page.on("console", on_console)
+    # an API call refused as unauthenticated sends the SPA back to the login
+    page.on("response", lambda r: found.append(f"http {r.status}: {r.url}") if r.status == 401 else None)
     return found
 
 

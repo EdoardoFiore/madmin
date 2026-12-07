@@ -178,6 +178,27 @@ def test_advanced_actions_in_menus(app, errors):
     assert not errors, errors
 
 
+def test_slow_dashboard_does_not_cover_next_page(app, errors):
+    """2.18.1: the dashboard still waiting for its widgets when the user
+    moves on used to write itself over the next page."""
+    held = []
+    app.route("**/api/modules/widgets*", lambda route: held.append(route))
+    app.goto(BASE + "/?slow#dashboard")
+    app.wait_for_selector("#sidebar-menu a.nav-link[href='#dashboard']")
+    app.goto(BASE + "/?slow#firewall/advanced")
+    app.wait_for_selector("#fw-hub")
+    for _ in range(50):
+        if held:
+            break
+        app.wait_for_timeout(100)
+    assert held, "the dashboard did not ask for its widgets"
+    for route in held:
+        route.continue_()
+    app.wait_for_timeout(2000)
+    assert app.is_visible("#fw-hub") and not app.locator("#dashboard-widgets").count()
+    assert not errors, errors
+
+
 def test_tracer_panel(app, errors):
     """2.18.0: Simula pacchetto runs madmind's evaluation (loopback here)."""
     app.goto(BASE + "/#firewall/advanced")

@@ -218,6 +218,8 @@ export async function render(container) {
     if (!_widgetPrefsCache) {
         await loadWidgetPrefsFromServer();
     }
+    // Left the dashboard meanwhile: app.js gave the next page its own element
+    if (!container.isConnected) return;
 
     const ordered = getOrderedWidgets();
 
@@ -243,6 +245,7 @@ export async function render(container) {
 
     // Load company name
     await loadCompanyName();
+    if (!container.isConnected) return;
 
     // Load data for all visible widgets
     const loadPromises = [];
