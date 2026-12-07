@@ -179,19 +179,20 @@ def test_advanced_actions_in_menus(app, errors):
 
 
 def test_slow_dashboard_does_not_cover_next_page(app, errors):
-    """2.18.1: the dashboard still waiting for its widgets when the user
+    """2.18.2: the dashboard still waiting for its widgets when the user
     moves on used to write itself over the next page."""
-    held = []
-    app.route("**/api/modules/widgets*", lambda route: held.append(route))
+    held, seen = [], []
+    app.on("request", lambda r: seen.append(r.url) if "/api/" in r.url else None)
+    app.route(lambda url: "/api/modules/widgets" in url, lambda route: held.append(route))
     app.goto(BASE + "/?slow#dashboard")
-    app.wait_for_selector("#sidebar-menu a.nav-link[href='#dashboard']")
-    app.goto(BASE + "/?slow#firewall/advanced")
-    app.wait_for_selector("#fw-hub")
-    for _ in range(50):
+    for _ in range(100):
         if held:
             break
         app.wait_for_timeout(100)
-    assert held, "the dashboard did not ask for its widgets"
+    assert held, f"the dashboard did not ask for its widgets: {seen}"
+    # the dashboard is waiting for its widgets: move on, then let them arrive
+    app.goto(BASE + "/?slow#firewall/advanced")
+    app.wait_for_selector("#fw-hub")
     for route in held:
         route.continue_()
     app.wait_for_timeout(2000)
