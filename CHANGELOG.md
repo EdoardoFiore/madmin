@@ -8,6 +8,12 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.18.2] - 2026-12-07
+
+### Fixed
+- A page could be covered by the dashboard: a dashboard still waiting for its widgets when the user moved on wrote itself over the next page (seen as a firewall page replaced by the dashboard a moment after opening it). Each route now renders into an element of its own, and a view that is no longer current is dropped.
+- Frontend tests: an API answer 401 fails the test (the SPA would go back to the login).
+
 ## [2.18.1] - 2026-12-07
 
 ### Fixed
