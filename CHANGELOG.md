@@ -8,6 +8,23 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.21.0] - 2026-12-07
+
+### Changed
+- IPsec (module 1.6.0) runs through madmind, without swanctl files and without the swanctl command: madmind gets the desired connections (`ipsec_apply`) and loads them, with their pre-shared keys, into charon over its VICI socket. A connection unchanged is not reloaded (its SAs stay up); the connections and keys of MADMIN's no longer wanted are terminated and unloaded, charon's other connections are left alone. Start, stop and status also go through madmind (`ipsec_initiate` with charon's negotiation log for the error shown, `ipsec_terminate`, `ipsec_status`).
+- Started tunnels come back on their own after a restart of strongSwan or of the machine: madmind keeps the last set (`/var/lib/madmind/ipsec.json`, 0600) and loads it again whenever charon starts, without the backend.
+- A tunnel without an enabled Child SA is no longer loaded (it carried no traffic).
+- Restore: the restored rows are the desired state, every value checked again in Python and in madmind; nothing is written to disk.
+- First start after the upgrade: the `madmin_*.conf` files under `/etc/swanctl/conf.d` are removed (connections and keys now live in charon through madmind). Certificates under `/etc/swanctl/x509*` stay, loaded by strongswan.service.
+- The pip package `vici` is no longer needed.
+
+### Fixed
+- IPsec logs: the tunnel's lines were searched under a wrong connection name (only the peer address matched).
+- Child SAs of different tunnels with the same name were shown as up together.
+
+### Tests
+- madmind: VICI encoding and decoding (cut or nested messages are errors), a streamed command against a fake charon, the load-conn message, SAs of madmind's connections only, state file 0600, a set deferred while charon is down. Unit: connections built from the rows, bad rows refused, status shapes, initiate outcomes. e2e: a tunnel loaded into the real charon with no file written, start, stop, loaded again after strongSwan restarts, unloaded on delete.
+
 ## [2.20.0] - 2026-12-07
 
 ### Changed
