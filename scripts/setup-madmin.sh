@@ -754,7 +754,7 @@ if [ -n "$JWT_TOKEN" ]; then
 fi
 
 # If LAN provisioning enabled the DHCP module, restart the service so the module's
-# router is mounted cleanly (the isc-dhcp-server service runs regardless).
+# router is mounted cleanly (Kea runs regardless: madmind starts it).
 if [ "$PROVISION_LAN" = "true" ]; then
     log_info "Restarting MADMIN to mount the DHCP module..."
     systemctl restart madmin.service

@@ -128,7 +128,7 @@ madmin/
 │   │   ├── settings/           # System settings CRUD (DB-stored)
 │   │   └── system/             # CPU/RAM/disk/network stats + history
 │   └── modules/
-│       ├── dhcp/               # ISC DHCP Server (multi-subnet, reservations, leases)
+│       ├── dhcp/               # DHCP Server, Kea via madmind (multi-subnet, reservations, leases)
 │       ├── dns/                # BIND9 (zones, records, conditional forwarding, via madmind)
 │       ├── openvpn/            # OpenVPN multi-instance, PKI, groups, split tunnel (via madmind)
 │       ├── reverseproxy/       # Nginx reverse proxy (SSL/TLS, Let's Encrypt, access lists)

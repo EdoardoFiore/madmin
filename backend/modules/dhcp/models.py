@@ -30,8 +30,8 @@ class DhcpSubnet(SQLModel, table=True):
     dns_servers: str = Field(max_length=255, default="8.8.8.8, 1.1.1.1")  # option domain-name-servers
     domain_name: Optional[str] = Field(default=None, max_length=255)
     interface: str = Field(max_length=50)        # NIC to bind (e.g. "eth0")
-    lease_time: int = Field(default=86400)       # default-lease-time in seconds
-    max_lease_time: int = Field(default=172800)  # max-lease-time
+    lease_time: int = Field(default=86400)       # Kea valid-lifetime, seconds
+    max_lease_time: int = Field(default=172800)  # Kea max-valid-lifetime
     enabled: bool = Field(default=True)
     managed: bool = Field(default=False)         # managed LAN subnet — protected from tampering
     created_at: datetime = Field(default_factory=utcnow)
@@ -92,34 +92,115 @@ class DhcpSettings(SQLModel, table=True):
 
 # --- Validation ---
 #
-# Every value below is templated into dhcpd.conf, read by the root-started
-# dhcpd: a ';', brace or newline in any of them adds statements of the
-# caller's choosing, and `dhcpd -t` accepts them as long as they are well
-# formed. These helpers are also used by DhcpService when writing the file, for
-# rows that did not come through the API.
+# Every value below ends up in Kea's configuration (madmind writes it as JSON
+# from typed values and checks each one again): these helpers refuse at the
+# API what Kea or madmind would refuse, so one bad row never stops the whole
+# configuration. They are also used by sync.py for rows that did not come
+# through the API (restored archives, older versions).
 
 MAC_RE = re.compile(r'([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}')
 HOST_DECL_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,62}')
 IFACE_RE = re.compile(r'[A-Za-z0-9._@-]{1,15}')
-OPTION_NAME_RE = re.compile(r'[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)?')
-# An option value is a quoted string, or a list of IPs/numbers/names/hex bytes
-OPTION_VALUE_RE = re.compile(r'"[^"\\;{}]*"|[A-Za-z0-9 .,:_/-]+')
+_LABEL_RE = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_-]{0,62}')
+
+# The DHCPv4 options that can be set (Kea's names) and how Kea reads their
+# value; the same table as madmind's (madmind-api/src/dhcp.rs, OPTIONS).
+# subnet-mask and dhcp-server-identifier are Kea's own.
+_IPS, _IP, _BOOL, _U8, _U16, _U32, _I32, _TEXT, _FQDNS, _U16S, _PAIRS, _ROUTES = (
+    "ipv4-list", "ipv4", "bool", "u8", "u16", "u32", "i32", "text", "fqdn-list", "u16-list", "ipv4-pairs",
+    "classless-routes")
+KEA_OPTIONS = {
+    "time-offset": _I32, "routers": _IPS, "time-servers": _IPS, "name-servers": _IPS,
+    "domain-name-servers": _IPS, "log-servers": _IPS, "cookie-servers": _IPS, "lpr-servers": _IPS,
+    "impress-servers": _IPS, "resource-location-servers": _IPS, "boot-size": _U16, "merit-dump": _TEXT,
+    "domain-name": _TEXT, "swap-server": _IP, "root-path": _TEXT, "extensions-path": _TEXT,
+    "ip-forwarding": _BOOL, "non-local-source-routing": _BOOL, "max-dgram-reassembly": _U16,
+    "default-ip-ttl": _U8, "path-mtu-aging-timeout": _U32, "interface-mtu": _U16, "all-subnets-local": _BOOL,
+    "broadcast-address": _IP, "perform-mask-discovery": _BOOL, "mask-supplier": _BOOL, "router-discovery": _BOOL,
+    "router-solicitation-address": _IP, "static-routes": _PAIRS, "trailer-encapsulation": _BOOL,
+    "arp-cache-timeout": _U32, "ieee802-3-encapsulation": _BOOL, "default-tcp-ttl": _U8,
+    "tcp-keepalive-interval": _U32, "tcp-keepalive-garbage": _BOOL, "nis-domain": _TEXT, "nis-servers": _IPS,
+    "ntp-servers": _IPS, "netbios-name-servers": _IPS, "netbios-dd-server": _IPS, "netbios-node-type": _U8,
+    "netbios-scope": _TEXT, "font-servers": _IPS, "x-display-manager": _IPS, "vendor-class-identifier": _TEXT,
+    "tftp-server-name": _TEXT, "boot-file-name": _TEXT, "mobile-ip-home-agent": _IPS, "smtp-server": _IPS,
+    "pop-server": _IPS, "nntp-server": _IPS, "www-server": _IPS, "finger-server": _IPS, "irc-server": _IPS,
+    "streettalk-server": _IPS, "uap-servers": _TEXT, "pcode": _TEXT, "tcode": _TEXT, "v6-only-preferred": _U32,
+    "v4-captive-portal": _TEXT, "auto-config": _U8, "name-service-search": _U16S, "domain-search": _FQDNS,
+    "classless-static-route": _ROUTES, "sip-ua-cs-domains": _FQDNS, "pana-agent": _IPS, "capwap-ac-v4": _IPS,
+}
+_INT_RANGE = {_U8: (0, 255), _U16: (0, 65535), _U32: (0, 4294967295), _I32: (-2147483648, 2147483647)}
+
+
+def _is_ipv4(v: str) -> bool:
+    try:
+        validation.ip_address(v, "ip", version=4)
+        return True
+    except ValueError:
+        return False
+
+
+def _is_int(v: str, kind: str) -> bool:
+    lo, hi = _INT_RANGE[kind]
+    return bool(re.fullmatch(r'-?\d+', v)) and lo <= int(v) <= hi
+
+
+def valid_domain(v: str) -> bool:
+    v = v[:-1] if v.endswith(".") else v
+    return 0 < len(v) <= 253 and all(_LABEL_RE.fullmatch(lbl) for lbl in v.split("."))
 
 
 def check_ipv4_list(v, field):
-    """dhcpd 'a, b' lists of IPv4 addresses, normalised."""
+    """Lists of IPv4 addresses ('a, b'), normalised."""
     items = [i for i in re.split(r'[,\s]+', str(v)) if i]
     if not items:
         raise ValueError(f"{field}: almeno un indirizzo")
     return ", ".join(validation.ip_address(i, field, version=4) for i in items)
 
 
-def check_option(name, value):
-    if not OPTION_NAME_RE.fullmatch(str(name)):
-        raise ValueError(f"Nome opzione non valido: {name}")
-    validation.no_control_chars(value, "valore opzione", 500)
-    if not OPTION_VALUE_RE.fullmatch(str(value)):
-        raise ValueError("Valore opzione non valido: una stringa tra virgolette o una lista di IP/numeri/nomi")
+def check_option(name, value) -> str:
+    """The value of an option as Kea takes it (normalised), or ValueError.
+    A value in the form dhcpd used ("text" in quotes, lists separated by
+    spaces) is converted."""
+    name = str(name)
+    kind = KEA_OPTIONS.get(name)
+    if kind is None:
+        raise ValueError(f"Opzione non supportata: {name}")
+    value = validation.no_control_chars(value, "valore opzione", 255).strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        value = value[1:-1]
+    items = [i.strip() for i in value.split(",")]
+    if kind in (_IPS, _PAIRS):
+        items = [i for i in re.split(r'[,\s]+', value) if i]
+    ok = bool(value) and len(value.encode()) <= 255 and not any(0x7f <= ord(c) <= 0x9f for c in value)
+    if ok:
+        if kind == _IPS:
+            ok = 0 < len(items) <= 63 and all(_is_ipv4(i) for i in items)
+        elif kind == _PAIRS:
+            ok = len(items) % 2 == 0 and all(_is_ipv4(i) for i in items)
+        elif kind == _IP:
+            ok = _is_ipv4(value)
+        elif kind == _BOOL:
+            value = value.lower()
+            ok = value in ("true", "false")
+        elif kind in _INT_RANGE:
+            ok = _is_int(value, kind)
+        elif kind == _TEXT:
+            ok = "\\" not in value
+        elif kind == _FQDNS:
+            ok = all(valid_domain(i) for i in items)
+        elif kind == _U16S:
+            ok = all(_is_int(i, _U16) for i in items)
+        elif kind == _ROUTES:
+            def route(r):
+                m = re.fullmatch(r'(\d+\.\d+\.\d+\.\d+)/(\d{1,2})\s+-\s+(\d+\.\d+\.\d+\.\d+)', r)
+                return bool(m) and _is_ipv4(m[1]) and int(m[2]) <= 32 and _is_ipv4(m[3])
+            ok = all(route(i) for i in items)
+    if not ok:
+        raise ValueError(f"Valore non valido per l'opzione {name}")
+    if kind in (_IPS, _PAIRS):
+        return ", ".join(str(validation.ip_address(i, "ip", version=4)) for i in items)
+    if kind in (_FQDNS, _U16S, _ROUTES):
+        return ", ".join(re.sub(r'\s+', ' ', i) for i in items)
     return value
 
 
@@ -271,7 +352,7 @@ class DhcpOptionCreate(SQLModel):
 
     @model_validator(mode='after')
     def _check(self):
-        check_option(self.option_name, self.option_value)
+        self.option_value = check_option(self.option_name, self.option_value)
         return self
 
 
@@ -283,13 +364,13 @@ class DhcpOptionRead(SQLModel):
 
 
 class DhcpLeaseInfo(SQLModel):
-    """Parsed lease from dhcpd.leases (not stored in DB)."""
+    """A lease of Kea's, read through madmind (not stored in the DB)."""
     ip_address: str
     mac_address: Optional[str] = None
     hostname: Optional[str] = None
     starts: Optional[str] = None
     ends: Optional[str] = None
-    state: str = "active"       # active, free, expired
+    state: str = "active"       # active, declined, expired
     subnet_name: Optional[str] = None
 
 
@@ -302,3 +383,5 @@ class DhcpServiceStatus(SQLModel):
     total_hosts: int = 0
     total_leases: int = 0
     config_valid: Optional[bool] = None
+    # Why Kea did not take the last configuration (until one succeeds)
+    error: Optional[str] = None

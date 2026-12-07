@@ -13,6 +13,7 @@ use madmind_api::{
     Response, parse_request,
 };
 
+use crate::dhcp::Dhcp;
 use crate::dns::Dns;
 use crate::firewall::{Firewall, FwError};
 use crate::ipsec::Ipsec;
@@ -49,6 +50,7 @@ pub struct Services {
     pub ipsec: Arc<Ipsec>,
     pub ovpn: Arc<Ovpn>,
     pub dns: Arc<Dns>,
+    pub dhcp: Arc<Dhcp>,
 }
 
 pub struct Server {
@@ -325,6 +327,22 @@ async fn handle(
             Ok(()) => Response::ok(request.id, &svc.dns.check(req).await),
         },
         Call::DnsStatus => Response::ok(request.id, &svc.dns.status().await),
+        Call::DhcpApply(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => match svc.dhcp.apply(req).await {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+            },
+        },
+        Call::DhcpRender(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => Response::ok(request.id, &svc.dhcp.render(req).await),
+        },
+        Call::DhcpStatus => Response::ok(request.id, &svc.dhcp.status().await),
+        Call::DhcpLeases => match svc.dhcp.leases().await {
+            Ok(reply) => Response::ok(request.id, &reply),
+            Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+        },
         Call::OvpnKill(req) => match req.check() {
             Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
             Ok(()) => match svc.ovpn.kill(req).await {
@@ -410,6 +428,16 @@ mod tests {
                     checkconf: dir.path().join("no-checkconf"),
                     checkzone: dir.path().join("no-checkzone"),
                     tmp: dir.path().to_path_buf(),
+                },
+            )),
+            dhcp: Arc::new(Dhcp::new(
+                dir.path().join("dhcp.json"),
+                crate::dhcp::Paths {
+                    conf: dir.path().join("kea-dhcp4.conf"),
+                    socket: dir.path().join("no-kea.sock"),
+                    systemctl: dir.path().join("no-systemctl"),
+                    journalctl: dir.path().join("no-journalctl"),
+                    net: dir.path().join("net"),
                 },
             )),
         };

@@ -4,6 +4,7 @@
 //! VPN and services move here in the next phases.
 
 mod ct;
+mod dhcp;
 mod dns;
 mod eval;
 mod firewall;
@@ -176,7 +177,20 @@ async fn serve(args: Args) -> Result<()> {
     let dns = Arc::new(dns::Dns::new(PathBuf::from(dns::STATE_PATH), dns::Paths::default()));
     let boot = dns.clone();
     tokio::spawn(async move { boot.start().await });
-    let services = server::Services { wg, ipsec, ovpn, dns };
+    // DHCP: the last configuration of Kea again, then kept in line
+    // (interfaces coming up, Kea stopped from outside)
+    let dhcp = Arc::new(dhcp::Dhcp::new(PathBuf::from(dhcp::STATE_PATH), dhcp::Paths::default()));
+    let watcher = dhcp.clone();
+    tokio::spawn(async move {
+        watcher.start().await;
+        let mut tick = tokio::time::interval(dhcp::WATCH_INTERVAL);
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            watcher.watch().await;
+        }
+    });
+    let services = server::Services { wg, ipsec, ovpn, dns, dhcp };
     let server = server::Server::bind(&args.socket, args.access, fw.clone(), services)?;
     let repairs = fw.clone();
     tokio::spawn(async move {

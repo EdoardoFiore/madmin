@@ -68,7 +68,7 @@ export async function renderDhcpDashboard(container, canManage) {
                             <div class="h1 mb-0 mt-1">${escapeHtml(status.total_leases)}</div>
                             ${status.config_valid !== null ? `
                             <div class="mt-1">
-                                <span class="badge ${status.config_valid ? 'bg-success' : 'bg-danger'}-lt">
+                                <span class="badge ${status.config_valid ? 'bg-success' : 'bg-danger'}-lt" title="${escapeHtml(status.error || '')}">
                                     <i class="ti ti-${status.config_valid ? 'check' : 'alert-triangle'} me-1"></i>
                                     ${status.config_valid ? t('dhcp.configValid') : t('dhcp.configInvalid')}
                                 </span>

@@ -948,6 +948,110 @@ def test_dns_through_madmind(token):
     assert "e2e.lab" not in sh("cat", "/etc/bind/named.conf.local").stdout
 
 
+# -- DHCP through madmind, Kea (2.24.0) -----------------------------------
+
+DHCP_HOST, DHCP_MAC = "10.77.50.1", "aa:bb:cc:dd:50:02"
+KEA_CONF = "/etc/kea/kea-dhcp4.conf"
+
+
+def _dhcp_ns_cleanup():
+    sh("ip", "netns", "del", "dhc", check=False)
+    sh("ip", "link", "del", "e2edhcp", check=False)
+
+
+@pytest.fixture
+def dhcp_ns():
+    """A namespace on a veth pair: the client side, with a known MAC."""
+    _dhcp_ns_cleanup()
+    sh("ip", "netns", "add", "dhc")
+    sh("ip", "link", "add", "e2edhcp", "type", "veth", "peer", "name", "eth0", "netns", "dhc")
+    sh("ip", "addr", "add", f"{DHCP_HOST}/24", "dev", "e2edhcp")
+    sh("ip", "link", "set", "e2edhcp", "up")
+    for cmd in (["ip", "link", "set", "eth0", "address", DHCP_MAC], ["ip", "link", "set", "eth0", "up"],
+                ["ip", "link", "set", "lo", "up"]):
+        sh("ip", "netns", "exec", "dhc", *cmd)
+    yield
+    _dhcp_ns_cleanup()
+
+
+def _dhcp_lease():
+    """A DHCP exchange from the namespace (busybox udhcpc, nothing
+    configured): the address offered, or None."""
+    out = sh("ip", "netns", "exec", "dhc", "busybox", "udhcpc", "-i", "eth0", "-n", "-q", "-f", "-t", "6",
+             "-T", "2", "-s", "/bin/true", check=False)
+    m = re.search(r"lease of (\d+\.\d+\.\d+\.\d+) obtained", out.stdout + out.stderr)
+    return m and m.group(1)
+
+
+def test_dhcp_through_madmind(token, dhcp_ns):
+    """Kea serves the configuration madmind writes: a client in a namespace
+    gets an address of the pool, its lease is listed from Kea; a reservation
+    is served after the reload; an option Kea would refuse is refused by the
+    API; madmind starts Kea again when it starts (boot); stop; the subnet
+    deleted leaves the file."""
+    base = "/api/modules/dhcp"
+    status, subnet = request("POST", f"{base}/subnets", {
+        "name": "e2e", "network": "10.77.50.0/24", "range_start": "10.77.50.100", "range_end": "10.77.50.150",
+        "gateway": DHCP_HOST, "dns_servers": DHCP_HOST, "interface": "e2edhcp"}, token=token, timeout=120)
+    assert status == 201, subnet
+    sid = subnet["id"]
+    try:
+        status, out = request("POST", f"{base}/start", token=token, timeout=180)
+        assert status == 200, out
+        assert _unit_active("kea-dhcp4-server")
+        assert not _unit_active("isc-dhcp-server")
+        text = sh("cat", KEA_CONF).stdout
+        assert text.startswith("// Written by madmind") and '"interface": "e2edhcp"' in text, text
+        assert sh("stat", "-c", "%a", KEA_CONF).stdout.strip() == "644"
+        assert sh("stat", "-c", "%a", "/var/lib/madmind/dhcp.json").stdout.strip() == "600"
+
+        try:
+            ip = wait_for(_dhcp_lease, timeout=60, interval=2, what="lease from Kea")
+        except AssertionError:
+            print(sh("journalctl", "-u", "kea-dhcp4-server", "-n", "50", "--no-pager", check=False).stdout)
+            print(sh("journalctl", "-u", "madmind", "-n", "50", "--no-pager", check=False).stdout)
+            raise
+        assert 100 <= int(ip.rsplit(".", 1)[1]) <= 150, ip
+        status, leases = request("GET", f"{base}/subnets/{sid}/leases", token=token)
+        assert status == 200 and any(lease["ip_address"] == ip and lease["mac_address"] == DHCP_MAC
+                                     for lease in leases), leases
+
+        # a reservation: Kea reloaded, the client gets it
+        status, host = request("POST", f"{base}/subnets/{sid}/hosts",
+                               {"hostname": "e2e-client", "mac_address": DHCP_MAC, "ip_address": "10.77.50.20"},
+                               token=token, timeout=120)
+        assert status == 201, host
+        assert "10.77.50.20" in sh("cat", KEA_CONF).stdout
+        wait_for(lambda: _dhcp_lease() == "10.77.50.20", timeout=40, interval=2, what="reserved address")
+
+        # an option Kea reads as addresses, given a name: refused by the API
+        status, out = request("POST", f"{base}/options", {"subnet_id": sid, "option_name": "ntp-servers",
+                                                         "option_value": "pool.ntp.org"}, token=token)
+        assert status == 422, out
+        status, opt = request("POST", f"{base}/options", {"subnet_id": sid, "option_name": "ntp-servers",
+                                                         "option_value": DHCP_HOST}, token=token, timeout=120)
+        assert status == 201, opt
+        assert '"ntp-servers"' in sh("cat", KEA_CONF).stdout
+        status, st = request("GET", f"{base}/status", token=token)
+        assert status == 200 and st["running"] and st["config_valid"] is True and st["total_leases"] >= 1, st
+
+        # madmind starts Kea again when it starts (boot)
+        sh("systemctl", "stop", "kea-dhcp4-server")
+        sh("systemctl", "restart", "madmind")
+        wait_for(lambda: _unit_active("kea-dhcp4-server"), timeout=60, what="Kea started again by madmind")
+        wait_healthy()
+        wait_for(lambda: _dhcp_lease() == "10.77.50.20", timeout=40, interval=2, what="served after restart")
+
+        status, out = request("POST", f"{base}/stop", token=token, timeout=180)
+        assert status == 200, out
+        assert not _unit_active("kea-dhcp4-server")
+        status, st = request("GET", f"{base}/status", token=token)
+        assert status == 200 and st["running"] is False and st["enabled"] is False, st
+    finally:
+        request("DELETE", f"{base}/subnets/{sid}", token=token, timeout=120)
+    assert "e2edhcp" not in sh("cat", KEA_CONF).stdout
+
+
 def test_restart_keeps_firewall():
     before = input_rules()
     restart_madmin()

@@ -1,17 +1,15 @@
 {
     "id": "dhcp",
     "name": "DHCP Server",
-    "version": "1.2.0",
-    "description": "ISC DHCP server management with multi-interface subnets, pools, static reservations and live lease monitoring",
+    "version": "1.3.0",
+    "description": "DHCP server (Kea, through madmind) with multi-interface subnets, pools, static reservations and live lease monitoring",
     "author": "MADMIN Team",
-    "openapi_tag_description": "ISC DHCP server — subnets, pools, static reservations and live lease monitoring.",
+    "openapi_tag_description": "DHCP server (Kea DHCPv4) — subnets, pools, static reservations and live lease monitoring.",
     "system_dependencies": {
         "apt": [
-            "isc-dhcp-server"
+            "kea-dhcp4-server"
         ],
-        "pip": [
-            "jinja2>=3.0"
-        ]
+        "pip": []
     },
     "database_migrations": [
         "migrations/001_initial.py"
@@ -58,7 +56,7 @@
             "dhcp_option"
         ],
         "irrecoverable_files": [],
-        "post_restore": null
+        "post_restore": "hooks/post_restore.py"
     },
     "dashboard_widgets": [
         {

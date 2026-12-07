@@ -3,7 +3,6 @@ DHCP Module - API Router
 
 FastAPI endpoints for DHCP server management.
 """
-import asyncio
 import logging
 from typing import List, Optional
 from uuid import UUID
@@ -23,6 +22,7 @@ from .models import (
     DhcpLeaseInfo, DhcpServiceStatus
 )
 from .service import dhcp_service
+from . import sync as dhcpsync
 from core.network.service import NetworkService
 
 logger = logging.getLogger(__name__)
@@ -33,42 +33,73 @@ router = APIRouter()
 #  SYSTEM / SERVICE
 # ============================================================
 
+async def _apply(session: AsyncSession, what: str) -> None:
+    """The configuration to madmind after a change already committed (Kea
+    reloads when it runs). Not applied: logged, shown by /status, and the
+    next apply (or madmind's start) carries it."""
+    try:
+        reply = await dhcpsync.apply(session)
+    except dhcpsync.DhcpSyncError as e:
+        logger.error(f"DHCP: configuration not applied after {what}: {e}")
+        return
+    ok, msg = dhcpsync.message(reply)
+    if not ok:
+        logger.error(f"DHCP: configuration not applied after {what}: {msg}")
+
+
+async def _run(session: AsyncSession, ok: str, restart: bool = False) -> dict:
+    """Kea running on the current configuration; the desired state kept
+    (madmind starts it again at boot)."""
+    result = await session.execute(
+        select(DhcpSubnet).where(DhcpSubnet.enabled == True)  # noqa: E712
+    )
+    enabled = result.scalars().all()
+    if not enabled:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Impossibile avviare: nessuna subnet abilitata configurata"
+        )
+    valid, msg = dhcp_service.validate_subnet_interface_match(enabled, NetworkService.get_interfaces())
+    if not valid:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Errore configurazione: {msg}")
+    try:
+        reply = await dhcpsync.apply(session, running=True, restart=restart)
+    except dhcpsync.DhcpSyncError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"madmind: {e}")
+    success, msg = dhcpsync.message(reply, ok)
+    if not success:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
+    settings = await dhcp_service.get_or_create_settings(session)
+    settings.service_enabled = True
+    await session.commit()
+    return {"message": msg}
+
+
 @router.get("/status", response_model=DhcpServiceStatus)
 async def get_status(
     session: AsyncSession = Depends(get_session),
     _user: User = Depends(require_permission("dhcp.view"))
 ):
     """Get DHCP service status and statistics."""
-    svc = dhcp_service.get_service_status()
+    live = await dhcpsync.status()
+    settings = await dhcp_service.get_or_create_settings(session)
 
-    # Count subnets
     result = await session.execute(select(func.count(DhcpSubnet.id)))
     total_subnets = result.scalar() or 0
-
-    # Count hosts
     result = await session.execute(select(func.count(DhcpHost.id)))
     total_hosts = result.scalar() or 0
+    leases = await dhcpsync.leases()
 
-    # Count active leases
-    leases = dhcp_service.parse_leases()
-    total_leases = len(leases)
-
-    # Validate config
-    config_valid = None
-    try:
-        valid, _ = await asyncio.to_thread(dhcp_service.validate_config)
-        config_valid = valid
-    except Exception:
-        pass
-
+    uptime = live.get("uptime")
     return DhcpServiceStatus(
-        running=svc["running"],
-        enabled=svc["enabled"],
-        uptime=svc.get("uptime"),
+        running=bool(live.get("active")),
+        enabled=settings.service_enabled,
+        uptime=f"{uptime} s" if uptime is not None else None,
         total_subnets=total_subnets,
         total_hosts=total_hosts,
-        total_leases=total_leases,
-        config_valid=config_valid
+        total_leases=len(leases),
+        config_valid=None if live.get("state") == "unknown" else not live.get("error"),
+        error=live.get("error"),
     )
 
 
@@ -86,18 +117,8 @@ async def apply_config(
     session: AsyncSession = Depends(get_session),
     _user: User = Depends(require_permission("dhcp.manage"))
 ):
-    """Generate config, validate, and restart service."""
-    success, message = await dhcp_service.apply_config(session)
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=message
-        )
-    # Persist desired state: service should be running (restored on app startup)
-    settings = await dhcp_service.get_or_create_settings(session)
-    settings.service_enabled = True
-    await session.commit()
-    return {"message": message}
+    """Configuration to madmind and Kea restarted on it."""
+    return await _run(session, "Configurazione applicata e servizio riavviato", restart=True)
 
 
 @router.post("/start")
@@ -105,29 +126,8 @@ async def start_service(
     session: AsyncSession = Depends(get_session),
     _user: User = Depends(require_permission("dhcp.manage"))
 ):
-    """Start DHCP service (applies config first)."""
-    # Check for enabled subnets
-    result = await session.execute(
-        select(func.count(DhcpSubnet.id)).where(DhcpSubnet.enabled == True)
-    )
-    if (result.scalar() or 0) == 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Impossibile avviare: nessuna subnet abilitata configurata"
-        )
-
-    # Apply config before starting
-    success, message = await dhcp_service.apply_config(session)
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=message
-        )
-    # Persist desired state: service should be running (restored on app startup)
-    settings = await dhcp_service.get_or_create_settings(session)
-    settings.service_enabled = True
-    await session.commit()
-    return {"message": message}
+    """Start the DHCP server (configuration written and tested first)."""
+    return await _run(session, "Servizio DHCP avviato")
 
 
 @router.post("/stop")
@@ -149,17 +149,17 @@ async def stop_service(
             detail="DHCP non arrestabile: una LAN gestita è attiva e dipende dal servizio"
         )
 
-    success, message = await asyncio.to_thread(dhcp_service.stop_service)
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=message
-        )
+    try:
+        reply = await dhcpsync.apply(session, running=False)
+    except dhcpsync.DhcpSyncError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"madmind: {e}")
+    if reply.get("error") and (await dhcpsync.status()).get("active"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=reply["error"])
     # Persist desired state: must stay DOWN across restarts
     settings = await dhcp_service.get_or_create_settings(session)
     settings.service_enabled = False
     await session.commit()
-    return {"message": message}
+    return {"message": "Servizio DHCP arrestato"}
 
 
 @router.post("/restart")
@@ -167,29 +167,8 @@ async def restart_service(
     session: AsyncSession = Depends(get_session),
     _user: User = Depends(require_permission("dhcp.manage"))
 ):
-    """Restart DHCP service (re-applies config)."""
-    # Check for enabled subnets
-    result = await session.execute(
-        select(func.count(DhcpSubnet.id)).where(DhcpSubnet.enabled == True)
-    )
-    if (result.scalar() or 0) == 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Impossibile riavviare: nessuna subnet abilitata configurata"
-        )
-
-    # Apply config before restarting
-    success, message = await dhcp_service.apply_config(session)
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=message
-        )
-    # Persist desired state: service should be running (restored on app startup)
-    settings = await dhcp_service.get_or_create_settings(session)
-    settings.service_enabled = True
-    await session.commit()
-    return {"message": message}
+    """Restart the DHCP server (configuration written again)."""
+    return await _run(session, "Servizio DHCP riavviato", restart=True)
 
 
 @router.get("/config/preview")
@@ -197,18 +176,24 @@ async def preview_config(
     session: AsyncSession = Depends(get_session),
     _user: User = Depends(require_permission("dhcp.manage"))
 ):
-    """Preview the generated dhcpd.conf without applying."""
-    config = await dhcp_service.generate_config(session)
-    return {"config": config}
+    """kea-dhcp4.conf as madmind would write it, without applying."""
+    try:
+        return {"config": await dhcpsync.render(session)}
+    except dhcpsync.DhcpSyncError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"madmind: {e}")
 
 
 @router.get("/config/validate")
 async def validate_config(
     _user: User = Depends(require_permission("dhcp.manage"))
 ):
-    """Validate current dhcpd.conf syntax."""
-    valid, message = await asyncio.to_thread(dhcp_service.validate_config)
-    return {"valid": valid, "message": message}
+    """Whether Kea took the last configuration."""
+    live = await dhcpsync.status()
+    if live.get("state") == "unknown":
+        return {"valid": False, "message": "madmind non raggiungibile"}
+    if live.get("error"):
+        return {"valid": False, "message": live["error"]}
+    return {"valid": True, "message": "Configurazione accettata da Kea"}
 
 
 # ============================================================
@@ -223,6 +208,7 @@ async def list_subnets(
     """List all DHCP subnets."""
     result = await session.execute(select(DhcpSubnet))
     subnets = result.scalars().all()
+    leases = await dhcpsync.leases()
 
     response = []
     for subnet in subnets:
@@ -234,9 +220,7 @@ async def list_subnets(
         )
         host_count = host_result.scalar() or 0
 
-        # Count leases in this subnet
-        subnet_leases = dhcp_service.get_leases_for_subnet(subnet.network)
-        active_leases = len(subnet_leases)
+        active_leases = len(dhcpsync.in_network(leases, subnet.network))
 
         response.append(DhcpSubnetRead(
             id=subnet.id,
@@ -289,6 +273,7 @@ async def create_subnet(
     session.add(subnet)
     await session.commit()
     await session.refresh(subnet)
+    await _apply(session, "subnet create")
 
     return DhcpSubnetRead(
         **subnet.dict(),
@@ -322,8 +307,7 @@ async def get_subnet(
     )
     host_count = host_result.scalar() or 0
 
-    # Count leases
-    subnet_leases = dhcp_service.get_leases_for_subnet(subnet.network)
+    subnet_leases = dhcpsync.in_network(await dhcpsync.leases(), subnet.network)
 
     return DhcpSubnetRead(
         **subnet.dict(),
@@ -400,6 +384,7 @@ async def update_subnet(
     session.add(subnet)
     await session.commit()
     await session.refresh(subnet)
+    await _apply(session, "subnet update")
 
     host_result = await session.execute(
         select(func.count(DhcpHost.id)).where(
@@ -407,7 +392,7 @@ async def update_subnet(
         )
     )
     host_count = host_result.scalar() or 0
-    subnet_leases = dhcp_service.get_leases_for_subnet(subnet.network)
+    subnet_leases = dhcpsync.in_network(await dhcpsync.leases(), subnet.network)
 
     return DhcpSubnetRead(
         **subnet.dict(),
@@ -442,6 +427,7 @@ async def delete_subnet(
 
     await session.delete(subnet)
     await session.commit()
+    await _apply(session, "subnet delete")
 
 
 # ============================================================
@@ -542,6 +528,7 @@ async def create_host(
     session.add(host)
     await session.commit()
     await session.refresh(host)
+    await _apply(session, "reservation create")
 
     return host
 
@@ -600,6 +587,7 @@ async def update_host(
     session.add(host)
     await session.commit()
     await session.refresh(host)
+    await _apply(session, "reservation update")
 
     return host
 
@@ -628,6 +616,7 @@ async def delete_host(
 
     await session.delete(host)
     await session.commit()
+    await _apply(session, "reservation delete")
 
 
 # ============================================================
@@ -639,7 +628,7 @@ async def list_leases(
     _user: User = Depends(require_permission("dhcp.view"))
 ):
     """List all active DHCP leases."""
-    return dhcp_service.parse_leases()
+    return await dhcpsync.leases()
 
 
 @router.get("/subnets/{subnet_id}/leases",
@@ -660,7 +649,7 @@ async def list_subnet_leases(
             detail="Subnet not found"
         )
 
-    return dhcp_service.get_leases_for_subnet(subnet.network)
+    return dhcpsync.in_network(await dhcpsync.leases(), subnet.network)
 
 
 # ============================================================
@@ -711,6 +700,7 @@ async def create_option(
     session.add(option)
     await session.commit()
     await session.refresh(option)
+    await _apply(session, "option create")
 
     return option
 
@@ -735,3 +725,4 @@ async def delete_option(
 
     await session.delete(option)
     await session.commit()
+    await _apply(session, "option delete")

@@ -517,7 +517,13 @@ La scheda **Lease** mostra i dispositivi attualmente connessi con IP assegnato, 
 
 #### Applicare la Configurazione
 
-Dopo ogni modifica premere **Applica Configurazione** — il servizio DHCP viene riavviato con la nuova configurazione.
+Il server DHCP è Kea (da MADMIN 2.24.0; prima isc-dhcp-server, non più mantenuto in Ubuntu 26.04).
+
+- Ogni modifica a subnet, prenotazioni e opzioni è applicata subito: il server attivo ricarica la configurazione senza interrompere il servizio e senza perdere i lease.
+- **Applica Configurazione** riscrive tutto e riavvia il servizio.
+- Il server avviato riparte da solo dopo un riavvio della macchina; quello fermato resta fermo.
+- Un'interfaccia che non esiste ancora (es. una VLAN non ancora attiva) viene aggiunta appena compare.
+- Le opzioni DHCP accettano i nomi di Kea (es. `ntp-servers`, `domain-search`, `tftp-server-name`) e un valore del tipo previsto: un'opzione di indirizzi accetta solo indirizzi IP.
 
 ---
 

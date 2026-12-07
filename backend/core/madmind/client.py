@@ -121,6 +121,9 @@ class MockMadmindClient(MadmindClient):
         # DNS: the last dns_apply, named running or not
         self.dns: Optional[dict] = None
         self.dns_up = False
+        # DHCP: the last dhcp_apply, Kea running or not
+        self.dhcp: Optional[dict] = None
+        self.dhcp_up = False
 
     def _end(self, outcome: str, reason: str) -> None:
         import time
@@ -256,6 +259,23 @@ class MockMadmindClient(MadmindClient):
             return {"errors": []}
         if method == "dns_status":
             return {"active": self.dns_up, "state": "active" if self.dns_up else "inactive"}
+        if method == "dhcp_apply":
+            import copy
+            spec = copy.deepcopy(params or {})
+            old, self.dhcp = self.dhcp, spec
+            changed = not (old and {**old, "restart": False} == {**spec, "restart": False})
+            was = self.dhcp_up
+            self.dhcp_up = bool(spec.get("running"))
+            return {"changed": changed, "started": self.dhcp_up and not was, "stopped": was and not self.dhcp_up,
+                    "reloaded": self.dhcp_up and was and changed and not spec.get("restart"),
+                    "restarted": self.dhcp_up and was and bool(spec.get("restart"))}
+        if method == "dhcp_render":
+            import json
+            return {"config": json.dumps({"Dhcp4": params or {}}, indent=2)}
+        if method == "dhcp_status":
+            return {"active": self.dhcp_up, "state": "active" if self.dhcp_up else "inactive"}
+        if method == "dhcp_leases":
+            return {"leases": []}
         if method == "firewall_status":
             return {"loaded": False, "managed": False, "applied_at": None, "repairs": 0, "last_error": None,
                     "pending_until": self.pending_until, "last_commit": self.last_commit}

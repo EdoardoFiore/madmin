@@ -19,6 +19,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub mod dhcp;
 pub mod dns;
 pub mod firewall;
 pub mod ipsec;
@@ -111,6 +112,14 @@ pub enum Call {
     DnsCheck(dns::DnsApply),
     /// named.service's state.
     DnsStatus,
+    /// Bring the DHCP server (Kea DHCPv4) to the given configuration ([`dhcp`]).
+    DhcpApply(dhcp::DhcpApply),
+    /// kea-dhcp4.conf as `dhcp_apply` would write it, changing nothing.
+    DhcpRender(dhcp::DhcpApply),
+    /// Kea's state and the last apply's error.
+    DhcpStatus,
+    /// Kea's leases.
+    DhcpLeases,
     /// What is loaded, since when, how often it was put back.
     FirewallStatus,
 }
@@ -351,6 +360,10 @@ pub fn schema() -> serde_json::Value {
             "dns_apply": schemars::schema_for!(dns::DnsApplyReply),
             "dns_check": schemars::schema_for!(dns::DnsCheckReply),
             "dns_status": schemars::schema_for!(dns::DnsStatusReply),
+            "dhcp_apply": schemars::schema_for!(dhcp::DhcpApplyReply),
+            "dhcp_render": schemars::schema_for!(dhcp::DhcpRenderReply),
+            "dhcp_status": schemars::schema_for!(dhcp::DhcpStatusReply),
+            "dhcp_leases": schemars::schema_for!(dhcp::DhcpLeasesReply),
         },
     })
 }
