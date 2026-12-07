@@ -8,6 +8,20 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.12.0] - 2026-12-07
+
+Commit-confirm for the firewall: a change that can cut off access to the machine is loaded on trial and undone by madmind unless it is confirmed in time.
+
+### Added
+- madmind: `firewall_apply_pending` (ruleset + `confirm_timeout`, 10..3600 s), `firewall_confirm`, `firewall_rollback`; `firewall_status` reports `pending_until` and `last_commit` (outcome confirmed / rolled_back, reason request / timeout / restart). While a ruleset is pending the boot copy stays the last confirmed one; madmind loads it again at the deadline (own timer, checked every second), on rollback, or when it starts with a ruleset still pending (marker `/var/lib/madmind/firewall.pending`).
+- Backend (`core/firewall/commit.py`): a change made by a user (not the system, a backup restore or a manager command) that changes the input, gateway or prerouting chains or any address set is applied pending (`FIREWALL_CONFIRM_TIMEOUT`, default 120 s). Its configuration versions are `pending` until madmind confirms or rolls back; after a rollback the firewall configuration of the last confirmed version is written back to the database and recorded as a `rollback` version. No ruleset is loaded while madmind has rolled back and the database is not settled yet. Settled at startup before the first apply, and by a watcher.
+- API: `GET /api/firewall/commit`, `POST /api/firewall/commit/confirm`, `POST /api/firewall/commit/rollback`; `POST /api/config/versions/{n}/restore` (rollback N: the firewall configuration of version n applied as a new version; 409 while a change is pending).
+- UI: banner on every page with the countdown, Confirm and Cancel (`commit-banner.js`); **Versions** panel in the firewall hub (status, changes against the parent, restore).
+- Tests: unit (`test_firewall_commit.py`, madmind pending/confirm/rollback/restart), e2e `test_commit.py` (confirm, rollback, timeout, backend restart while pending, restore), frontend banner. The other e2e and frontend tests confirm a trial left by a test (`conftest.py`).
+
+### Changed
+- `apply_rules()` takes `message` and decides confirm from the version kind and the actor; the backup import functions for firewall rules, objects, pools and sections also take the data directly (used by the restore).
+
 ## [2.11.1] - 2026-12-07
 
 ### Fixed
