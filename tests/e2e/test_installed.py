@@ -824,7 +824,8 @@ def _swanctl_conns():
 def _ipsec_start(base, tid, token):
     """Start against a peer that never answers: charon either is still
     negotiating when madmind stops waiting (initiated) or has already given
-    up on it ("No response from peer"); the tunnel stays enabled either way."""
+    up on it ("No response from peer", with or without retransmits logged);
+    the tunnel stays enabled either way."""
     status, out = request("POST", f"{base}/{tid}/start", token=token)
     if status == 500:
         assert out["detail"].startswith("No response from peer"), out

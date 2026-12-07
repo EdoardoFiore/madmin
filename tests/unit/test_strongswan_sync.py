@@ -145,3 +145,13 @@ def test_mock_madmind_ipsec():
     r = asyncio.run(m.call("ipsec_apply", {"connections": []}))
     assert r["unloaded"] == [spec["name"]]
     assert asyncio.run(m.call("ipsec_status"))["sas"] == []
+
+
+def test_initiate_reason():
+    assert sync.initiate_reason("[IKE] retransmit 2 of request\n[IKE] establishing IKE_SA 'x' failed"
+                                ).startswith("No response from peer")
+    # charon gave up before a retransmit was logged
+    assert sync.initiate_reason("[IKE] establishing IKE_SA 'madmin_ab' failed").startswith("No response from peer")
+    assert sync.initiate_reason("[IKE] received AUTHENTICATION_FAILED\n[IKE] establishing IKE_SA 'x' failed"
+                                ).startswith("Authentication failed")
+    assert sync.initiate_reason("something else") == "something else"

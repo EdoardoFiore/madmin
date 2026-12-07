@@ -263,6 +263,8 @@ _REASONS = [
     # IKE_SA_INIT is almost always an IKEv1-only gateway
     ("invalid_syntax", "Peer rejected IKE_SA_INIT as malformed (INVALID_SYNTAX) — the peer most likely does not support IKEv2 at all; try setting IKE version to 1"),
     ("retransmit", "No response from peer — unreachable / wrong remote address / UDP 500/4500 blocked"),
+    # charon gave up before any retransmit was logged (no route, send failed)
+    ("establishing IKE_SA", "No response from peer — IKE negotiation failed, endpoint unreachable"),
 ]
 
 
