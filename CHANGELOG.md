@@ -8,6 +8,22 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.23.0] - 2026-12-07
+
+### Changed
+- DNS (module 1.5.0) runs through madmind: the backend no longer writes BIND files nor runs systemctl. madmind gets the desired configuration (`dns_apply`: options, master zones with their records, forward and stub zones), writes `named.conf.options`, `named.conf.local` and the zone files from typed values, checks them with `named-checkconf` / `named-checkzone` before they replace the files named reads, and starts, reloads or stops `named.service`. When named does not take the new files the previous ones are put back.
+- A zone's SOA serial goes up only when its content changes; a no-op apply leaves files and named alone.
+- A record is checked by madmind before it is committed (`dns_check`, the same checks, nothing changed): one named-checkzone refuses (a CNAME next to other data, for instance) is refused with the reason.
+- A started server comes back at boot from madmind's own copy (`/var/lib/madmind/dns.json`), without the backend; a stopped one stays stopped.
+- Restore: the restored rows are the desired state (checked again in Python and in madmind, a bad zone or record left out and logged); the module now has a `post_restore` hook.
+- First start after the upgrade: madmind rewrites the BIND files; the serial of each zone becomes the current time (still higher than before).
+- Disabling the module sends an empty configuration first (MADMIN's zones gone from named.conf.local).
+- madmind unit: `ReadWritePaths=-/etc/bind`. The pip package `jinja2` is no longer needed by the module.
+- madmind: file writes and command runs shared by OpenVPN and DNS (`sysutil.rs`).
+
+### Tests
+- madmind: configuration and zone files, TXT chunks and escapes, serial moving only on change, named following the configuration (start, no-op, reload, restart, stop, bad zone refused with the old files kept). Unit: options, allow-query and forwarders filtered, zones and records built from the rows, bad rows refused or left out, replies, mock round trip. e2e: a zone and its records served by named, files 0644 with madmind's header, serial unchanged on a no-op and moved by a change, a CNAME next to an A refused before commit, named started again by madmind, stop, zone file removed on delete.
+
 ## [2.22.0] - 2026-12-07
 
 ### Changed
