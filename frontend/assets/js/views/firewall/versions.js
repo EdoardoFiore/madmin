@@ -12,6 +12,7 @@ import { checkPermission } from '../../app.js';
 import { t } from '../../i18n.js';
 import { escapeHtml, showToast, confirmDialog, formatDate } from '../../utils.js';
 import { openSidePanel } from './tools.js';
+import { stateLines, diffLines, hunks } from './nft-text.js';
 
 const PAGE = 30;
 
@@ -39,24 +40,27 @@ function summaryLine(summary) {
     return parts.join('') || `<span class="text-muted">${escapeHtml(t('firewall.commit.noChanges'))}</span>`;
 }
 
-function itemText(item) {
-    if (item && typeof item === 'object') {
-        const name = item.name ?? item.comment ?? item.id;
-        const json = JSON.stringify(item);
-        return name ? `${name} — ${json}` : json;
-    }
-    return String(item);
-}
-
-function diffHtml(changes) {
-    const entries = Object.entries(changes || {});
-    if (!entries.length) return `<div class="text-muted small">${escapeHtml(t('firewall.commit.noChanges'))}</div>`;
-    return entries.map(([path, c]) => `
-        <div class="mb-2">
-            <div class="fw-bold small mb-1"><code>${escapeHtml(path)}</code></div>
-            ${(c.added || []).map(i => `<div class="small font-monospace text-success text-break">+ ${escapeHtml(itemText(i))}</div>`).join('')}
-            ${(c.removed || []).map(i => `<div class="small font-monospace text-danger text-break">− ${escapeHtml(itemText(i))}</div>`).join('')}
-        </div>`).join('');
+/** GitHub-style unified diff of two versions' states, as nft text. */
+function diffHtml(oldState, newState) {
+    const diff = diffLines(stateLines(oldState), stateLines(newState));
+    const added = diff.filter(d => d.type === '+' && !d.header).length;
+    const removed = diff.filter(d => d.type === '-' && !d.header).length;
+    const parts = hunks(diff);
+    if (!parts.length) return `<div class="text-muted small">${escapeHtml(t('firewall.commit.noChanges'))}</div>`;
+    const rows = parts.map(h => `
+        <tr class="hunk"><td class="ln"></td><td class="ln"></td><td class="sign"></td>
+            <td>@@ -${h.oldStart},${h.oldCount} +${h.newStart},${h.newCount} @@ ${escapeHtml(h.title)}</td></tr>
+        ${h.lines.map(d => `
+        <tr class="${d.type === '+' ? 'add' : d.type === '-' ? 'del' : ''}${d.header ? ' head' : ''}">
+            <td class="ln">${d.oldNo ?? ''}</td><td class="ln">${d.newNo ?? ''}</td>
+            <td class="sign">${d.type === ' ' ? '' : d.type}</td><td>${escapeHtml(d.text)}</td>
+        </tr>`).join('')}`).join('');
+    return `
+        <div class="fw-diff-stat small mb-1">
+            <span class="text-success">+${added}</span> <span class="text-danger">−${removed}</span>
+            <span class="text-muted ms-1">${escapeHtml(t('firewall.commit.diffHint'))}</span>
+        </div>
+        <div class="fw-diff"><table>${rows}</table></div>`;
 }
 
 function rowHtml(v, latest, canManage) {
@@ -136,8 +140,9 @@ export function openVersions() {
             box.classList.remove('d-none');
             box.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
             try {
-                const d = await apiGet(`/config/versions/${number}/diff`);
-                box.innerHTML = diffHtml(d.changes);
+                const v = await apiGet(`/config/versions/${number}`);
+                const parent = v.parent ? await apiGet(`/config/versions/${v.parent}`) : null;
+                box.innerHTML = diffHtml(parent?.state, v.state);
             } catch (err) {
                 box.innerHTML = `<div class="text-danger small">${escapeHtml(err?.message || '')}</div>`;
             }

@@ -784,7 +784,8 @@
             "kind_rollback": "ripristino",
             "kind_restore": "import",
             "loadMore": "Carica altre",
-            "empty": "Nessuna versione registrata"
+            "empty": "Nessuna versione registrata",
+            "diffHint": "rispetto alla versione precedente, in sintassi nft"
         }
     },
     "network": {

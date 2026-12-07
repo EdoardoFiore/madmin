@@ -121,3 +121,26 @@ def test_commit_banner_confirm(app, errors, api_token):
     finally:
         request("DELETE", f"/api/firewall/rules/{rule['id']}", token=api_token)
     assert not errors, errors
+
+
+def test_versions_diff_is_nft(app, errors, api_token):
+    """The versions panel shows a change as an nft line diff, not JSON."""
+    from madmin_client import confirm_pending, request
+    status, rule = request("POST", "/api/firewall/rules", {
+        "table_name": "filter", "chain": "INPUT", "action": "ACCEPT", "protocol": "tcp",
+        "port": "9412", "comment": "ui-diff", "enabled": True,
+    }, token=api_token)
+    assert status in (200, 201), rule
+    confirm_pending()
+    try:
+        app.goto(BASE + "/#firewall/advanced")
+        app.click("#fw-open-versions")
+        app.wait_for_selector("#ver-list .ver-diff-btn")
+        app.locator("#ver-list .ver-diff-btn").first.click()
+        app.wait_for_selector(".fw-diff tr.add")
+        added = app.text_content(".fw-diff")
+        assert 'add rule inet madmin input tcp dport 9412 accept comment "ui-diff"' in added, added
+        assert "@@ " in added and '"comment":' not in added
+    finally:
+        request("DELETE", f"/api/firewall/rules/{rule['id']}", token=api_token)
+    assert not errors, errors

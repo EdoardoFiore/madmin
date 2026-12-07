@@ -14,6 +14,7 @@ import { buildAddressPicker, rulePickerItems, objectPickerItem } from './address
 import { MANAGED_NAT_SENTINEL, validateRuleConstraints, groupBySections, terminateSessions, closeRevokedSessions, shadowBadge, natBadge, portForwardWarnings,
     natChanged } from './shared.js';
 import { loadInterfaces, natSourceOptions, natSourcePayload } from './interfaces.js';
+import { nftIface, nftPorts, nftRate } from './nft-text.js';
 
 let rules = [];
 let natPools = [];  // GET /firewall/nat-pools, for the NAT address selects
@@ -949,23 +950,6 @@ function toggleActionFields() {
     document.querySelectorAll('.field-drop-info').forEach(el => {
         el.style.display = isBlocking ? 'block' : 'none';
     });
-}
-
-/** nft form of an interface match (iptables-style "eth+" = prefix). */
-const nftIface = (v) => `"${v.endsWith('+') ? v.slice(0, -1) + '*' : v}"`;
-
-/** nft form of a port spec ("80", "1000:2000", "22,80"). */
-function nftPorts(port) {
-    const parts = port.split(',').map(p => p.trim().replace(':', '-')).filter(Boolean);
-    return parts.length > 1 ? `{ ${parts.join(', ')} }` : parts[0];
-}
-
-/** nft form of an iptables-style rate ("10/min" → "10/minute"). */
-function nftRate(rate) {
-    const [n, unit = 'second'] = rate.split('/');
-    const units = { s: 'second', sec: 'second', second: 'second', m: 'minute', min: 'minute', minute: 'minute',
-                    h: 'hour', hour: 'hour', d: 'day', day: 'day' };
-    return `${n}/${units[unit] || unit}`;
 }
 
 /**

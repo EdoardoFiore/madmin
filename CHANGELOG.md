@@ -8,6 +8,14 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.13.0] - 2026-12-07
+
+### Changed
+- Firewall versions panel: **Changes** shows a GitHub-style unified diff against the parent version (hunks with `@@` ranges and the section they are in, line numbers, red/green lines) instead of JSON items. Each rule is one line in nft syntax, the same as the rule editor's preview (`views/firewall/nft-text.js`, shared with the editor), grouped by table/chain in evaluation order, then forward groups, address objects, groups and IP pools.
+
+### Added
+- Frontend test: the versions diff shows the nft line of an added rule.
+
 ## [2.12.2] - 2026-12-07
 
 ### Security

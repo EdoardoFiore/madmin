@@ -784,7 +784,8 @@
             "kind_rollback": "restore",
             "kind_restore": "import",
             "loadMore": "Load more",
-            "empty": "No versions recorded"
+            "empty": "No versions recorded",
+            "diffHint": "against the previous version, in nft syntax"
         }
     },
     "network": {

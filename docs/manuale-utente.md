@@ -274,7 +274,7 @@ Più modifiche fatte durante la prova vengono confermate o annullate insieme. Le
 
 ### Versioni
 
-Il pulsante **Versioni** mostra ogni configurazione applicata, numerata, con autore, stato (confermata, da confermare, annullata) e le differenze rispetto alla precedente. Con `firewall.manage`, **Ripristina** riporta la configurazione del firewall (regole, oggetti, gruppi, IP Pool) a quella di una versione confermata: il ripristino diventa una nuova versione e, se cambia l'accesso alla macchina, va confermato come ogni altra modifica. Il ripristino non è possibile mentre una modifica attende conferma.
+Il pulsante **Versioni** mostra ogni configurazione applicata, numerata, con autore e stato (confermata, da confermare, annullata). **Differenze** confronta la versione con la precedente come un diff di GitHub: ogni regola è una riga in sintassi nft (la stessa dell'anteprima nell'editor), raggruppata per catena, seguita da gruppi forward, oggetti, gruppi di indirizzi e IP Pool; in verde le righe aggiunte, in rosso le rimosse, attorno qualche riga invariata. Una regola modificata appare come una riga rimossa e una aggiunta. Con `firewall.manage`, **Ripristina** riporta la configurazione del firewall (regole, oggetti, gruppi, IP Pool) a quella di una versione confermata: il ripristino diventa una nuova versione e, se cambia l'accesso alla macchina, va confermato come ogni altra modifica. Il ripristino non è possibile mentre una modifica attende conferma.
 
 ### Simula pacchetto
 

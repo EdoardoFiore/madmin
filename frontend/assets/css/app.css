@@ -745,3 +745,49 @@ tr.fw-row-flash > td {
 .fw-capture-search {
     max-width: 320px;
 }
+
+/* Configuration versions: GitHub-style diff of the nft text */
+.fw-diff {
+    border: 1px solid var(--tblr-border-color);
+    border-radius: var(--tblr-border-radius);
+    overflow: auto;
+    max-height: 60vh;
+    font-family: var(--tblr-font-monospace);
+    font-size: .78rem;
+    line-height: 1.5;
+}
+.fw-diff table {
+    width: 100%;
+    border-collapse: collapse;
+}
+.fw-diff td {
+    padding: 0 .5rem;
+    white-space: pre-wrap;
+    word-break: break-all;
+    vertical-align: top;
+}
+.fw-diff td.ln {
+    width: 1%;
+    min-width: 3em;
+    text-align: right;
+    color: var(--tblr-secondary);
+    user-select: none;
+    white-space: nowrap;
+}
+.fw-diff td.sign {
+    width: 1%;
+    user-select: none;
+    padding: 0 .25rem;
+}
+.fw-diff tr.add td { background: rgba(var(--tblr-success-rgb), .12); }
+.fw-diff tr.add td.ln, .fw-diff tr.add td.sign { background: rgba(var(--tblr-success-rgb), .22); }
+.fw-diff tr.del td { background: rgba(var(--tblr-danger-rgb), .12); }
+.fw-diff tr.del td.ln, .fw-diff tr.del td.sign { background: rgba(var(--tblr-danger-rgb), .22); }
+.fw-diff tr.hunk td {
+    background: rgba(var(--tblr-primary-rgb), .08);
+    color: var(--tblr-secondary);
+    padding-top: .15rem;
+    padding-bottom: .15rem;
+}
+.fw-diff tr.head td:last-child { color: var(--tblr-secondary); font-style: italic; }
+.fw-diff-stat .text-success, .fw-diff-stat .text-danger { font-weight: 600; }
