@@ -177,6 +177,11 @@ impl Firewall {
             reply.changed = false;
             reply.pending_until = inner.pending_until;
             inner.ruleset = Some(ruleset.clone());
+            // Loaded and confirmed (the boot copy) but its IR never saved
+            // (from before 2.15): save it now, the sessions are judged by it
+            if inner.pending_until.is_none() && inner.confirmed.is_none() {
+                self.save_ir(&mut inner).await;
+            }
             return Ok(reply);
         }
         // Something to go back to: the boot copy (the confirmed ruleset)
