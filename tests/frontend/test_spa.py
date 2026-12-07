@@ -2,13 +2,24 @@
 import re
 import time
 
-from madmin_client import BASE
+from madmin_client import BASE, PASSWORD, USER
 
 
 def test_login_page_has_logo(page, errors):
     page.goto(BASE + "/login")
     page.wait_for_selector(".login-brand-logo")
     assert page.locator(".login-brand-logo").evaluate("img => img.complete && img.naturalWidth > 0")
+    assert not errors, errors
+
+
+def test_login_form(page, errors):
+    """The only test that logs in through the form (the others reuse one token)."""
+    page.goto(BASE + "/login")
+    page.fill("#username", USER)
+    page.fill("#password", PASSWORD)
+    page.click("#login-btn")
+    page.wait_for_url(lambda u: "login" not in u, timeout=20000)
+    page.wait_for_selector("#sidebar-menu a.nav-link[href='#dashboard']")
     assert not errors, errors
 
 

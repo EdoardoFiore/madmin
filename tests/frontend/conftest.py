@@ -4,6 +4,7 @@ Every page collects uncaught errors, console errors and CSP violations: a
 test fails if any appear (the strict CSP forbids inline scripts, a view
 that breaks it shows up here).
 """
+import json
 import sys
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "e2e"))
 
-from madmin_client import BASE, PASSWORD, USER, confirm_pending, login, request  # noqa: E402
+from madmin_client import BASE, confirm_pending, login, request  # noqa: E402
 
 IGNORED_CONSOLE = ("favicon",)
 
@@ -34,21 +35,21 @@ def errors(page):
     return found
 
 
+@pytest.fixture(scope="session")
+def api_token():
+    """One login for the whole run: nginx allows 10 logins a minute (burst
+    10), fewer than a login per test."""
+    return login()
+
+
 @pytest.fixture
-def app(page, errors):
-    """A logged-in page on the dashboard."""
-    page.goto(BASE + "/login")
-    page.fill("#username", USER)
-    page.fill("#password", PASSWORD)
-    page.click("#login-btn")
-    page.wait_for_url(lambda u: "login" not in u, timeout=20000)
+def app(page, errors, api_token):
+    """A logged-in page on the dashboard (the token placed where login.js
+    puts it; test_login_form covers the form itself)."""
+    page.context.add_init_script(f"localStorage.setItem('madmin_token', {json.dumps(api_token)});")
+    page.goto(BASE + "/#dashboard")
     page.wait_for_selector("#sidebar-menu a.nav-link[href='#dashboard']")
     return page
-
-
-@pytest.fixture
-def api_token():
-    return login()
 
 
 @pytest.fixture
