@@ -73,6 +73,9 @@ function toolbar(mode) {
                         <button type="button" class="dropdown-item" id="fw-open-trace">
                             <i class="ti ti-route me-2"></i>${t('firewall.trace.title')}
                         </button>
+                        <button type="button" class="dropdown-item" id="fw-open-sessions">
+                            <i class="ti ti-plug-connected me-2"></i>${t('firewall.sessions.menu')}
+                        </button>
                         ${checkPermission('firewall.manage') ? `
                         <button type="button" class="dropdown-item" id="fw-open-capture">
                             <i class="ti ti-radar me-2"></i>${t('firewall.capture.button')}
@@ -115,6 +118,8 @@ export async function render(container, params = []) {
         (await import('./tools.js')).openTracer({ advanced: mode === 'advanced' }));
     container.querySelector('#fw-open-capture')?.addEventListener('click', async () =>
         (await import('./capture.js')).openCapture());
+    container.querySelector('#fw-open-sessions')?.addEventListener('click', async () =>
+        (await import('./sessions.js')).openSessions());
     container.querySelector('#fw-open-versions')?.addEventListener('click', async () =>
         (await import('./versions.js')).openVersions());
     container.querySelector('#fw-open-preview')?.addEventListener('click', async () => (await import('./tools.js')).openPreview());

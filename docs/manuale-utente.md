@@ -142,7 +142,7 @@ Il firewall gestisce le regole della macchina (**nftables**, caricate da madmind
 | **Avanzata** | Tutte le tabelle e catene gestite, comprese le regole verso la macchina stessa (INPUT) e le regole NAT personalizzate |
 | **Oggetti** | Indirizzi, gruppi di indirizzi e IP Pool riutilizzabili nelle regole |
 
-La vista scelta tra Standard e Avanzata viene ricordata per l'utente. Gli strumenti sono nel menu **⋮** accanto a **Oggetti**: **Simula pacchetto**, **Cattura traffico**, **Versioni** e, in Avanzata, **Anteprima ruleset**. In Avanzata il menu **⋮** accanto a **Nuova regola** contiene **Accesso gateway**, **Esporta** e **Importa**; su ogni regola restano visibili **Modifica** e il menu **⋮** con termina sessioni (DROP/REJECT), cattura, duplica ed elimina.
+La vista scelta tra Standard e Avanzata viene ricordata per l'utente. Gli strumenti sono nel menu **⋮** accanto a **Oggetti**: **Simula pacchetto**, **Sessioni attive**, **Cattura traffico**, **Versioni** e, in Avanzata, **Anteprima ruleset**. In Avanzata il menu **⋮** accanto a **Nuova regola** contiene **Accesso gateway**, **Esporta** e **Importa**; su ogni regola restano visibili **Modifica** e il menu **⋮** con termina sessioni (DROP/REJECT), cattura, duplica ed elimina.
 
 ### Come viene valutato il traffico
 
@@ -222,7 +222,9 @@ Le connessioni stabilite continuano anche dopo una modifica delle regole. Dopo i
 - si disattiva, elimina o restringe una regola *Consenti*: le connessioni che consentiva e che nessuna regola accetta più;
 - cambia il NAT di una regola: le sue connessioni, che altrimenti mantengono il vecchio indirizzo di uscita.
 
-Prima di chiudere viene mostrata un'anteprima. Restano sempre aperte le connessioni del proprio browser, quelle accettate da un'altra regola e quelle che dipendono da oggetti non risolti. Le catene dei moduli non sono simulate: controllare l'anteprima se la regola copre anche traffico VPN.
+Prima di chiudere viene mostrata un'anteprima. Ogni connessione aperta è giudicata dalle regole caricate come se iniziasse ora, comprese quelle dei moduli (VPN, DNS). Restano sempre aperte le connessioni del proprio browser, quelle accettate da un'altra regola e quelle dal verdetto incerto (regola con limite di frequenza, interfaccia non determinabile). La stessa proposta compare dopo **Conferma** di una modifica in prova.
+
+**Sessioni attive** (menu **⋮** accanto a **Oggetti**) elenca le connessioni aperte (IPv4) con protocollo, origine, destinazione (e indirizzo reale se c'è un port forward), stato, traffico e verdetto: *Consentita* (con la regola che la consente), *Non consentita* (prosegue solo perché già stabilita), *Incerta*, *In uscita* (aperta dalla macchina stessa). Si filtrano per indirizzo o porta e per verdetto. Con `firewall.manage` si chiude una connessione o, con anteprima, tutte quelle non consentite; le connessioni del proprio browser non si chiudono.
 
 ### Vista Avanzata
 

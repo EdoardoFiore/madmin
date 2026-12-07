@@ -60,7 +60,7 @@ Gli aggiornamenti automatici dei dati (set FQDN/geo) sono operazioni sui dati. N
   - esenzione NAT per IPsec;
   - flowtable sul forwarding LAN/WAN, con le VPN escluse all'inizio.
 - **Analisi**: tracer, regole oscurate o mai usate, anteprima nft, tutte calcolate sul modello compilato (una sola semantica).
-- **Sessioni**: ctnetlink (elenco, eventi, cancellazione). Dopo ogni commit valuta ogni sessione contro il nuovo ruleset e chiude quelle non più consentite. L'anteprima delle sessioni coinvolte si vede prima del commit.
+- **Sessioni** (2.15.0): ctnetlink (elenco, cancellazione; eventi più avanti). madmind giudica ogni sessione IPv4 contro l'IR caricato (catene dei moduli incluse) come se iniziasse ora: prerouting (DNAT/redirect), decisione di instradamento dalla tabella main, poi input o forward; ciò che non si può sapere (limiti, interfacce senza rotta, set sconosciuti) rende il verdetto incerto e la sessione non viene chiusa. Chiamate `sessions_list`, `sessions_select` (anteprima o chiusura delle negate, anche per regola), `sessions_close`. L'IR confermato è salvato accanto alla copia di boot (`firewall.json`). Dopo una conferma l'interfaccia propone di chiudere le sessioni non più consentite.
 - **Rete**: indirizzi, rotte e /32 dei pool NAT via rtnetlink. Netplan resta per la base di sistema.
 - **VPN native**:
   - WireGuard via netlink, senza wg-quick e senza `.conf`;
@@ -93,7 +93,7 @@ I moduli Python diventano produttori di spec. Il manifest dichiara `spec_provide
 | F | Tabler 1.8.1 e vendor aggiornati | Viste verificate da Playwright |
 | 0 | Base 26.04: installer, Python 3.14, mTLS stretto, parser OS, Kea, wheels 26.04 | Installazione pulita, restore 1.5.x, re-enroll, update/rollback |
 | 1 | Fondamenta madmind: socket, health, client Python, commit/versioni nel DB | madmind nella release, health gate |
-| 2 | Firewall core e moduli su nftables insieme (IR tipizzato e compilatore Rust 2.8, moduli 2.9, applicazione con interruttore temporaneo 2.10, passaggio definitivo 2.11, commit-confirm 2.12: fatto), poi sessioni, flowtable | Via iptables, ipset e iptables-persistent (2.11.0) |
+| 2 | Firewall core e moduli su nftables insieme (IR tipizzato e compilatore Rust 2.8, moduli 2.9, applicazione con interruttore temporaneo 2.10, passaggio definitivo 2.11, commit-confirm 2.12, sessioni 2.15: fatto), poi flowtable | Via iptables, ipset e iptables-persistent (2.11.0) |
 | 3 | Moduli come spec, VPN native, segreti in madmind | Nessun file né comando di sistema nei moduli |
 | 4 | Backend senza privilegi | GA |
 

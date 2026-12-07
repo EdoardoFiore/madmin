@@ -56,6 +56,10 @@ struct Inner {
     /// Unix time the loaded (unconfirmed) ruleset is rolled back at.
     pending_until: Option<u64>,
     last_commit: Option<CommitEvent>,
+    /// The IR of the loaded script, and of the boot copy (the confirmed one):
+    /// what the sessions are judged against.
+    ruleset: Option<Ruleset>,
+    confirmed: Option<Ruleset>,
 }
 
 pub struct Firewall {
@@ -76,6 +80,27 @@ impl Firewall {
     /// Present while a ruleset waits for its confirmation.
     fn pending_marker(&self) -> PathBuf {
         self.state.with_extension("pending")
+    }
+
+    /// The IR of the boot copy (`firewall.json`).
+    fn ir_path(&self) -> PathBuf {
+        self.state.with_extension("json")
+    }
+
+    async fn read_ir(&self) -> Option<Ruleset> {
+        let text = tokio::fs::read_to_string(self.ir_path()).await.ok()?;
+        match serde_json::from_str::<Ruleset>(&text) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                warn!("firewall: {} unreadable: {e}", self.ir_path().display());
+                None
+            }
+        }
+    }
+
+    /// The IR of the ruleset in the kernel, when madmind knows it.
+    pub async fn loaded(&self) -> Option<Ruleset> {
+        self.inner.lock().await.ruleset.clone()
     }
 
     /// At start: the boot copy is loaded again, so that what madmind
@@ -103,6 +128,8 @@ impl Firewall {
             Ok(()) => {
                 inner.baseline = self.listing().await.ok();
                 inner.script = Some(script);
+                inner.confirmed = self.read_ir().await;
+                inner.ruleset = inner.confirmed.clone();
                 info!("firewall: boot copy loaded");
             }
             Err(e) => {
@@ -149,6 +176,7 @@ impl Firewall {
             }
             reply.changed = false;
             reply.pending_until = inner.pending_until;
+            inner.ruleset = Some(ruleset.clone());
             return Ok(reply);
         }
         // Something to go back to: the boot copy (the confirmed ruleset)
@@ -160,6 +188,7 @@ impl Firewall {
         inner.baseline = self.listing().await.ok();
         inner.applied_at = Some(now());
         inner.last_error = None;
+        inner.ruleset = Some(ruleset.clone());
         match (timeout, inner.pending_until) {
             (Some(t), _) if can_pend => self.set_pending(&mut inner, now() + u64::from(t)).await,
             // Loaded while pending: still to be confirmed, boot copy kept
@@ -183,6 +212,23 @@ impl Firewall {
             // Loaded all the same: the next boot loads the previous copy
             warn!("firewall: boot copy not saved: {e}");
             inner.last_error = Some(format!("boot copy not saved: {e}"));
+            return;
+        }
+        self.save_ir(inner).await;
+    }
+
+    /// The loaded IR becomes the confirmed one, on disk too (the boot copy
+    /// was just written).
+    async fn save_ir(&self, inner: &mut Inner) {
+        inner.confirmed = inner.ruleset.clone();
+        let Some(ruleset) = &inner.ruleset else { return };
+        match serde_json::to_string(ruleset) {
+            Ok(text) => {
+                if let Err(e) = write_state(&self.ir_path(), &text).await {
+                    warn!("firewall: {} not saved: {e}", self.ir_path().display());
+                }
+            }
+            Err(e) => warn!("firewall: IR not serializable: {e}"),
         }
     }
 
@@ -212,6 +258,7 @@ impl Firewall {
         }
         let Some(script) = inner.script.clone() else { return Ok(false) };
         write_state(&self.state, &script).await.map_err(|e| FwError::Failed(format!("boot copy not saved: {e}")))?;
+        self.save_ir(&mut inner).await;
         self.clear_pending(&mut inner, CommitOutcome::Confirmed, CommitReason::Request).await;
         info!("firewall: pending ruleset confirmed");
         Ok(true)
@@ -235,6 +282,7 @@ impl Firewall {
         inner.applied_at = Some(now());
         inner.last_error = None;
         inner.script = Some(confirmed);
+        inner.ruleset = inner.confirmed.clone();
         self.clear_pending(&mut inner, CommitOutcome::RolledBack, reason).await;
         warn!(?reason, "firewall: rolled back to the confirmed ruleset");
         Ok(true)
@@ -265,6 +313,7 @@ impl Firewall {
             Err(e) => return Err(FwError::Failed(format!("removing {}: {e}", self.state.display()))),
         }
         let _ = tokio::fs::remove_file(self.pending_marker()).await;
+        let _ = tokio::fs::remove_file(self.ir_path()).await;
         *inner = Inner::default();
         if present {
             info!("firewall: table removed");
@@ -379,7 +428,8 @@ fn write_state_sync(path: &Path, script: &str) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    let tmp = dir.join(".firewall.nft.tmp");
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("state");
+    let tmp = dir.join(format!(".{name}.tmp"));
     let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
     file.write_all(script.as_bytes())?;
     file.sync_all()?;

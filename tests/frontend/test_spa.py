@@ -165,3 +165,19 @@ def test_advanced_actions_in_menus(app, errors):
         assert row.locator(".btn-edit").is_visible()
         assert not row.locator(".btn-delete").is_visible()
     assert not errors, errors
+
+
+def test_sessions_panel(app, errors):
+    """2.15.0: the open connections, judged by madmind (the panel's own one
+    among them, marked as the client's and without a close button)."""
+    app.goto(BASE + "/#firewall/advanced")
+    app.click("#fw-tools-menu")
+    app.click("#fw-open-sessions")
+    app.wait_for_selector("#ses-rows tr[data-idx]", timeout=20000)
+    assert re.search(r"\d+", app.text_content("#ses-count"))
+    badges = app.eval_on_selector_all("#ses-rows .badge", "els => els.map(e => e.textContent.trim())")
+    assert badges, badges
+    app.select_option("#ses-decision", "denied")
+    app.fill("#ses-filter", "127.0.0.1")
+    assert app.is_visible("#ses-count")
+    assert not errors, errors

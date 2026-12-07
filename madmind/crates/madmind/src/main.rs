@@ -3,8 +3,11 @@
 //! Phase 1: the socket, protocol negotiation and health. Firewall, network,
 //! VPN and services move here in the next phases.
 
+mod ct;
+mod eval;
 mod firewall;
 mod server;
+mod sessions;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

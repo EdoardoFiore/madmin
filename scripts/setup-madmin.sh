@@ -247,8 +247,8 @@ apt-get install -y python3-pip python3-venv python3-dev python3-full
 log_info "Installing Nginx..."
 apt-get install -y nginx
 
-# Firewall: nftables, loaded by madmind (conntrack: sessions; tcpdump: traffic
-# capture from the firewall page). No iptables, ipset or iptables-persistent
+# Firewall: nftables, loaded by madmind (sessions through its ctnetlink; the
+# conntrack CLI for the admin; tcpdump: traffic capture from the firewall page). No iptables, ipset or iptables-persistent
 # from 2.11.0.
 apt-get install -y nftables conntrack tcpdump
 # nft is run by madmind; the distribution's own nftables.service would load

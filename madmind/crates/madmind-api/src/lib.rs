@@ -20,6 +20,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub mod firewall;
+pub mod sessions;
 
 /// Version of this protocol. A client speaking another one is refused at hello.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -68,6 +69,14 @@ pub enum Call {
     FirewallClear,
     /// Packet and byte counters of the commented rules of the loaded table.
     FirewallCounters,
+    /// Tracked IPv4 connections, optionally with what the loaded ruleset
+    /// decides about each ([`sessions`]).
+    SessionsList(sessions::SessionsList),
+    /// The connections the loaded ruleset decides in a given way (by default:
+    /// denies), previewed or closed.
+    SessionsSelect(sessions::SessionsSelect),
+    /// Close the named connections.
+    SessionsClose(sessions::SessionsClose),
     /// What is loaded, since when, how often it was put back.
     FirewallStatus,
 }
@@ -291,6 +300,9 @@ pub fn schema() -> serde_json::Value {
             "firewall_clear": schemars::schema_for!(FirewallClearReply),
             "firewall_counters": schemars::schema_for!(FirewallCountersReply),
             "firewall_status": schemars::schema_for!(FirewallStatusReply),
+            "sessions_list": schemars::schema_for!(sessions::SessionsListReply),
+            "sessions_select": schemars::schema_for!(sessions::SessionsSelectReply),
+            "sessions_close": schemars::schema_for!(sessions::SessionsCloseReply),
         },
     })
 }

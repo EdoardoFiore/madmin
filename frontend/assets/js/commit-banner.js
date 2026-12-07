@@ -114,6 +114,11 @@ async function act(path, okKey) {
         if (path.endsWith('/rollback') && location.hash.startsWith('#firewall')) {
             window.dispatchEvent(new HashChangeEvent('hashchange'));
         }
+        // Confirmed: offer to close what the new rules no longer allow
+        if (path.endsWith('/confirm') && canManage) {
+            const { closeDeniedSessions } = await import('./views/firewall/shared.js');
+            await closeDeniedSessions({ title: t('firewall.sessions.afterConfirmTitle') });
+        }
     } catch (e) {
         showToast(e.message, 'error');
     } finally {

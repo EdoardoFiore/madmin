@@ -229,10 +229,10 @@ export function groupBySections(policies, sections) {
 
 /**
  * After a DROP/REJECT is enabled, or a policy's NAT changed. Preview,
- * confirm, close. The backend simulates the chain for every tracked
- * connection and only closes those this rule is the first to decide: anything
- * an earlier rule accepts, anything uncertain and the admin's own connections
- * stay up. Nothing is closed without the confirm showing what will be.
+ * confirm, close. madmind judges every open connection against the loaded
+ * rules and picks those this rule is the one to decide: anything an earlier
+ * rule accepts, anything uncertain and the admin's own connections stay up.
+ * Nothing is closed without the confirm showing what will be.
  */
 export async function terminateSessions(rule, { reason = 'block' } = {}) {
     const nat = reason === 'nat';   // a policy whose NAT changed: reopen its connections
@@ -248,31 +248,27 @@ export async function terminateSessions(rule, { reason = 'block' } = {}) {
 
 /**
  * After an enabled ACCEPT rule was disabled, deleted or narrowed: offer to
- * close the connections its former match let through that the rules as they
- * are now would no longer accept (they keep flowing through ESTABLISHED).
- * `former` = the rule as it was before the change (GET /rules shape). Silent
- * when there is nothing to close.
+ * close the open connections the loaded rules no longer allow (they keep
+ * flowing through the established accept). madmind judges each one, module
+ * chains included. `former` = the rule as it was before the change (GET
+ * /rules shape). Silent when there is nothing to close.
  */
 export async function closeRevokedSessions(former) {
     if (!former?.enabled || former.action !== 'ACCEPT' || former.table_name !== 'filter'
             || !['INPUT', 'FORWARD'].includes(former.chain)) return;
-    const refs = (list) => (list || []).map(r => (r.object_id ? { object_id: r.object_id } : { group_id: r.group_id }));
+    await closeDeniedSessions();
+}
+
+/**
+ * Every open connection the loaded rules no longer allow (after a confirm,
+ * a restore, a rule change). Silent when there is nothing to close.
+ */
+export async function closeDeniedSessions({ title } = {}) {
     await sessionsDialog({
         url: '/firewall/sessions/revoked',
-        body: {
-            chain: former.chain,
-            protocol: former.protocol || null,
-            port: former.port || null,
-            in_interface: former.in_interface || null,
-            out_interface: former.out_interface || null,
-            source: former.source || null,
-            destination: former.destination || null,
-            source_refs: refs(former.source_refs),
-            destination_refs: refs(former.destination_refs),
-            state: former.state || null,
-        },
+        body: {},
         quiet: true,
-        title: t('firewall.sessions.revokedTitle'),
+        title: title || t('firewall.sessions.revokedTitle'),
         message: (n) => t('firewall.sessions.revokedWillClose', { n }),
     });
 }

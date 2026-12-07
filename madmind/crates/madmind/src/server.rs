@@ -14,6 +14,7 @@ use madmind_api::{
 };
 
 use crate::firewall::{Firewall, FwError};
+use crate::sessions::{self, SessError};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Semaphore, watch};
@@ -227,6 +228,25 @@ async fn handle(text: &str, greeted: &mut bool, uid: u32, firewall: &Firewall, s
             Err(e) => fw_err(request.id, e),
         },
         Call::FirewallStatus => Response::ok(request.id, &firewall.status().await),
+        Call::SessionsList(req) => match sessions::list(req, firewall.loaded().await).await {
+            Ok(reply) => Response::ok(request.id, &reply),
+            Err(e) => sess_err(request.id, e),
+        },
+        Call::SessionsSelect(req) => match sessions::select(req, firewall.loaded().await).await {
+            Ok(reply) => Response::ok(request.id, &reply),
+            Err(e) => sess_err(request.id, e),
+        },
+        Call::SessionsClose(req) => match sessions::close(req).await {
+            Ok(reply) => Response::ok(request.id, &reply),
+            Err(e) => sess_err(request.id, e),
+        },
+    }
+}
+
+fn sess_err(id: u64, e: SessError) -> Response {
+    match e {
+        SessError::NoRuleset => Response::err(id, ErrorCode::Invalid, "no ruleset loaded by madmind to judge against"),
+        SessError::Failed(m) => Response::err(id, ErrorCode::Failed, m),
     }
 }
 

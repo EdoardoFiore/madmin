@@ -105,6 +105,7 @@ dependencies = [
  "anyhow",
  "madmind-api",
  "madmind-nft",
+ "netlink-sys",
  "sd-notify",
  "serde_json",
  "tempfile",
@@ -154,6 +155,17 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys",
+]
+
+[[package]]
+name = "netlink-sys"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c99d38e00b420df49e940fe0826e667c3dad82ac68eb4c2bbf754c1c14a83a10"
+dependencies = [
+ "bytes",
+ "libc",
+ "log",
 ]
 
 [[package]]

@@ -151,3 +151,119 @@ def test_lan_isolation(token):
         assert res.returncode == 28, f"expected a timeout (dropped), got curl exit {res.returncode}"
     finally:
         delete_rule(token, rule)
+
+
+HOLD_SERVER = """
+import socket, sys, threading, time
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind((sys.argv[1], int(sys.argv[2])))
+s.listen(16)
+held = []
+while True:
+    held.append(s.accept()[0])
+"""
+
+HOLD_CLIENT = """
+import socket, sys, time
+c = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=3)
+c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+print("up", flush=True)
+time.sleep(int(sys.argv[3]))
+"""
+
+
+def _ours(sessions, port):
+    return [s for s in sessions if s["orig"]["src"] == LAN_HOST and s["orig"].get("dport") == port]
+
+
+def test_sessions_judged_and_closed(token):
+    """madmind reads conntrack, judges each connection against the loaded
+    ruleset, and closes the ones no longer allowed (ctnetlink)."""
+    port = 18084
+    procs = [subprocess.Popen(["sudo", "-n", "python3", "-c", HOLD_SERVER, LAN, str(port)])]
+    rule = add_rule(token, table_name="filter", chain="INPUT", action="ACCEPT", protocol="tcp", port=str(port),
+                    in_interface="e2elan")
+    try:
+        time.sleep(1)
+        for _ in range(2):
+            p = subprocess.Popen(["sudo", "-n", "ip", "netns", "exec", "lan", "python3", "-c", HOLD_CLIENT, LAN,
+                                  str(port), "120"], stdout=subprocess.PIPE, text=True)
+            procs.append(p)
+            assert p.stdout.readline().strip() == "up"
+
+        status, out = request("GET", "/api/firewall/sessions", token=token)
+        assert status == 200, out
+        mine = _ours(out["sessions"], port)
+        assert len(mine) == 2, out
+        for s in mine:
+            assert s["proto"] == 6 and s["tcp_state"] == "established", s
+            v = s["verdict"]
+            assert (v["decision"], v["hook"], v["rule"]) == ("allowed", "input", f"ID_{rule['id']}"), s
+
+        # One closed by hand
+        first = mine[0]
+        key = {"id": first["id"], "proto": first["proto"], "orig": first["orig"], "zone": first["zone"]}
+        status, out = request("POST", "/api/firewall/sessions/close", {"sessions": [key]}, token=token)
+        assert status == 200 and out["closed"] == 1, out
+
+        # The rule goes: the other is still open, now judged not allowed
+        delete_rule(token, rule)
+        rule = None
+        status, out = request("GET", "/api/firewall/sessions", token=token)
+        mine = _ours(out["sessions"], port)
+        assert len(mine) == 1 and mine[0]["verdict"]["decision"] == "denied", out
+        assert mine[0]["verdict"]["rule"] == "MADMIN_INPUT_IMPLICIT_DENY", mine
+
+        status, preview = request("POST", "/api/firewall/sessions/revoked", {"dry_run": True}, token=token)
+        assert status == 200 and preview["close"] >= 1 and preview["deleted"] == 0, preview
+        assert any(x["src"] == LAN_HOST and x["dport"] == port for x in preview["samples"]), preview
+        status, done = request("POST", "/api/firewall/sessions/revoked", {"dry_run": False}, token=token)
+        assert status == 200 and done["deleted"] >= 1, done
+        status, out = request("GET", "/api/firewall/sessions", token=token)
+        assert not _ours(out["sessions"], port), out
+    finally:
+        if rule:
+            delete_rule(token, rule)
+        for p in procs:
+            p.terminate()
+        sh("pkill", "-f", "held.append|socket.create_connection", check=False)
+
+
+def test_flush_conntrack_of_a_drop(token):
+    """A DROP added above an ACCEPT: the rule's own sessions, previewed and closed."""
+    port = 18085
+    procs = [subprocess.Popen(["sudo", "-n", "python3", "-c", HOLD_SERVER, LAN, str(port)])]
+    accept = add_rule(token, table_name="filter", chain="INPUT", action="ACCEPT", protocol="tcp", port=str(port),
+                      in_interface="e2elan")
+    drop = None
+    try:
+        time.sleep(1)
+        p = subprocess.Popen(["sudo", "-n", "ip", "netns", "exec", "lan", "python3", "-c", HOLD_CLIENT, LAN,
+                              str(port), "120"], stdout=subprocess.PIPE, text=True)
+        procs.append(p)
+        assert p.stdout.readline().strip() == "up"
+        drop = add_rule(token, table_name="filter", chain="INPUT", action="DROP", protocol="tcp", port=str(port),
+                        source=LAN_HOST)
+        # the DROP goes last: the ACCEPT above still decides, nothing to close
+        status, out = request("POST", f"/api/firewall/rules/{drop['id']}/flush-conntrack", {"dry_run": True},
+                              token=token)
+        assert status == 200 and out["close"] == 0, out
+        # moved above the ACCEPT: now it decides
+        status, reordered = request("PUT", "/api/firewall/rules/order",
+                                    [{"id": drop["id"], "order": 0}, {"id": accept["id"], "order": 1}], token=token)
+        assert status == 200, reordered
+        request("POST", "/api/firewall/apply", token=token)
+        status, out = request("POST", f"/api/firewall/rules/{drop['id']}/flush-conntrack", {"dry_run": True},
+                              token=token)
+        assert status == 200 and out["close"] == 1 and out["deleted"] == 0, out
+        status, out = request("POST", f"/api/firewall/rules/{drop['id']}/flush-conntrack", {"dry_run": False},
+                              token=token)
+        assert status == 200 and out["deleted"] == 1, out
+    finally:
+        for r in (drop, accept):
+            if r:
+                delete_rule(token, r)
+        for p in procs:
+            p.terminate()
+        sh("pkill", "-f", "held.append|socket.create_connection", check=False)

@@ -16,7 +16,7 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import SQLModel
 import uuid
-from pydantic import ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from core.database import get_session
 from core.http import get_client_ip
@@ -1713,6 +1713,61 @@ async def trace_packet(
     }
 
 
+_PROTO_NAMES = {1: "icmp", 6: "tcp", 17: "udp"}
+
+
+def _describe_session(s: dict) -> dict:
+    """A madmind session as the sessions dialog shows it."""
+    orig, reply = s.get("orig") or {}, s.get("reply") or {}
+    d = {"proto": _PROTO_NAMES.get(s.get("proto"), str(s.get("proto"))),
+         "src": orig.get("src"), "dst": orig.get("dst"),
+         "sport": orig.get("sport"), "dport": orig.get("dport")}
+    if reply.get("src") and reply.get("src") != orig.get("dst"):
+        d["to"] = reply["src"]   # DNATed: where it really goes
+    return d
+
+
+def _protect(request: Request) -> list:
+    """The requesting client's address, when IPv4: its sessions are never closed."""
+    ip = get_client_ip(request)
+    try:
+        return [str(ipaddress.IPv4Address(ip))]
+    except ValueError:
+        return []
+
+
+async def _madmind_sessions(method: str, params: dict, timeout: float = 60.0):
+    from core.madmind.client import MadmindError, get_client
+    try:
+        return await get_client().call(method, params, timeout=timeout)
+    except MadmindError as e:
+        logger.warning(f"madmind {method} failed: {e}")
+        if e.code in ("invalid", "bad_request"):
+            raise HTTPException(status_code=400, detail=f"Sessioni: {e.message}")
+        raise HTTPException(status_code=503, detail=f"Sessioni attive non disponibili: {e.message}")
+
+
+async def _select_sessions(request: Request, dry_run: bool, *, decision: str = "denied",
+                           rule: Optional[str] = None) -> dict:
+    """Preview (dry_run) or close the sessions madmind's loaded ruleset
+    decides as `decision` (by `rule` only, when given): each open connection
+    is judged as if it started now, module chains included. Uncertain
+    verdicts and the client's own connections are counted, never closed."""
+    params = {"decision": decision, "protect": _protect(request), "close": not dry_run}
+    if rule:
+        params["rule"] = rule
+    reply = await _madmind_sessions("sessions_select", params)
+    return {
+        "close": reply.get("selected", 0),
+        "shadowed": 0,
+        "kept": 0,
+        "uncertain": reply.get("uncertain", 0),
+        "protected": reply.get("protected", 0),
+        "samples": [_describe_session(x) for x in reply.get("samples", [])],
+        "deleted": reply.get("closed", 0),
+    }
+
+
 @router.post("/rules/{rule_id}/flush-conntrack")
 async def flush_rule_conntrack(
     rule_id: str,
@@ -1727,11 +1782,11 @@ async def flush_rule_conntrack(
     connection is decided on its first packet, so open ones keep the old
     address until they are reopened.
 
-    Only connections whose first deciding rule — in the order the engine
-    evaluates the chain — is this one: a connection an earlier rule accepts is
-    left alone, and so is anything whose match depends on something unknown,
-    plus every connection of the requesting client. dry_run (default) returns
-    the preview; dry_run=false deletes exactly the listed entries.
+    madmind judges every tracked connection against the loaded ruleset and
+    picks those this rule is the one to decide: a connection an earlier rule
+    accepts is left alone, and so is anything uncertain (a rate limit, an
+    unknown interface) plus every connection of the requesting client.
+    dry_run (default) returns the preview; dry_run=false closes them.
     """
     dry_run = data.dry_run if data else True
     try:
@@ -1749,114 +1804,82 @@ async def flush_rule_conntrack(
     if not rule.enabled:
         raise HTTPException(status_code=400, detail="La regola è disattivata")
 
-    result = {"close": 0, "shadowed": 0, "uncertain": 0, "protected": 0, "samples": [], "deleted": 0}
-    if settings.mock_iptables:
-        return result
-
-    views = await _rule_views(session, rule.chain)
-    target = next((v for v in views if v.id == str(rule.id)), None)
-    if target is None:
-        return result
-    try:
-        topo = await asyncio.to_thread(flowmatch.Topology.from_system)
-        flows = await asyncio.to_thread(flowmatch.list_flows)
-    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as e:
-        logger.warning(f"conntrack preview failed: {e}")
-        raise HTTPException(status_code=503, detail="Impossibile leggere le sessioni attive (conntrack)")
-
-    sel = flowmatch.select_flows(flows, target, rule.chain, views, topo, {get_client_ip(request)})
-    result.update({k: len(v) for k, v in sel.items() if k != "close"})
-    result["close"] = len(sel["close"])
-    result["samples"] = [f.describe() for f in sel["close"][:10]]
-    if dry_run:
-        return result
-
-    to_close = sel["close"][:_FLUSH_MAX]
-    result["deleted"] = await asyncio.to_thread(lambda: sum(1 for f in to_close if flowmatch.delete_flow(f)))
-    logger.info(f"Closed {result['deleted']} sessions for rule {rule.id} "
-                f"(kept: {result['shadowed']} accepted earlier, {result['uncertain']} uncertain)")
+    decision = "allowed" if rule.action == "ACCEPT" else "denied"
+    result = await _select_sessions(request, dry_run, decision=decision, rule=f"ID_{rule.id}")
+    if not dry_run:
+        logger.info(f"Closed {result['deleted']} sessions for rule {rule.id} "
+                    f"({result['uncertain']} uncertain, {result['protected']} of the client kept)")
     return result
 
 
-_FLUSH_MAX = 5000
-
-
-class RevokedSessionsRequest(SQLModel):
-    """The match an ACCEPT rule had before it was disabled, deleted or narrowed."""
-    chain: str
-    protocol: Optional[str] = None
-    port: Optional[str] = None
-    in_interface: Optional[str] = None
-    out_interface: Optional[str] = None
-    source: Optional[str] = None
-    destination: Optional[str] = None
-    source_refs: List[dict] = []
-    destination_refs: List[dict] = []
-    state: Optional[str] = None
+class RevokedSessionsRequest(BaseModel):
+    """Preview or close. Older clients also sent the rule as it was before
+    the change: ignored, the loaded ruleset is the judge."""
+    model_config = ConfigDict(extra="ignore")
     dry_run: bool = True
-
-    @field_validator("chain")
-    @classmethod
-    def _chain(cls, v):
-        if v not in ("INPUT", "FORWARD"):
-            raise ValueError("Catena non valida: INPUT o FORWARD")
-        return v
-
-    @field_validator("port")
-    @classmethod
-    def _port_spec(cls, v):
-        if v:
-            from .ports import parse_port_spec
-            parse_port_spec(v)
-        return v
 
 
 @router.post("/sessions/revoked")
 async def close_revoked_sessions(
-    data: RevokedSessionsRequest,
     request: Request,
+    data: Optional[RevokedSessionsRequest] = Body(None),
     current_user: User = Depends(require_permission("firewall.manage")),
-    session: AsyncSession = Depends(get_session),
 ):
     """
-    Connections an ACCEPT rule let through that the rules as they are now no
-    longer accept (the rule was disabled, deleted or narrowed): they keep
-    flowing only because ESTABLISHED is accepted first. dry_run (default)
-    returns the preview; dry_run=false deletes exactly the listed entries.
-    See flowmatch.select_revoked for what is kept.
+    Open connections the loaded ruleset no longer accepts (a rule disabled,
+    deleted or narrowed, a version restored, a change confirmed): they keep
+    flowing only because established connections are accepted first.
+    dry_run (default) returns the preview; dry_run=false closes them.
     """
-    result = {"close": 0, "kept": 0, "uncertain": 0, "protected": 0, "samples": [], "deleted": 0}
-    if settings.mock_iptables:
-        return result
-    side = await _address_side_resolver(session)
-    try:
-        former = flowmatch.RuleView(
-            id="former", action="ACCEPT", protocol=data.protocol, port=data.port,
-            in_interface=data.in_interface, out_interface=data.out_interface,
-            src=side(data.source, data.source_refs), dst=side(data.destination, data.destination_refs),
-            state=data.state,
-        )
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Indirizzo non valido")
-    views = await _rule_views(session, data.chain)
-    try:
-        topo = await asyncio.to_thread(flowmatch.Topology.from_system)
-        flows = await asyncio.to_thread(flowmatch.list_flows)
-    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as e:
-        logger.warning(f"conntrack preview failed: {e}")
-        raise HTTPException(status_code=503, detail="Impossibile leggere le sessioni attive (conntrack)")
-
-    sel = flowmatch.select_revoked(flows, former, data.chain, views, topo, {get_client_ip(request)})
-    result.update({k: len(v) for k, v in sel.items()})
-    result["samples"] = [f.describe() for f in sel["close"][:10]]
-    if data.dry_run:
-        return result
-
-    to_close = sel["close"][:_FLUSH_MAX]
-    result["deleted"] = await asyncio.to_thread(lambda: sum(1 for f in to_close if flowmatch.delete_flow(f)))
-    logger.info(f"Closed {result['deleted']} sessions no longer accepted in {data.chain} "
-                f"(kept: {result['kept']} accepted by another rule, {result['uncertain']} uncertain)")
+    dry_run = data.dry_run if data else True
+    result = await _select_sessions(request, dry_run)
+    if not dry_run:
+        logger.info(f"Closed {result['deleted']} sessions no longer accepted "
+                    f"({result['uncertain']} uncertain, {result['protected']} of the client kept)")
     return result
+
+
+@router.get("/sessions")
+async def list_sessions(
+    request: Request,
+    limit: int = Query(2000, ge=1, le=100000),
+    current_user: User = Depends(require_permission("firewall.view")),
+):
+    """The open connections (IPv4 conntrack), each with the loaded ruleset's
+    verdict on it as if it started now (decision, chain, rule)."""
+    reply = await _madmind_sessions("sessions_list", {"limit": limit, "verdicts": True})
+    reply["client_ip"] = get_client_ip(request)
+    return reply
+
+
+class SessionKeyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: int = Field(ge=0, le=0xFFFFFFFF)
+    proto: int = Field(ge=0, le=255)
+    orig: dict
+    zone: int = Field(default=0, ge=0, le=0xFFFF)
+
+
+class SessionsCloseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sessions: List[SessionKeyIn] = Field(min_length=1, max_length=5000)
+
+
+@router.post("/sessions/close")
+async def close_sessions(
+    data: SessionsCloseRequest,
+    request: Request,
+    current_user: User = Depends(require_permission("firewall.manage")),
+):
+    """Close the given connections (keys from GET /sessions). The client's
+    own connections are refused: closing them would cut this panel off."""
+    mine = set(_protect(request))
+    keys = [k.model_dump() for k in data.sessions]
+    if mine and any(str(k["orig"].get("src")) in mine or str(k["orig"].get("dst")) in mine for k in keys):
+        raise HTTPException(status_code=400, detail="Non è possibile chiudere le sessioni del proprio client")
+    reply = await _madmind_sessions("sessions_close", {"sessions": keys})
+    logger.info(f"Closed {reply.get('closed', 0)} sessions by hand ({reply.get('gone', 0)} already gone)")
+    return reply
 
 
 @router.put("/rules/order")

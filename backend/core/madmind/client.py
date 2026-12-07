@@ -164,6 +164,12 @@ class MockMadmindClient(MadmindClient):
             return {"removed": False}
         if method == "firewall_counters":
             return {"rules": []}
+        if method == "sessions_list":
+            return {"total": 0, "truncated": False, "sessions": []}
+        if method == "sessions_select":
+            return {"selected": 0, "uncertain": 0, "protected": 0, "closed": 0, "samples": []}
+        if method == "sessions_close":
+            return {"closed": 0, "gone": len((params or {}).get("sessions", []))}
         if method == "firewall_status":
             return {"loaded": False, "managed": False, "applied_at": None, "repairs": 0, "last_error": None,
                     "pending_until": self.pending_until, "last_commit": self.last_commit}
