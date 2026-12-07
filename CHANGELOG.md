@@ -8,7 +8,16 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
-## [2.18.3] - 2026-12-07
+## [2.19.0] - 2026-12-07
+
+### Changed
+- Rules that never decide anything (badges *Mai raggiunta*, *Duplicata*, *Già coperta*, port forwards blocked by a policy, *NAT sostituito*) are found by madmind on the ruleset of the current configuration (`firewall_shadow`), as the kernel evaluates it: across Forward groups (a rule of *eth1 → any* covering one of *eth1 → eth0* below it), from the gateway exceptions to Input, through module chains (a module rule after a conditional `return` covers nothing). Interface patterns (`eth+`), literal networks and ranges are compared exactly; address objects by name; a rate-limited rule never covers another. The NAT of a policy is matched to its forward rule through its connection mark, so an Advanced NAT rule overriding it is found as before.
+- `core/firewall/shadow.py` is gone: no firewall semantics left in Python.
+
+### Tests
+- madmind: catch-all drop, sets and limits, forward groups and returns, policy NAT and port forwards, interface patterns. Unit: the findings on the rows. e2e: a narrower accept under a wider one and a port forward blocked by a forward DROP, on the real IR.
+
+ - 2026-12-07
 
 ### Fixed
 - Frontend test of 2.18.2: it moved on before the SPA had started the dashboard; it now waits for the dashboard's widgets request, holds it, opens the firewall page and only then lets the widgets arrive.
