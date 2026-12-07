@@ -108,3 +108,20 @@ def wait_for(check, timeout=60, interval=1.0, what="condition"):
             return last
         time.sleep(interval)
     raise AssertionError(f"{what} not reached within {timeout}s (last: {last!r})")
+
+
+_confirm_token = {}
+
+
+def confirm_pending():
+    """Confirm a firewall change left on trial (commit-confirm, 2.12.0)."""
+    for _ in range(2):
+        tok = _confirm_token.get("t") or login()
+        _confirm_token["t"] = tok
+        status, out = request("GET", "/api/firewall/commit", token=tok)
+        if status == 401:
+            _confirm_token.clear()
+            continue
+        if status == 200 and out.get("pending"):
+            request("POST", "/api/firewall/commit/confirm", token=tok)
+        return

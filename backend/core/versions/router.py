@@ -1,4 +1,4 @@
-"""Configuration versions API (read only in Phase 1)."""
+"""Configuration versions API: history, diff, restore (rollback N)."""
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -77,3 +77,29 @@ async def diff_version(
         "against": base.number if base else None,
         "changes": service.diff(base.state if base else None, v.state),
     }
+
+
+@router.post("/{number}/restore")
+async def restore_version(
+    number: int,
+    session: AsyncSession = Depends(get_session),
+    _: User = Depends(require_permission("firewall.manage")),
+):
+    """The firewall configuration of version `number` written back and
+    loaded, as a new "rollback" version. A return that changes how the
+    machine is reached waits for its confirmation like any other change."""
+    from core.firewall import commit
+    from core.firewall.naming import FirewallError
+    from core.firewall.orchestrator import firewall_orchestrator
+    v = await _get(session, number)
+    if commit._awaiting or await service.pending_versions(session):
+        raise HTTPException(status_code=409, detail="Una modifica del firewall attende conferma: confermala o annullala prima")
+    try:
+        warnings = await service.restore_state(session, v.state)
+        await firewall_orchestrator.apply_rules(
+            session, version_kind="rollback", message=f"Ripristino della versione {number}")
+        await session.commit()
+    except (FirewallError, ValueError) as e:
+        await session.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"status": "ok", "restored": number, "warnings": warnings}

@@ -10,7 +10,7 @@ import { t } from '../../i18n.js';
 import { loadInterfaces, interfaceSelect } from './interfaces.js';
 
 /** A side panel appended to <body>, removed once hidden. */
-function openSidePanel({ title, icon, body, width = 'min(760px, 96vw)', onShown }) {
+export function openSidePanel({ title, icon, body, width = 'min(760px, 96vw)', onShown }) {
     const el = document.createElement('div');
     el.className = 'offcanvas offcanvas-end';
     el.tabIndex = -1;

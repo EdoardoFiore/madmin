@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use madmind_api::{
-    Call, ErrorCode, FirewallClearReply, FirewallCompileReply, FirewallCountersReply, HealthReply, HealthStatus,
-    HelloReply, MAX_LINE, PROTOCOL_VERSION, Response, parse_request,
+    Call, CommitReason, ErrorCode, FirewallClearReply, FirewallCompileReply, FirewallConfirmReply,
+    FirewallCountersReply, FirewallRollbackReply, HealthReply, HealthStatus, HelloReply, MAX_LINE, PROTOCOL_VERSION,
+    Response, parse_request,
 };
 
 use crate::firewall::{Firewall, FwError};
@@ -203,6 +204,18 @@ async fn handle(text: &str, greeted: &mut bool, uid: u32, firewall: &Firewall, s
         },
         Call::FirewallApply(ruleset) => match firewall.apply(&ruleset).await {
             Ok(reply) => Response::ok(request.id, &reply),
+            Err(e) => fw_err(request.id, e),
+        },
+        Call::FirewallApplyPending(p) => match firewall.apply_pending(&p.ruleset, p.confirm_timeout).await {
+            Ok(reply) => Response::ok(request.id, &reply),
+            Err(e) => fw_err(request.id, e),
+        },
+        Call::FirewallConfirm => match firewall.confirm().await {
+            Ok(confirmed) => Response::ok(request.id, &FirewallConfirmReply { confirmed }),
+            Err(e) => fw_err(request.id, e),
+        },
+        Call::FirewallRollback => match firewall.rollback(CommitReason::Request).await {
+            Ok(rolled_back) => Response::ok(request.id, &FirewallRollbackReply { rolled_back }),
             Err(e) => fw_err(request.id, e),
         },
         Call::FirewallClear => match firewall.clear().await {

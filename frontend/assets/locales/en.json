@@ -758,6 +758,33 @@
             "reason_shutdown": "service stopping",
             "reason_error": "error",
             "refsIgnored": "The rule's address objects are not applied to the filter: set host or network by hand."
+        },
+        "commit": {
+            "title": "Firewall change to confirm.",
+            "countdown": "Rolled back automatically in {time} unless confirmed.",
+            "settling": "Waiting for the outcome.",
+            "confirm": "Confirm",
+            "rollback": "Cancel change",
+            "confirmed": "Firewall change confirmed",
+            "rolledBack": "Firewall change cancelled: last confirmed configuration restored",
+            "expired": "Firewall change not confirmed in time: last confirmed configuration restored",
+            "history": "Versions",
+            "historyTitle": "Configuration versions",
+            "restore": "Restore",
+            "restoreConfirm": "Restore the firewall configuration of version {number}? The restore becomes a new version.",
+            "restored": "Version {number} restored",
+            "diff": "Changes",
+            "noChanges": "No changes",
+            "added": "added",
+            "removed": "removed",
+            "status_pending": "to confirm",
+            "status_confirmed": "confirmed",
+            "status_rolled_back": "rolled back",
+            "kind_apply": "change",
+            "kind_rollback": "restore",
+            "kind_restore": "import",
+            "loadMore": "Load more",
+            "empty": "No versions recorded"
         }
     },
     "network": {

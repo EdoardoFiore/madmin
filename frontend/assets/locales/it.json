@@ -758,6 +758,33 @@
             "reason_shutdown": "servizio in arresto",
             "reason_error": "errore",
             "refsIgnored": "Gli oggetti indirizzo della regola non vengono applicati al filtro: indicare host o rete a mano."
+        },
+        "commit": {
+            "title": "Modifica del firewall da confermare.",
+            "countdown": "Annullata automaticamente tra {time} se non confermata.",
+            "settling": "In attesa dell'esito.",
+            "confirm": "Conferma",
+            "rollback": "Annulla modifica",
+            "confirmed": "Modifica del firewall confermata",
+            "rolledBack": "Modifica del firewall annullata: ripristinata l'ultima configurazione confermata",
+            "expired": "Modifica del firewall non confermata in tempo: ripristinata l'ultima configurazione confermata",
+            "history": "Versioni",
+            "historyTitle": "Versioni della configurazione",
+            "restore": "Ripristina",
+            "restoreConfirm": "Ripristinare la configurazione del firewall della versione {number}? Il ripristino diventa una nuova versione.",
+            "restored": "Versione {number} ripristinata",
+            "diff": "Differenze",
+            "noChanges": "Nessuna differenza",
+            "added": "aggiunti",
+            "removed": "rimossi",
+            "status_pending": "da confermare",
+            "status_confirmed": "confermata",
+            "status_rolled_back": "annullata",
+            "kind_apply": "modifica",
+            "kind_rollback": "ripristino",
+            "kind_restore": "import",
+            "loadMore": "Carica altre",
+            "empty": "Nessuna versione registrata"
         }
     },
     "network": {

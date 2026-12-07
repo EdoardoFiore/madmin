@@ -53,12 +53,35 @@ pub enum Call {
     /// it as the one loaded at boot. Nothing changes when it is the ruleset
     /// already loaded and the table was not touched since.
     FirewallApply(firewall::Ruleset),
-    /// Remove table `inet madmin` and the boot copy (back to the iptables engine).
+    /// Load a ruleset to be confirmed (commit-confirm): the boot copy stays
+    /// the last confirmed ruleset, and madmind loads it again by itself when
+    /// [`Call::FirewallConfirm`] does not come within `confirm_timeout`
+    /// seconds (or at its own restart). Applied while one is pending, the
+    /// deadline starts again; a plain [`Call::FirewallApply`] while pending
+    /// loads without confirming.
+    FirewallApplyPending(FirewallApplyPending),
+    /// The pending ruleset becomes the confirmed one (and the boot copy).
+    FirewallConfirm,
+    /// Back to the confirmed ruleset now.
+    FirewallRollback,
+    /// Remove table `inet madmin` and the boot copy.
     FirewallClear,
     /// Packet and byte counters of the commented rules of the loaded table.
     FirewallCounters,
     /// What is loaded, since when, how often it was put back.
     FirewallStatus,
+}
+
+/// Shortest and longest confirmation window, in seconds.
+pub const CONFIRM_TIMEOUT_MIN: u32 = 10;
+pub const CONFIRM_TIMEOUT_MAX: u32 = 3600;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FirewallApplyPending {
+    pub ruleset: firewall::Ruleset,
+    /// Seconds ([`CONFIRM_TIMEOUT_MIN`]..=[`CONFIRM_TIMEOUT_MAX`]).
+    pub confirm_timeout: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -69,6 +92,50 @@ pub struct FirewallApplyReply {
     pub rules: usize,
     pub sets: usize,
     pub elements: usize,
+    /// Unix time the loaded ruleset is rolled back at unless confirmed
+    /// (None: it is the confirmed one). Without a boot copy there is
+    /// nothing to go back to, and a pending apply is confirmed at once.
+    #[serde(default)]
+    pub pending_until: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitOutcome {
+    Confirmed,
+    RolledBack,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitReason {
+    /// Asked for (confirm or rollback call).
+    Request,
+    /// Not confirmed in time.
+    Timeout,
+    /// madmind started with a ruleset still pending: the boot copy was loaded.
+    Restart,
+}
+
+/// How the last pending ruleset ended.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CommitEvent {
+    pub outcome: CommitOutcome,
+    pub reason: CommitReason,
+    /// Unix time.
+    pub at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FirewallConfirmReply {
+    /// False when nothing was pending.
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FirewallRollbackReply {
+    /// False when nothing was pending.
+    pub rolled_back: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -103,6 +170,12 @@ pub struct FirewallStatusReply {
     pub repairs: u64,
     /// The last failure (apply or repair), if any since the last success.
     pub last_error: Option<String>,
+    /// Unix time the loaded ruleset is rolled back at unless confirmed.
+    #[serde(default)]
+    pub pending_until: Option<u64>,
+    /// How the last pending ruleset ended (since madmind started).
+    #[serde(default)]
+    pub last_commit: Option<CommitEvent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -212,6 +285,9 @@ pub fn schema() -> serde_json::Value {
             "health": schemars::schema_for!(HealthReply),
             "firewall_compile": schemars::schema_for!(FirewallCompileReply),
             "firewall_apply": schemars::schema_for!(FirewallApplyReply),
+            "firewall_apply_pending": schemars::schema_for!(FirewallApplyReply),
+            "firewall_confirm": schemars::schema_for!(FirewallConfirmReply),
+            "firewall_rollback": schemars::schema_for!(FirewallRollbackReply),
             "firewall_clear": schemars::schema_for!(FirewallClearReply),
             "firewall_counters": schemars::schema_for!(FirewallCountersReply),
             "firewall_status": schemars::schema_for!(FirewallStatusReply),
@@ -261,6 +337,16 @@ mod tests {
         assert_eq!(ok, r#"{"id":1,"result":"ok"}"#);
         let err = serde_json::to_string(&Response::err(2, ErrorCode::HelloRequired, "x")).unwrap_or_default();
         assert_eq!(err, r#"{"id":2,"error":{"code":"hello_required","message":"x"}}"#);
+    }
+
+    #[test]
+    fn apply_pending_params() {
+        let line = r#"{"id":5,"method":"firewall_apply_pending","params":{"ruleset":{"chains":[]},"confirm_timeout":120}}"#;
+        let call = parse_request(line).map(|r| r.call);
+        assert!(matches!(call, Ok(Call::FirewallApplyPending(FirewallApplyPending { confirm_timeout: 120, .. }))));
+        let extra = r#"{"id":5,"method":"firewall_apply_pending","params":{"ruleset":{"chains":[]},"confirm_timeout":120,"x":1}}"#;
+        assert!(parse_request(extra).is_err());
+        assert_eq!(parse_request(r#"{"id":6,"method":"firewall_confirm"}"#).map(|r| r.call), Ok(Call::FirewallConfirm));
     }
 
     #[test]

@@ -32,6 +32,8 @@ Il confine di privilegio è l'API tipizzata del socket (crate `madmind-api`, JSO
    - `auto` (safe mode) negli altri casi.
    
    Allo scadere senza conferma torna alla versione precedente.
+
+   Stato (2.12.0, solo firewall): una modifica fatta da una persona che cambia le catene input, gw_excepts, gw_protect, prerouting o i set viene caricata con `firewall_apply_pending`. madmind tiene la copia di boot (`/var/lib/madmind/firewall.nft`) come ultimo ruleset confermato, segna la prova con `firewall.pending` accanto e ricarica la copia di boot alla scadenza (timer suo, controllato ogni secondo), su `firewall_rollback` o al proprio riavvio. `firewall_confirm` rende il ruleset caricato la nuova copia di boot. Il database segue madmind (`core/firewall/commit.py`): le versioni in prova diventano `confirmed` o `rolled_back`, e in caso di ritorno lo stato del firewall dell'ultima versione confermata viene riscritto nel database e registrato come versione `rollback`. Finché il database non è allineato nessun ruleset costruito da esso viene caricato. Il `rollback N` è `POST /api/config/versions/{n}/restore`.
 5. Riconciliazione continua: la deriva viene corretta oppure segnalata.
 6. È possibile tornare a una qualunque versione precedente (`rollback N`). Lo storico delle versioni, con i diff, fa da audit della configurazione.
 7. L'anti-lockout appartiene a madmind (`/etc/madmin/madmind.toml`). Il backend non può disattivarlo.
@@ -91,7 +93,7 @@ I moduli Python diventano produttori di spec. Il manifest dichiara `spec_provide
 | F | Tabler 1.8.1 e vendor aggiornati | Viste verificate da Playwright |
 | 0 | Base 26.04: installer, Python 3.14, mTLS stretto, parser OS, Kea, wheels 26.04 | Installazione pulita, restore 1.5.x, re-enroll, update/rollback |
 | 1 | Fondamenta madmind: socket, health, client Python, commit/versioni nel DB | madmind nella release, health gate |
-| 2 | Firewall core e moduli su nftables insieme (IR tipizzato e compilatore Rust 2.8, moduli 2.9, applicazione con interruttore temporaneo 2.10, passaggio definitivo 2.11: fatto), poi commit-confirm, sessioni, flowtable | Via iptables, ipset e iptables-persistent (2.11.0) |
+| 2 | Firewall core e moduli su nftables insieme (IR tipizzato e compilatore Rust 2.8, moduli 2.9, applicazione con interruttore temporaneo 2.10, passaggio definitivo 2.11, commit-confirm 2.12: fatto), poi sessioni, flowtable | Via iptables, ipset e iptables-persistent (2.11.0) |
 | 3 | Moduli come spec, VPN native, segreti in madmind | Nessun file né comando di sistema nei moduli |
 | 4 | Backend senza privilegi | GA |
 

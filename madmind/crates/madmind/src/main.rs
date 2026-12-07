@@ -149,6 +149,15 @@ async fn serve(args: Args) -> Result<()> {
             repairs.repair().await;
         }
     });
+    // Commit-confirm: an unconfirmed ruleset goes back at its deadline
+    let expiry = fw.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(firewall::EXPIRE_INTERVAL);
+        loop {
+            tick.tick().await;
+            expiry.expire().await;
+        }
+    });
     info!(socket = %server.path().display(), protocol = PROTOCOL_VERSION, "madmind {} ready", env!("CARGO_PKG_VERSION"));
     let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
 

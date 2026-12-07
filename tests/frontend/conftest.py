@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "e2e"))
 
-from madmin_client import BASE, PASSWORD, USER, login, request  # noqa: E402
+from madmin_client import BASE, PASSWORD, USER, confirm_pending, login, request  # noqa: E402
 
 IGNORED_CONSOLE = ("favicon",)
 
@@ -59,3 +59,14 @@ def cleanup_objects(api_token):
     for o in objs or []:
         if o["name"].startswith("ui-"):
             request("DELETE", f"/api/firewall/addresses/{o['id']}", token=api_token)
+
+
+@pytest.fixture(autouse=True)
+def _confirm_firewall_trial():
+    """A firewall change to management access goes on trial (banner): confirmed
+    after each test, so the next one starts from a confirmed firewall."""
+    yield
+    try:
+        confirm_pending()
+    except Exception:
+        pass

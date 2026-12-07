@@ -142,7 +142,7 @@ Il firewall gestisce le regole della macchina (**nftables**, caricate da madmind
 | **Avanzata** | Tutte le tabelle e catene gestite, comprese le regole verso la macchina stessa (INPUT) e le regole NAT personalizzate |
 | **Oggetti** | Indirizzi, gruppi di indirizzi e IP Pool riutilizzabili nelle regole |
 
-La vista scelta tra Standard e Avanzata viene ricordata per l'utente. In entrambe sono disponibili **Simula pacchetto** e **Cattura traffico**; in Avanzata anche **Anteprima ruleset**.
+La vista scelta tra Standard e Avanzata viene ricordata per l'utente. In entrambe sono disponibili **Simula pacchetto**, **Cattura traffico** e **Versioni**; in Avanzata anche **Anteprima ruleset**.
 
 ### Come viene valutato il traffico
 
@@ -261,6 +261,20 @@ Oltre ai campi della vista Standard, l'editor offre: stato della connessione, ra
   - *Rispondi ARP*: MADMIN aggiunge gli indirizzi all'interfaccia della loro subnet, così il router del provider li raggiunge; nessun servizio della macchina risponde su questi IP. Da disattivare se il provider instrada il blocco direttamente alla macchina. Non usare indirizzi assegnati ad altri dispositivi della stessa rete.
 
 Un oggetto modificato aggiorna subito tutte le regole che lo usano.
+
+### Conferma delle modifiche
+
+Una modifica che può cambiare come si raggiunge la macchina (regole di **Ingresso**/INPUT, port forward e NAT in ingresso, oggetti indirizzo, isolamento LAN) viene applicata **in prova**: in cima a ogni pagina compare un banner con il conto alla rovescia (default 2 minuti, `FIREWALL_CONFIRM_TIMEOUT` in secondi, da 10 a 3600, in `/opt/madmin/etc/madmin.env`).
+
+- **Conferma**: la modifica diventa definitiva (ed è quella che la macchina carica al riavvio).
+- **Annulla modifica**: si torna subito all'ultima configurazione confermata.
+- Nessuna conferma entro il tempo: madmind torna da solo all'ultima configurazione confermata, anche se il pannello non è più raggiungibile proprio a causa della modifica. Le regole nel database vengono riportate a quella configurazione.
+
+Più modifiche fatte durante la prova vengono confermate o annullate insieme. Le modifiche che non toccano l'accesso alla macchina (forward, NAT in uscita) sono definitive subito. Non vanno in prova il restore di un backup, le operazioni del Manager e gli aggiornamenti automatici degli oggetti FQDN/geo. Un riavvio della macchina durante la prova riparte dalla configurazione confermata.
+
+### Versioni
+
+Il pulsante **Versioni** mostra ogni configurazione applicata, numerata, con autore, stato (confermata, da confermare, annullata) e le differenze rispetto alla precedente. Con `firewall.manage`, **Ripristina** riporta la configurazione del firewall (regole, oggetti, gruppi, IP Pool) a quella di una versione confermata: il ripristino diventa una nuova versione e, se cambia l'accesso alla macchina, va confermato come ogni altra modifica. Il ripristino non è possibile mentre una modifica attende conferma.
 
 ### Simula pacchetto
 

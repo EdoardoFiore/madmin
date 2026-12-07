@@ -12,7 +12,8 @@
  *   #firewall/objects    -> Address objects & groups
  *
  * The traffic capture (tcpdump) opens from the toolbar in every mode, for
- * firewall.manage.
+ * firewall.manage; the configuration versions (diff, restore) for everyone
+ * with firewall.view.
  */
 import { apiPatch } from '../../api.js';
 import { getUser, checkPermission } from '../../app.js';
@@ -70,6 +71,9 @@ function toolbar(mode) {
                 <button type="button" class="btn btn-outline-secondary" id="fw-open-preview">
                     <i class="ti ti-terminal-2 me-1"></i>${t('firewall.preview.button')}
                 </button>` : ''}
+                <button type="button" class="btn btn-outline-secondary" id="fw-open-versions">
+                    <i class="ti ti-history me-1"></i>${t('firewall.commit.history')}
+                </button>
                 <a href="#firewall/objects" class="btn ${mode === 'objects' ? 'btn-primary' : 'btn-outline-secondary'}">
                     <i class="ti ti-address-book me-1"></i>${t('firewall.hub.objects')}
                 </a>
@@ -101,6 +105,8 @@ export async function render(container, params = []) {
         (await import('./tools.js')).openTracer({ advanced: mode === 'advanced' }));
     container.querySelector('#fw-open-capture')?.addEventListener('click', async () =>
         (await import('./capture.js')).openCapture());
+    container.querySelector('#fw-open-versions')?.addEventListener('click', async () =>
+        (await import('./versions.js')).openVersions());
     container.querySelector('#fw-open-preview')?.addEventListener('click', async () => (await import('./tools.js')).openPreview());
 
     const viewEl = container.querySelector('#fw-view');

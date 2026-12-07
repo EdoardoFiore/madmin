@@ -1309,7 +1309,8 @@ async def _import_users(session: AsyncSession, users_file: str) -> int:
     return count
 
 
-async def _import_address_catalog(session: AsyncSession, addresses_file: str) -> dict:
+async def _import_address_catalog(session: AsyncSession, addresses_file: Optional[str] = None,
+                                  data: Optional[dict] = None) -> dict:
     """Import address objects and groups, replacing the existing catalog.
 
     Must run BEFORE _import_firewall_rules so rule references resolve by name.
@@ -1325,8 +1326,9 @@ async def _import_address_catalog(session: AsyncSession, addresses_file: str) ->
     )
     from core.firewall.router import _unique_ref_key, _validate_object_value
 
-    with open(addresses_file) as f:
-        data = json.load(f)
+    if data is None:
+        with open(addresses_file) as f:
+            data = json.load(f)
 
     warnings: List[str] = []
 
@@ -1414,13 +1416,15 @@ async def _export_nat_pools(session: AsyncSession) -> List[dict]:
              "description": p.description} for p in rows]
 
 
-async def _import_nat_pools(session: AsyncSession, pools_file: str) -> List[str]:
+async def _import_nat_pools(session: AsyncSession, pools_file: Optional[str] = None,
+                           data: Optional[list] = None) -> List[str]:
     """Replace the IP pools with the archive's. Invalid entries are skipped with a warning."""
     from core.firewall import natpool
     from core.firewall.models import NatPool, NatPoolCreate, MachineFirewallRule
 
-    with open(pools_file) as f:
-        data = json.load(f)
+    if data is None:
+        with open(pools_file) as f:
+            data = json.load(f)
     warnings: List[str] = []
     await session.execute(update(MachineFirewallRule).values(nat_pool_id=None))
     await session.execute(delete(NatPool))
@@ -1441,7 +1445,8 @@ async def _import_nat_pools(session: AsyncSession, pools_file: str) -> List[str]
     return warnings
 
 
-async def _import_forward_sections(session: AsyncSession, sections_file: str) -> None:
+async def _import_forward_sections(session: AsyncSession, sections_file: Optional[str] = None,
+                                   data: Optional[list] = None) -> None:
     """
     Replace the group order with the archive's. Archives without it (older
     versions) leave the table empty: the next apply seeds it from the order of
@@ -1450,10 +1455,11 @@ async def _import_forward_sections(session: AsyncSession, sections_file: str) ->
     """
     from core.firewall.models import ForwardSection
     await session.execute(delete(ForwardSection))
-    if not os.path.exists(sections_file):
-        return
-    with open(sections_file) as f:
-        data = json.load(f)
+    if data is None:
+        if not sections_file or not os.path.exists(sections_file):
+            return
+        with open(sections_file) as f:
+            data = json.load(f)
     seen = set()
     for item in data if isinstance(data, list) else []:
         key = (str(item.get("in_interface") or ""), str(item.get("out_interface") or ""))
@@ -1464,7 +1470,8 @@ async def _import_forward_sections(session: AsyncSession, sections_file: str) ->
     await session.flush()
 
 
-async def _import_firewall_rules(session: AsyncSession, firewall_file: str, source_version: str = "") -> tuple:
+async def _import_firewall_rules(session: AsyncSession, firewall_file: Optional[str] = None,
+                                 source_version: str = "", data: Optional[list] = None) -> tuple:
     """Import firewall rules. Replaces all existing rules and their address refs.
 
     Resolves source_refs/destination_refs (by name) against the already-imported
@@ -1477,8 +1484,11 @@ async def _import_firewall_rules(session: AsyncSession, firewall_file: str, sour
     )
     from core.firewall.router import _resolve_imported_refs, _IN_IFACE_VALID, _OUT_IFACE_VALID
 
-    with open(firewall_file) as f:
-        rules_data = json.load(f)
+    if data is None:
+        with open(firewall_file) as f:
+            rules_data = json.load(f)
+    else:
+        rules_data = data
 
     # Delete existing rules + their refs. RuleCounter holds a plain FK to
     # machine_firewall_rule with no DB-level cascade (models.RuleCounter), so it

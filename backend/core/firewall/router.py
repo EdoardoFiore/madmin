@@ -1053,6 +1053,42 @@ async def preview_nft(
     return out
 
 
+@router.get("/commit")
+async def commit_state(
+    current_user: User = Depends(require_permission("firewall.view")),
+    session: AsyncSession = Depends(get_session),
+):
+    """Commit-confirm: whether a firewall change waits for its confirmation,
+    until when, which configuration versions it holds, how the last one ended."""
+    from . import commit
+    return await commit.state(session)
+
+
+@router.post("/commit/confirm")
+async def commit_confirm(
+    current_user: User = Depends(require_permission("firewall.manage")),
+):
+    """Keep the pending firewall change (it becomes the boot ruleset)."""
+    from . import commit
+    try:
+        return await commit.confirm()
+    except FirewallError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+
+@router.post("/commit/rollback")
+async def commit_rollback(
+    current_user: User = Depends(require_permission("firewall.manage")),
+):
+    """Undo the pending firewall change now: the last confirmed ruleset is
+    loaded and the firewall configuration goes back to it."""
+    from . import commit
+    try:
+        return await commit.rollback()
+    except FirewallError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+
 @router.get("/engine")
 async def firewall_engine_status(
     current_user: User = Depends(require_permission("firewall.view")),

@@ -104,9 +104,27 @@ class MadmindClient:
 
 
 class MockMadmindClient(MadmindClient):
-    """The daemon's replies, in process (MOCK_MADMIND=true)."""
+    """The daemon's replies, in process (MOCK_MADMIND=true). Commit-confirm
+    is kept (pending, confirm, rollback, expiry when read) without a kernel."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.pending_until: Optional[int] = None
+        self.last_commit: Optional[dict] = None
+
+    def _end(self, outcome: str, reason: str) -> None:
+        import time
+        self.pending_until = None
+        self.last_commit = {"outcome": outcome, "reason": reason, "at": int(time.time())}
+
+    def _expire(self) -> None:
+        import time
+        if self.pending_until is not None and time.time() >= self.pending_until:
+            self._end("rolled_back", "timeout")
 
     async def call(self, method: str, params: Optional[dict] = None, timeout: Optional[float] = None) -> Any:
+        import time
+        self._expire()
         if method == "hello":
             return {"daemon": "mock", "protocol": PROTOCOL_VERSION}
         if method == "health":
@@ -123,18 +141,32 @@ class MockMadmindClient(MadmindClient):
                 "sets": len(sets),
                 "elements": sum(len(s.get("elements", [])) for s in sets),
             }
-        if method == "firewall_apply":
-            ruleset = params or {}
+        if method in ("firewall_apply", "firewall_apply_pending"):
+            ruleset = (params or {}).get("ruleset", {}) if method == "firewall_apply_pending" else (params or {})
+            if method == "firewall_apply_pending":
+                self.pending_until = int(time.time()) + int((params or {}).get("confirm_timeout", 120))
             chains = ruleset.get("chains", [])
             sets = ruleset.get("sets", [])
             return {"changed": True, "chains": len(chains), "rules": sum(len(c.get("rules", [])) for c in chains),
-                    "sets": len(sets), "elements": sum(len(s.get("elements", [])) for s in sets)}
+                    "sets": len(sets), "elements": sum(len(s.get("elements", [])) for s in sets),
+                    "pending_until": self.pending_until}
+        if method == "firewall_confirm":
+            if self.pending_until is None:
+                return {"confirmed": False}
+            self._end("confirmed", "request")
+            return {"confirmed": True}
+        if method == "firewall_rollback":
+            if self.pending_until is None:
+                return {"rolled_back": False}
+            self._end("rolled_back", "request")
+            return {"rolled_back": True}
         if method == "firewall_clear":
             return {"removed": False}
         if method == "firewall_counters":
             return {"rules": []}
         if method == "firewall_status":
-            return {"loaded": False, "managed": False, "applied_at": None, "repairs": 0, "last_error": None}
+            return {"loaded": False, "managed": False, "applied_at": None, "repairs": 0, "last_error": None,
+                    "pending_until": self.pending_until, "last_commit": self.last_commit}
         raise MadmindError("bad_request", f"unknown method {method}")
 
 

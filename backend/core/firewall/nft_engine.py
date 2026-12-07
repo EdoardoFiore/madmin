@@ -46,6 +46,9 @@ _loop: Optional[asyncio.AbstractEventLoop] = None
 _event: Optional[asyncio.Event] = None
 _worker: Optional[asyncio.Task] = None
 _last_digest: Optional[str] = None
+# The IR last loaded: what a change is compared with to decide whether it
+# needs a confirmation
+_last_ruleset: Optional[dict] = None
 _iptables_released = False
 
 
@@ -55,14 +58,23 @@ def digest(ruleset: dict) -> str:
 
 # --- Apply --------------------------------------------------------------------
 
-async def apply(session, orchestrator) -> dict:
+async def apply(session, orchestrator, confirm: bool = False) -> dict:
     """Build the IR and have madmind load it. Raises FirewallError (the error
     every apply_rules caller handles) when madmind refuses it or is not
-    there: the previous ruleset stays loaded. Caller holds firewall:apply."""
-    global _last_digest
+    there: the previous ruleset stays loaded. Caller holds firewall:apply.
+
+    confirm: loaded pending (madmind rolls it back unless confirmed) when the
+    part that decides how the machine is reached changed (commit.needs_confirm)."""
+    global _last_digest, _last_ruleset
     from core.madmind import MadmindError, get_client
-    from . import ir
+    from config import get_settings
+    from . import commit, ir
     from .naming import FirewallError
+
+    # madmind went back to the confirmed ruleset and the database does not
+    # know yet: loading the database now would make the unconfirmed change
+    # the confirmed one. commit.settle() restores the database first.
+    await commit.guard()
 
     ruleset = await ir.build_ir(session, orchestrator)
     new_digest = digest(ruleset)
@@ -71,17 +83,23 @@ async def apply(session, orchestrator) -> dict:
         await orchestrator.snapshot_counters(session)
     except Exception as e:
         logger.warning(f"snapshot_counters failed before apply (non-fatal): {e}")
+    pending = confirm and commit.needs_confirm(_last_ruleset, ruleset)
     try:
-        reply = await get_client().call("firewall_apply", ruleset, timeout=120.0)
+        if pending:
+            params = {"ruleset": ruleset, "confirm_timeout": get_settings().firewall_confirm_timeout}
+            reply = await get_client().call("firewall_apply_pending", params, timeout=120.0)
+        else:
+            reply = await get_client().call("firewall_apply", ruleset, timeout=120.0)
     except MadmindError as e:
         logger.error(f"nftables ruleset not loaded: {e}")
         raise FirewallError(f"nftables: {e.message}")
     _last_digest = new_digest
+    _last_ruleset = ruleset
     if reply.get("changed"):
         await orchestrator.rebaseline_counters(session)
         logger.info(
             f"nftables ruleset loaded: {reply.get('chains')} chains, {reply.get('rules')} rules,"
-            f" {reply.get('sets')} sets"
+            f" {reply.get('sets')} sets" + (" (to be confirmed)" if reply.get("pending_until") else "")
         )
     await _release_once()
     return reply

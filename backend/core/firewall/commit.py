@@ -1,0 +1,278 @@
+"""
+Commit-confirm for the firewall (MADMIN 2 phase 2).
+
+A change made by a person that touches how the machine is reached (the
+input, gateway and prerouting chains, or any address set) is loaded by
+madmind as *pending*: the boot copy stays the last confirmed ruleset, and
+madmind loads it again by itself unless the change is confirmed within
+FIREWALL_CONFIRM_TIMEOUT seconds (or when madmind restarts first). A change
+that cuts the panel off therefore undoes itself, even with nobody, and no
+backend, able to reach the machine.
+
+The database follows madmind, never the other way round:
+- confirmed: the pending configuration versions become confirmed;
+- rolled back (timeout, request, restart): the firewall configuration of the
+  last confirmed version is written back to the database, the pending ones
+  are marked rolled_back and a "rollback" version records the return.
+
+Until the database knows, no ruleset built from it may be loaded (guard()):
+it would make the unconfirmed change the confirmed one. A watcher settles
+the database within seconds; at startup recover() does so before the first
+apply.
+"""
+import asyncio
+import json
+import logging
+from datetime import datetime, timezone
+from typing import Optional
+
+from core.concurrency import resource_lock
+
+logger = logging.getLogger(__name__)
+
+# What decides whether the machine can be reached: traffic to the machine
+# itself, the LAN isolation in front of it, and destination NAT (a port
+# forward can take the panel's port). Sets are compared whole: an object in
+# an allow rule decides who gets in.
+MANAGEMENT_CHAINS = ("input", "gw_excepts", "gw_protect", "prerouting")
+
+ACTIVE_PERIOD = 2.0
+IDLE_PERIOD = 30.0
+
+# madmind holds a ruleset this process loaded pending, as far as it knows
+_awaiting = False
+_wake: Optional[asyncio.Event] = None
+_worker: Optional[asyncio.Task] = None
+
+
+def management_view(ruleset: Optional[dict]) -> str:
+    if ruleset is None:
+        return ""
+    chains = {c.get("name"): c for c in ruleset.get("chains") or [] if c.get("name") in MANAGEMENT_CHAINS}
+    view = {"chains": chains, "sets": ruleset.get("sets") or []}
+    return json.dumps(view, sort_keys=True, separators=(",", ":"))
+
+
+def needs_confirm(before: Optional[dict], after: dict) -> bool:
+    """Whether loading `after` over `before` can change how the machine is
+    reached. Unknown before (first load of this process): yes."""
+    return before is None or management_view(before) != management_view(after)
+
+
+def wants_confirm(version_kind: str) -> bool:
+    """A change by a person: version kind apply or rollback, made in a
+    request of a user (not the system, not a manager command, where nobody
+    is there to confirm)."""
+    from core.versions.service import current_actor
+    actor = current_actor.get()
+    return version_kind in ("apply", "rollback") and bool(actor) and not actor.startswith("manager:")
+
+
+def deadline(reply: Optional[dict]) -> Optional[datetime]:
+    until = (reply or {}).get("pending_until")
+    return datetime.fromtimestamp(int(until), tz=timezone.utc) if until else None
+
+
+async def madmind_status() -> dict:
+    from core.madmind import get_client
+    return await get_client().call("firewall_status", timeout=30.0)
+
+
+# --- Apply side ---------------------------------------------------------------
+
+async def pending_started(until: datetime) -> None:
+    """After a pending load (caller holds firewall:apply)."""
+    global _awaiting
+    from core.versions import service as versions
+    _awaiting = True
+    try:
+        await versions.set_pending_deadline(until)
+    except Exception as e:
+        logger.error(f"Pending deadline not recorded: {e}")
+    _poke()
+
+
+async def guard() -> None:
+    """Before a load (caller holds firewall:apply): refuse while madmind has
+    rolled back and the database is not settled yet."""
+    from core.madmind import MadmindError
+    from .naming import FirewallError
+    if not _awaiting:
+        return
+    try:
+        status = await madmind_status()
+    except MadmindError as e:
+        raise FirewallError(f"nftables: {e.message}")
+    if status.get("pending_until"):
+        return
+    _poke()
+    raise FirewallError(
+        "Il firewall è appena tornato all'ultima configurazione confermata: "
+        "attendi qualche secondo e ripeti la modifica."
+    )
+
+
+# --- Settle -------------------------------------------------------------------
+
+async def settle() -> Optional[str]:
+    """Bring the database in line with madmind: pending, confirmed,
+    rolled_back, or None when there was nothing to settle."""
+    from core.database import async_session_maker
+    async with resource_lock("firewall:apply"):
+        async with async_session_maker() as session:
+            return await _settle_locked(session)
+
+
+async def _settle_locked(session) -> Optional[str]:
+    global _awaiting
+    from core.madmind import MadmindError
+    from core.versions import service as versions
+    if not _awaiting and not await versions.pending_versions(session):
+        return None
+    try:
+        status = await madmind_status()
+    except MadmindError as e:
+        logger.warning(f"Commit state not read from madmind: {e}")
+        return None
+    if status.get("pending_until"):
+        _awaiting = True
+        return "pending"
+    _awaiting = False
+    last = status.get("last_commit") or {}
+    if last.get("outcome") == "confirmed":
+        await versions.resolve_pending("confirmed")
+        return "confirmed"
+    # Rolled back (timeout, request, restart), or madmind does not know:
+    # it loads the boot copy, the confirmed ruleset, either way
+    await _restore_confirmed(session, last.get("reason") or "restart")
+    return "rolled_back"
+
+
+async def _restore_confirmed(session, reason: str) -> None:
+    from core.versions import service as versions
+    from .orchestrator import firewall_orchestrator
+    base = await versions.last_confirmed(session)
+    if base is not None:
+        warnings = await versions.restore_state(session, base.state)
+        for w in warnings:
+            logger.warning(f"Rollback: {w}")
+    await firewall_orchestrator._apply_rules(session, confirm=False)
+    why = {"timeout": "non confermata in tempo", "request": "annullata", "restart": "riavvio prima della conferma"}
+    await versions.record_quietly(
+        session, "rollback",
+        message=f"Modifica {why.get(reason, reason)}: ritorno alla versione {base.number if base else '-'}",
+    )
+    await session.commit()
+    await versions.resolve_pending("rolled_back")
+    logger.warning(f"Firewall change rolled back ({reason}), database restored to version "
+                   f"{base.number if base else '-'}")
+
+
+async def recover(session) -> Optional[str]:
+    """At startup, before the first apply (no lock needed yet)."""
+    return await _settle_locked(session)
+
+
+# --- Requests -----------------------------------------------------------------
+
+async def confirm() -> dict:
+    global _awaiting
+    from core.database import async_session_maker
+    from core.madmind import MadmindError, get_client
+    from core.versions import service as versions
+    from .naming import FirewallError
+    async with resource_lock("firewall:apply"):
+        try:
+            reply = await get_client().call("firewall_confirm", timeout=60.0)
+        except MadmindError as e:
+            raise FirewallError(f"nftables: {e.message}")
+        if reply.get("confirmed"):
+            _awaiting = False
+            count = await versions.resolve_pending("confirmed")
+            return {"outcome": "confirmed", "versions": count}
+        # Nothing pending in madmind any more: settle with what happened
+        async with async_session_maker() as session:
+            return {"outcome": await _settle_locked(session)}
+
+
+async def rollback() -> dict:
+    from core.database import async_session_maker
+    from core.madmind import MadmindError, get_client
+    from .naming import FirewallError
+    async with resource_lock("firewall:apply"):
+        try:
+            await get_client().call("firewall_rollback", timeout=120.0)
+        except MadmindError as e:
+            raise FirewallError(f"nftables: {e.message}")
+        async with async_session_maker() as session:
+            return {"outcome": await _settle_locked(session)}
+
+
+async def state(session) -> dict:
+    """For the panel's banner."""
+    from config import get_settings
+    from core.madmind import MadmindError
+    from core.versions import service as versions
+    try:
+        status = await madmind_status()
+    except MadmindError as e:
+        status = {"error": e.message}
+    pending = await versions.pending_versions(session)
+    until = status.get("pending_until")
+    now = datetime.now(timezone.utc)
+    return {
+        "pending": bool(until) or bool(pending),
+        "pending_until": until,
+        "remaining": max(0, int(until - now.timestamp())) if until else None,
+        "timeout": get_settings().firewall_confirm_timeout,
+        "versions": [
+            {"number": v.number, "author": v.author, "created_at": v.created_at, "summary": v.summary}
+            for v in pending
+        ],
+        "last_commit": status.get("last_commit"),
+        "error": status.get("error"),
+    }
+
+
+# --- Watcher ------------------------------------------------------------------
+
+def _poke() -> None:
+    if _wake is not None:
+        _wake.set()
+
+
+def start() -> None:
+    global _wake, _worker
+    if _worker is not None:
+        return
+    _wake = asyncio.Event()
+    _worker = asyncio.create_task(_run(), name="firewall-commit-watch")
+
+
+async def stop() -> None:
+    global _worker
+    if _worker is not None:
+        _worker.cancel()
+        try:
+            await _worker
+        except (asyncio.CancelledError, Exception):
+            pass
+        _worker = None
+
+
+async def _run() -> None:
+    assert _wake is not None
+    while True:
+        try:
+            await asyncio.wait_for(_wake.wait(), ACTIVE_PERIOD if _awaiting else IDLE_PERIOD)
+        except asyncio.TimeoutError:
+            pass
+        _wake.clear()
+        try:
+            outcome = await settle()
+            if outcome in ("confirmed", "rolled_back"):
+                logger.info(f"Firewall commit settled: {outcome}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"Firewall commit watcher: {e}", exc_info=True)

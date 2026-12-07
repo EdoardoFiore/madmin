@@ -99,6 +99,12 @@ export async function apiFetch(endpoint, options = {}) {
         throw new Error('Session expired');
     }
 
+    // A change may have started a firewall trial (commit-banner.js)
+    const method = (options.method || 'GET').toUpperCase();
+    if (response.ok && method !== 'GET' && !endpoint.startsWith('/firewall/commit')) {
+        window.dispatchEvent(new CustomEvent('madmin:api-mutation'));
+    }
+
     return response;
 }
 

@@ -1,4 +1,5 @@
 """SPA smoke and firewall editor flows (Tabler 1.8 Combobox, stacked modal, code block)."""
+import re
 import time
 
 from madmin_client import BASE
@@ -94,4 +95,29 @@ def test_advanced_only_managed_tables(app, errors):
     app.wait_for_selector("#rule-modal.show")
     chains = app.eval_on_selector_all("#rule-chain option", "els => els.map(e => e.value)")
     assert "OUTPUT" not in chains, chains
+    assert not errors, errors
+
+
+def test_commit_banner_confirm(app, errors, api_token):
+    """2.12.0: an INPUT change goes on trial; the banner counts down on every
+    page and Confirm keeps it."""
+    from madmin_client import request
+    status, rule = request("POST", "/api/firewall/rules", {
+        "table_name": "filter", "chain": "INPUT", "action": "ACCEPT", "protocol": "tcp",
+        "port": "9411", "comment": "ui-commit", "enabled": True,
+    }, token=api_token)
+    assert status in (200, 201), rule
+    try:
+        app.goto(BASE + "/#dashboard")
+        app.wait_for_selector("#commit-banner .alert", timeout=20000)
+        text = app.text_content("#commit-banner")
+        assert re.search(r"\d+:\d\d", text), text
+        app.click("#commit-confirm-btn")
+        app.wait_for_selector("#commit-banner.d-none", state="attached", timeout=20000)
+        status, state = request("GET", "/api/firewall/commit", token=api_token)
+        assert status == 200 and not state["pending"], state
+        status, rules = request("GET", "/api/firewall/rules?chain=INPUT", token=api_token)
+        assert any(r.get("comment") == "ui-commit" for r in rules), rules
+    finally:
+        request("DELETE", f"/api/firewall/rules/{rule['id']}", token=api_token)
     assert not errors, errors

@@ -174,6 +174,18 @@ async def lifespan(app: FastAPI):
             await session.rollback()
             logger.error(f"Legacy geo: migration failed: {e}", exc_info=True)
 
+    # Commit-confirm: a change still unconfirmed when MADMIN stopped. If
+    # madmind went back to the confirmed ruleset meanwhile, the database
+    # goes back too before anything is loaded from it.
+    from core.firewall import commit as fw_commit
+    async with async_session_maker() as session:
+        try:
+            outcome = await fw_commit.recover(session)
+            if outcome:
+                logger.info(f"Firewall commit at startup: {outcome}")
+        except Exception as e:
+            logger.error(f"Firewall commit recovery failed on startup: {e}", exc_info=True)
+
     # Apply firewall rules from database
     async with async_session_maker() as session:
         try:
@@ -188,6 +200,7 @@ async def lifespan(app: FastAPI):
     # modules' startup hooks
     from core.firewall import nft_engine
     nft_engine.start()
+    fw_commit.start()
 
     # Restore services that were UP before the last restart (non-blocking).
     # Runs each module's on_startup hook after firewall rules are applied, so
@@ -458,6 +471,7 @@ async def lifespan(app: FastAPI):
     capture_task.cancel()
     restore_task.cancel()
     await nft_engine.stop()
+    await fw_commit.stop()
     await fw_capture.stop_all()
     try:
         await restore_task

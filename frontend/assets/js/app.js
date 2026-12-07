@@ -9,6 +9,7 @@ import { isAuthenticated, redirectToLogin, getCurrentUser, clearToken, apiGet, a
 import { showToast, loadingSpinner, watchTablerComponents, escapeHtml, actionAttrs, registerActions } from './utils.js';
 import { init as i18nInit, t, getLang, detectLang, translateDOM, loadModuleTranslations } from './i18n.js';
 import { openProfileModal } from './profile.js';
+import { startCommitBanner } from './commit-banner.js';
 
 registerActions({ reloadPage: () => location.reload() });
 
@@ -91,6 +92,11 @@ async function init() {
 
     // Load menu
     await loadMenu();
+
+    // Firewall changes on trial: banner with countdown on every page
+    if (hasPermission('firewall.view')) {
+        startCommitBanner({ canManage: hasPermission('firewall.manage') });
+    }
 
     // Handle initial route
     handleRoute();

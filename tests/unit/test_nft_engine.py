@@ -89,6 +89,6 @@ def test_mock_firewall_calls():
     ruleset = {"sets": [{"name": "s", "elements": ["10.0.0.0/8"]}],
                "chains": [{"name": "input", "hook": "input", "rules": [{"action": {"type": "accept"}}]}]}
     reply = asyncio.run(c.call("firewall_apply", ruleset))
-    assert reply == {"changed": True, "chains": 1, "rules": 1, "sets": 1, "elements": 1}
+    assert reply == {"changed": True, "chains": 1, "rules": 1, "sets": 1, "elements": 1, "pending_until": None}
     assert asyncio.run(c.call("firewall_counters")) == {"rules": []}
     assert asyncio.run(c.call("firewall_status"))["loaded"] is False

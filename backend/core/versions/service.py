@@ -115,6 +115,7 @@ async def record(
     author: Optional[str] = None,
     message: Optional[str] = None,
     state: Optional[dict] = None,
+    pending_until=None,
 ) -> Optional[ConfigVersion]:
     """Add a version if the state differs from the latest one; None if equal.
 
@@ -123,19 +124,22 @@ async def record(
     short transaction of its own, numbered under an advisory lock that is
     released at once. It is never tied to the caller's transaction: the
     change it describes has reached the system already, and a lock held until
-    the caller commits could wait on a caller waiting for the firewall lock."""
+    the caller commits could wait on a caller waiting for the firewall lock.
+
+    pending_until (a datetime): the change is loaded but waits for its
+    confirmation (commit-confirm, core.firewall.commit)."""
     if kind not in KINDS:
         raise ValueError(f"unknown version kind {kind!r}")
     if state is None:
         state = await snapshot(session)
     from core.database import async_session_maker
     async with async_session_maker() as own:
-        version = await _insert(own, kind, author, message, state)
+        version = await _insert(own, kind, author, message, state, pending_until)
         await own.commit()
     return version
 
 
-async def _insert(session, kind, author, message, state) -> Optional[ConfigVersion]:
+async def _insert(session, kind, author, message, state, pending_until=None) -> Optional[ConfigVersion]:
     digest = state_hash(state)
     await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _LOCK_KEY})
     prev = await latest(session)
@@ -152,6 +156,10 @@ async def _insert(session, kind, author, message, state) -> Optional[ConfigVersi
         state=state,
         summary=summarize(diff(prev.state if prev else None, state)),
     )
+    if pending_until is not None:
+        version.status = "pending"
+        version.confirm_mode = "manual"
+        version.confirm_deadline = pending_until
     session.add(version)
     await session.flush()
     await _prune(session, version.number)
@@ -170,6 +178,77 @@ async def record_quietly(session: AsyncSession, kind: str, **kwargs) -> Optional
     except Exception as e:
         logger.error(f"Configuration version not recorded ({kind}): {e}", exc_info=True)
         return None
+
+
+# --- Commit-confirm ---------------------------------------------------------
+
+async def pending_versions(session: AsyncSession) -> list:
+    res = await session.execute(
+        select(ConfigVersion).where(ConfigVersion.status == "pending").order_by(ConfigVersion.number)
+    )
+    return list(res.scalars().all())
+
+
+async def last_confirmed(session: AsyncSession) -> Optional[ConfigVersion]:
+    res = await session.execute(
+        select(ConfigVersion).where(ConfigVersion.status == "confirmed")
+        .order_by(ConfigVersion.number.desc()).limit(1)
+    )
+    return res.scalars().first()
+
+
+async def set_pending_deadline(deadline) -> None:
+    """Every pending version shares the window madmind runs (it starts again
+    with each change made while pending)."""
+    from core.database import async_session_maker
+    async with async_session_maker() as own:
+        await own.execute(
+            ConfigVersion.__table__.update().where(ConfigVersion.status == "pending")
+            .values(confirm_deadline=deadline)
+        )
+        await own.commit()
+
+
+async def resolve_pending(outcome: str) -> int:
+    """Pending versions become confirmed or rolled_back. Their own short
+    transaction, like record()."""
+    from core.database import async_session_maker
+    from core.timeutil import utcnow
+    if outcome not in ("confirmed", "rolled_back"):
+        raise ValueError(outcome)
+    values = {"status": outcome}
+    if outcome == "confirmed":
+        values["confirmed_at"] = utcnow()
+    async with async_session_maker() as own:
+        res = await own.execute(
+            ConfigVersion.__table__.update().where(ConfigVersion.status == "pending").values(**values)
+        )
+        await own.commit()
+        return res.rowcount or 0
+
+
+async def restore_state(session: AsyncSession, state: dict) -> list:
+    """The firewall configuration of a state document written back to the
+    database (in the caller's session, which commits): address catalog, IP
+    pools, rules, forward groups, with the backup import's own checks.
+    Rules get new ids (their counters start again). Returns the warnings."""
+    from config import MADMIN_VERSION
+    from core.backup.service import (
+        _import_address_catalog, _import_firewall_rules, _import_forward_sections, _import_nat_pools,
+    )
+    fw = state.get("firewall") if isinstance(state, dict) else None
+    if not isinstance(fw, dict):
+        raise ValueError("stato senza sezione firewall")
+    warnings = []
+    catalog = await _import_address_catalog(
+        session, data={"objects": fw.get("objects") or [], "groups": fw.get("groups") or []})
+    warnings += catalog.get("warnings", [])
+    warnings += await _import_nat_pools(session, data=fw.get("nat_pools") or [])
+    _, rule_warnings = await _import_firewall_rules(
+        session, source_version=MADMIN_VERSION, data=fw.get("rules") or [])
+    warnings += rule_warnings
+    await _import_forward_sections(session, data=fw.get("sections") or [])
+    return warnings
 
 
 async def _prune(session: AsyncSession, newest: int) -> None:

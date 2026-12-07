@@ -101,6 +101,13 @@ class Settings(BaseSettings):
         )
     )
     
+    # Commit-confirm: seconds a change to how the machine is reached waits
+    # for its confirmation before madmind puts the previous ruleset back
+    firewall_confirm_timeout: int = Field(
+        default=120, ge=10, le=3600,
+        description="Seconds to confirm a firewall change (FIREWALL_CONFIRM_TIMEOUT)",
+    )
+
     # Feature flags
     mock_iptables: bool = Field(
         default=False,

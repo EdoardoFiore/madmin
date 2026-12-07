@@ -8,13 +8,23 @@
 //!   missing, the applied script is loaded again and the repair counted.
 //! - boot ([`boot`], `madmind fw-boot`): the boot copy, or the fail-closed
 //!   table when there is none or it does not load.
+//! - commit-confirm: a pending apply loads the ruleset but leaves the boot
+//!   copy as it was (the last confirmed ruleset). Confirmed, it becomes the
+//!   boot copy; not confirmed by its deadline ([`Firewall::expire`], every
+//!   second), or found pending when madmind starts (marker file next to the
+//!   boot copy), the boot copy is loaded again. The timer is madmind's own,
+//!   so a change that cuts the panel off is undone even when nobody, not
+//!   even the backend, can reach the machine any more.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use madmind_api::firewall::Ruleset;
-use madmind_api::{FirewallApplyReply, FirewallStatusReply, RuleCounter};
+use madmind_api::{
+    CONFIRM_TIMEOUT_MAX, CONFIRM_TIMEOUT_MIN, CommitEvent, CommitOutcome, CommitReason, FirewallApplyReply,
+    FirewallStatusReply, RuleCounter,
+};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -23,6 +33,7 @@ use tracing::{error, info, warn};
 pub const NFT: &str = "/usr/sbin/nft";
 pub const STATE_PATH: &str = "/var/lib/madmind/firewall.nft";
 pub const REPAIR_INTERVAL: Duration = Duration::from_secs(30);
+pub const EXPIRE_INTERVAL: Duration = Duration::from_secs(1);
 const NFT_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug)]
@@ -42,6 +53,9 @@ struct Inner {
     applied_at: Option<u64>,
     repairs: u64,
     last_error: Option<String>,
+    /// Unix time the loaded (unconfirmed) ruleset is rolled back at.
+    pending_until: Option<u64>,
+    last_commit: Option<CommitEvent>,
 }
 
 pub struct Firewall {
@@ -59,10 +73,23 @@ impl Firewall {
         Self { nft, state, inner: Mutex::new(Inner::default()) }
     }
 
+    /// Present while a ruleset waits for its confirmation.
+    fn pending_marker(&self) -> PathBuf {
+        self.state.with_extension("pending")
+    }
+
     /// At start: the boot copy is loaded again, so that what madmind
     /// watches is what it knows (the boot may have fallen back to the
     /// fail-closed table). No boot copy: nothing is managed yet.
     pub async fn start(&self) {
+        // A ruleset left pending (madmind or the machine restarted before it
+        // was confirmed): the boot copy below is the confirmed one
+        let interrupted = tokio::fs::remove_file(self.pending_marker()).await.is_ok();
+        if interrupted {
+            warn!("firewall: an unconfirmed ruleset was pending, loading the confirmed one");
+            self.inner.lock().await.last_commit =
+                Some(CommitEvent { outcome: CommitOutcome::RolledBack, reason: CommitReason::Restart, at: now() });
+        }
         let script = match tokio::fs::read_to_string(&self.state).await {
             Ok(s) => s,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
@@ -85,7 +112,23 @@ impl Firewall {
         }
     }
 
+    /// Load and confirm at once (or, while a ruleset is pending, load and
+    /// leave it pending).
     pub async fn apply(&self, ruleset: &Ruleset) -> Result<FirewallApplyReply, FwError> {
+        self.apply_with(ruleset, None).await
+    }
+
+    /// Load, to be confirmed within `timeout` seconds.
+    pub async fn apply_pending(&self, ruleset: &Ruleset, timeout: u32) -> Result<FirewallApplyReply, FwError> {
+        if !(CONFIRM_TIMEOUT_MIN..=CONFIRM_TIMEOUT_MAX).contains(&timeout) {
+            return Err(FwError::Invalid(format!(
+                "confirm_timeout must be {CONFIRM_TIMEOUT_MIN}..={CONFIRM_TIMEOUT_MAX} seconds"
+            )));
+        }
+        self.apply_with(ruleset, Some(timeout)).await
+    }
+
+    async fn apply_with(&self, ruleset: &Ruleset, timeout: Option<u32>) -> Result<FirewallApplyReply, FwError> {
         let script = madmind_nft::compile(ruleset).map_err(|e| FwError::Invalid(e.to_string()))?;
         let mut reply = FirewallApplyReply {
             changed: true,
@@ -93,15 +136,23 @@ impl Firewall {
             rules: ruleset.chains.iter().map(|c| c.rules.len()).sum(),
             sets: ruleset.sets.len(),
             elements: ruleset.sets.iter().map(|s| s.elements.len()).sum(),
+            pending_until: None,
         };
         let mut inner = self.inner.lock().await;
         if inner.script.as_deref() == Some(script.as_str())
             && let (Some(baseline), Ok(listing)) = (&inner.baseline, self.listing().await)
             && *baseline == listing
         {
+            // Nothing to load; a pending ruleset gets its full window again
+            if let (Some(t), Some(_)) = (timeout, inner.pending_until) {
+                self.set_pending(&mut inner, now() + u64::from(t)).await;
+            }
             reply.changed = false;
+            reply.pending_until = inner.pending_until;
             return Ok(reply);
         }
+        // Something to go back to: the boot copy (the confirmed ruleset)
+        let can_pend = inner.pending_until.is_some() || tokio::fs::metadata(&self.state).await.is_ok();
         if let Err(e) = self.load(&script).await {
             inner.last_error = Some(e.clone());
             return Err(FwError::Failed(e));
@@ -109,14 +160,96 @@ impl Firewall {
         inner.baseline = self.listing().await.ok();
         inner.applied_at = Some(now());
         inner.last_error = None;
-        if let Err(e) = write_state(&self.state, &script).await {
+        match (timeout, inner.pending_until) {
+            (Some(t), _) if can_pend => self.set_pending(&mut inner, now() + u64::from(t)).await,
+            // Loaded while pending: still to be confirmed, boot copy kept
+            (None, Some(_)) => {}
+            _ => self.save_boot_copy(&mut inner, &script).await,
+        }
+        inner.script = Some(script);
+        reply.pending_until = inner.pending_until;
+        info!(
+            chains = reply.chains,
+            rules = reply.rules,
+            sets = reply.sets,
+            pending_until = reply.pending_until,
+            "firewall applied"
+        );
+        Ok(reply)
+    }
+
+    async fn save_boot_copy(&self, inner: &mut Inner, script: &str) {
+        if let Err(e) = write_state(&self.state, script).await {
             // Loaded all the same: the next boot loads the previous copy
             warn!("firewall: boot copy not saved: {e}");
             inner.last_error = Some(format!("boot copy not saved: {e}"));
         }
-        inner.script = Some(script);
-        info!(chains = reply.chains, rules = reply.rules, sets = reply.sets, "firewall applied");
-        Ok(reply)
+    }
+
+    async fn set_pending(&self, inner: &mut Inner, until: u64) {
+        inner.pending_until = Some(until);
+        if let Err(e) = write_state(&self.pending_marker(), &format!("{until}\n")).await {
+            // The timer runs all the same; only a restart would not know
+            warn!("firewall: pending marker not saved: {e}");
+        }
+    }
+
+    async fn clear_pending(&self, inner: &mut Inner, outcome: CommitOutcome, reason: CommitReason) {
+        inner.pending_until = None;
+        inner.last_commit = Some(CommitEvent { outcome, reason, at: now() });
+        if let Err(e) = tokio::fs::remove_file(self.pending_marker()).await
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            warn!("firewall: pending marker not removed: {e}");
+        }
+    }
+
+    /// The pending ruleset becomes the confirmed one. False: none pending.
+    pub async fn confirm(&self) -> Result<bool, FwError> {
+        let mut inner = self.inner.lock().await;
+        if inner.pending_until.is_none() {
+            return Ok(false);
+        }
+        let Some(script) = inner.script.clone() else { return Ok(false) };
+        write_state(&self.state, &script).await.map_err(|e| FwError::Failed(format!("boot copy not saved: {e}")))?;
+        self.clear_pending(&mut inner, CommitOutcome::Confirmed, CommitReason::Request).await;
+        info!("firewall: pending ruleset confirmed");
+        Ok(true)
+    }
+
+    /// Back to the confirmed ruleset (the boot copy). False: none pending.
+    pub async fn rollback(&self, reason: CommitReason) -> Result<bool, FwError> {
+        let mut inner = self.inner.lock().await;
+        if inner.pending_until.is_none() {
+            return Ok(false);
+        }
+        let confirmed = tokio::fs::read_to_string(&self.state)
+            .await
+            .map_err(|e| FwError::Failed(format!("reading {}: {e}", self.state.display())))?;
+        if let Err(e) = self.load(&confirmed).await {
+            error!("firewall: rollback failed: {e}");
+            inner.last_error = Some(format!("rollback failed: {e}"));
+            return Err(FwError::Failed(e));
+        }
+        inner.baseline = self.listing().await.ok();
+        inner.applied_at = Some(now());
+        inner.last_error = None;
+        inner.script = Some(confirmed);
+        self.clear_pending(&mut inner, CommitOutcome::RolledBack, reason).await;
+        warn!(?reason, "firewall: rolled back to the confirmed ruleset");
+        Ok(true)
+    }
+
+    /// Roll back a pending ruleset whose deadline passed (at `at`).
+    pub async fn expire_at(&self, at: u64) {
+        let due = self.inner.lock().await.pending_until.is_some_and(|until| at >= until);
+        if due && let Err(FwError::Failed(e) | FwError::Invalid(e)) = self.rollback(CommitReason::Timeout).await {
+            error!("firewall: unconfirmed ruleset not rolled back: {e}");
+        }
+    }
+
+    pub async fn expire(&self) {
+        self.expire_at(now()).await;
     }
 
     /// Remove the table and the boot copy. True when there was a table.
@@ -131,6 +264,7 @@ impl Firewall {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(FwError::Failed(format!("removing {}: {e}", self.state.display()))),
         }
+        let _ = tokio::fs::remove_file(self.pending_marker()).await;
         *inner = Inner::default();
         if present {
             info!("firewall: table removed");
@@ -156,6 +290,8 @@ impl Firewall {
             applied_at: inner.applied_at,
             repairs: inner.repairs,
             last_error: inner.last_error.clone(),
+            pending_until: inner.pending_until,
+            last_commit: inner.last_commit.clone(),
         }
     }
 
@@ -333,6 +469,101 @@ mod tests {
         assert_eq!(mode, 0o600);
         let dmode = std::fs::metadata(dir.path().join("sub")).map(|m| m.permissions().mode() & 0o777).unwrap_or(0);
         assert_eq!(dmode, 0o700);
+    }
+
+    /// An nft stand-in: `-f -` keeps the script as the table, `-s list`
+    /// prints it, `delete` removes it.
+    fn fake_nft(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("nft");
+        let script = "#!/bin/sh\nT=\"$(dirname \"$0\")/table\"\ncase \"$1\" in\n  -f) cat > \"$T\" ;;\n  -s) [ -f \"$T\" ] && cat \"$T\" || exit 1 ;;\n  -j) echo '{\"nftables\":[]}' ;;\n  delete) rm -f \"$T\" ;;\nesac\n";
+        std::fs::write(&path, script).unwrap_or_else(|e| panic!("fake nft: {e}"));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .unwrap_or_else(|e| panic!("chmod: {e}"));
+        path
+    }
+
+    fn ruleset(port: u16) -> Ruleset {
+        serde_json::from_str(&format!(
+            r#"{{"chains":[{{"name":"input","hook":"input","rules":[{{"proto":"tcp","dport":["{port}"],"action":{{"type":"accept"}}}}]}}]}}"#
+        ))
+        .unwrap_or_else(|e| panic!("ruleset: {e}"))
+    }
+
+    fn table(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("table")).unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn pending_confirm_and_rollback() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let state = dir.path().join("state/firewall.nft");
+        let fw = Firewall::new(fake_nft(dir.path()), state.clone());
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+
+        // Without a boot copy there is nothing to go back to: confirmed at once
+        let r = fw.apply_pending(&ruleset(22), 60).await.unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(r.changed && r.pending_until.is_none());
+        let confirmed = read(&state);
+        assert!(confirmed.contains("dport 22"));
+
+        // Pending: loaded, boot copy and marker as they were / present
+        let r = fw.apply_pending(&ruleset(7443), 60).await.unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(r.pending_until.is_some());
+        assert!(table(dir.path()).contains("dport 7443"));
+        assert_eq!(read(&state), confirmed);
+        assert!(state.with_extension("pending").exists());
+        // A plain apply while pending stays pending, boot copy untouched
+        let r = fw.apply(&ruleset(8443)).await.unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(r.pending_until.is_some() && table(dir.path()).contains("dport 8443"));
+        assert_eq!(read(&state), confirmed);
+
+        // Not yet due: nothing; due: the confirmed ruleset again
+        let until = fw.status().await.pending_until.unwrap_or_default();
+        fw.expire_at(until - 1).await;
+        assert!(table(dir.path()).contains("dport 8443"));
+        fw.expire_at(until).await;
+        assert_eq!(table(dir.path()), confirmed);
+        let status = fw.status().await;
+        assert!(status.pending_until.is_none());
+        assert_eq!(
+            status.last_commit.map(|c| (c.outcome, c.reason)),
+            Some((CommitOutcome::RolledBack, CommitReason::Timeout))
+        );
+        assert!(!state.with_extension("pending").exists());
+        assert!(matches!(fw.rollback(CommitReason::Request).await, Ok(false)));
+        assert!(matches!(fw.confirm().await, Ok(false)));
+
+        // Confirmed: becomes the boot copy
+        fw.apply_pending(&ruleset(9000), 60).await.unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(matches!(fw.confirm().await, Ok(true)));
+        assert!(read(&state).contains("dport 9000"));
+        assert!(!state.with_extension("pending").exists());
+        assert_eq!(fw.status().await.last_commit.map(|c| c.outcome), Some(CommitOutcome::Confirmed));
+
+        // Out of range
+        assert!(matches!(fw.apply_pending(&ruleset(1), 5).await, Err(FwError::Invalid(_))));
+    }
+
+    #[tokio::test]
+    async fn restart_while_pending_loads_the_confirmed_ruleset() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let state = dir.path().join("firewall.nft");
+        let nft = fake_nft(dir.path());
+        let fw = Firewall::new(nft.clone(), state.clone());
+        fw.apply(&ruleset(22)).await.unwrap_or_else(|e| panic!("{e:?}"));
+        fw.apply_pending(&ruleset(7443), 600).await.unwrap_or_else(|e| panic!("{e:?}"));
+        drop(fw);
+        let fw = Firewall::new(nft, state.clone());
+        fw.start().await;
+        assert!(table(dir.path()).contains("dport 22") && !table(dir.path()).contains("7443"));
+        let status = fw.status().await;
+        assert!(status.pending_until.is_none());
+        assert_eq!(
+            status.last_commit.map(|c| (c.outcome, c.reason)),
+            Some((CommitOutcome::RolledBack, CommitReason::Restart))
+        );
+        assert!(!state.with_extension("pending").exists());
     }
 
     #[tokio::test]

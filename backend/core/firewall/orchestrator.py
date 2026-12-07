@@ -1003,35 +1003,46 @@ class FirewallOrchestrator:
         await session.flush()
         return [(r.in_interface, r.out_interface) for r in ordered]
 
-    async def apply_rules(self, session: AsyncSession, version_kind: str = "apply") -> bool:
+    async def apply_rules(self, session: AsyncSession, version_kind: str = "apply",
+                          confirm: Optional[bool] = None, message: Optional[str] = None) -> bool:
         """
         Serialized: two rebuilds interleaving at an await would each restore
         chains computed from a different snapshot of the DB, and the last
         writer could be the older one.
 
         A successful apply records a configuration version (core.versions)
-        in the caller's transaction when the state changed since the last one.
-        """
-        async with resource_lock("firewall:apply"):
-            applied = await self._apply_rules(session)
-            if applied:
-                from core.versions.service import record_quietly
-                await record_quietly(session, version_kind)
-            return applied
+        when the state changed since the last one.
 
-    async def _apply_rules(self, session: AsyncSession) -> bool:
+        Commit-confirm (core.firewall.commit): a change made by a person
+        (version_kind apply or rollback, an actor that is not a manager or the
+        system) that touches how the machine is reached is loaded pending:
+        it goes back by itself unless confirmed. confirm=False forces a
+        confirmed load, True asks for a pending one when it applies.
+        """
+        from . import commit
+        from core.versions.service import record_quietly
+        if confirm is None:
+            confirm = commit.wants_confirm(version_kind)
+        async with resource_lock("firewall:apply"):
+            reply = await self._apply_rules(session, confirm=confirm)
+            pending_until = commit.deadline(reply)
+            await record_quietly(session, version_kind, pending_until=pending_until, message=message)
+            if pending_until is not None:
+                await commit.pending_started(pending_until)
+            return True
+
+    async def _apply_rules(self, session: AsyncSession, confirm: bool = False) -> dict:
         """
         Load the ruleset built from the database: the IP pool addresses on
         the interfaces (ARP replies) and the FORWARD groups in step with the
         rules first, then the whole table inet madmin through madmind in one
         nft transaction (nft_engine.apply). Raises FirewallError on failure;
-        the previous ruleset stays in place.
+        the previous ruleset stays in place. Returns madmind's reply.
         """
         pools = (await session.execute(select(NatPool))).scalars().all()
         await asyncio.to_thread(natpool.reconcile, list(pools))
         await self.sync_forward_sections(session)
-        await nft_engine.apply(session, self)
-        return True
+        return await nft_engine.apply(session, self, confirm=confirm)
 
     async def snapshot_counters(self, session: AsyncSession, zero_baseline: bool = False) -> None:
         """
@@ -1131,10 +1142,9 @@ class FirewallOrchestrator:
 
     async def resync_addresses(self, session: AsyncSession) -> bool:
         """After address object/group changes: the sets are part of the
-        nftables table, so it is loaded again (same lock as apply_rules)."""
-        async with resource_lock("firewall:apply"):
-            await nft_engine.apply(session, self)
-        return True
+        nftables table, so it is loaded again like any other change (a
+        version recorded, confirmation when the panel's reachability moves)."""
+        return await self.apply_rules(session)
 
 
 # Singleton instance
