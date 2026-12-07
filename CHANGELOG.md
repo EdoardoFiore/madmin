@@ -8,6 +8,11 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.18.3] - 2026-12-07
+
+### Fixed
+- Frontend test of 2.18.2: it moved on before the SPA had started the dashboard; it now waits for the dashboard's widgets request, holds it, opens the firewall page and only then lets the widgets arrive.
+
 ## [2.18.2] - 2026-12-07
 
 ### Fixed
