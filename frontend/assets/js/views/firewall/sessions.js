@@ -11,7 +11,7 @@ import { apiGet, apiPost } from '../../api.js';
 import { checkPermission } from '../../app.js';
 import { t } from '../../i18n.js';
 import { escapeHtml, showToast, confirmDialog, formatBytes } from '../../utils.js';
-import { openSidePanel } from './tools.js';
+import { openSidePanel, gotoRule } from './tools.js';
 import { closeDeniedSessions } from './shared.js';
 
 const PROTO = { 1: 'icmp', 6: 'tcp', 17: 'udp' };
@@ -33,6 +33,25 @@ function verdictOf(s) {
     if (!v) return { key: 'uncertain', label: '?' };
     if (v.decision === 'allowed' && !v.hook) return { key: 'allowed', label: t('firewall.sessions.outbound') };
     return { key: v.decision, label: t(`firewall.sessions.${v.decision}`) };
+}
+
+/**
+ * The firewall page rows of the rule behind a verdict, best first (rule
+ * comments: core/firewall/ir.py; auto rows: GET /firewall/rules). None for
+ * engine built-ins and module chains.
+ */
+function ruleRows(comment) {
+    if (!comment) return [];
+    let m = /^ID_(.+)$/.exec(comment);
+    if (m) return [m[1]];
+    m = /^MADMIN_AUTO_(DNAT|RDR|HAIRPIN|NAT)_(.+)$/.exec(comment);
+    if (m) {
+        const auto = { DNAT: 'auto-dnat-', RDR: 'auto-rdr-', HAIRPIN: 'auto-hairpin-fwd-', NAT: 'auto-nat-' }[m[1]];
+        return [auto + m[2], m[2]];
+    }
+    if (comment === 'MADMIN_INPUT_IMPLICIT_DENY') return ['auto-input-implicit-deny'];
+    if (comment === 'MADMIN_IMPLICIT_DENY') return ['auto-implicit-deny'];
+    return [];
 }
 
 function ruleText(v) {
@@ -81,7 +100,7 @@ export function openSessions() {
             </table>
         </div>`;
 
-    const { el } = openSidePanel({
+    const { el, oc } = openSidePanel({
         title: t('firewall.sessions.panelTitle'), icon: 'ti-plug-connected', body, width: 'min(1000px, 96vw)',
         onShown: () => load(),
     });
@@ -139,7 +158,9 @@ export function openSessions() {
                 <td><code>${escapeHtml(connText(s))}</code>${mine(s) ? ` <span class="badge bg-blue-lt">${escapeHtml(t('firewall.sessions.yours'))}</span>` : ''}${traffic}</td>
                 <td class="small">${escapeHtml(s.tcp_state || (s.assured ? 'assured' : ''))}</td>
                 <td><span class="badge ${BADGE[v.key] || 'bg-secondary-lt'}">${escapeHtml(v.label)}</span>
-                    <div class="text-muted small text-truncate" style="max-width: 22rem">${escapeHtml(ruleText(s.verdict))}</div></td>
+                    <div class="text-muted small text-truncate" style="max-width: 22rem">${ruleRows(s.verdict?.rule).length
+                        ? `<a href="#" class="ses-goto" title="${escapeHtml(t('firewall.sessions.gotoRule'))}"><i class="ti ti-arrow-right me-1"></i>${escapeHtml(ruleText(s.verdict))}</a>`
+                        : escapeHtml(ruleText(s.verdict))}</div></td>
                 <td class="text-end">${canManage && !mine(s) ? `
                     <button type="button" class="btn btn-sm btn-ghost-danger ses-close" title="${escapeHtml(t('firewall.sessions.close'))}">
                         <i class="ti ti-plug-x"></i></button>` : ''}</td>
@@ -156,6 +177,16 @@ export function openSessions() {
         await load();
     });
     rowsEl.addEventListener('click', async (e) => {
+        const link = e.target.closest('.ses-goto');
+        if (link) {
+            e.preventDefault();
+            const s = data.sessions[Number(link.closest('tr').dataset.idx)];
+            oc.hide();
+            if (!s || !(await gotoRule(ruleRows(s.verdict?.rule)))) {
+                showToast(t('firewall.sessions.ruleNotShown'), 'info');
+            }
+            return;
+        }
         if (!e.target.closest('.ses-close')) return;
         const s = data.sessions[Number(e.target.closest('tr').dataset.idx)];
         if (!s) return;

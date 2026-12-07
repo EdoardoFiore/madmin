@@ -30,16 +30,52 @@ export function openSidePanel({ title, icon, body, width = 'min(760px, 96vw)', o
     return { el, oc };
 }
 
-/** Scroll to a rule's row in the current view and flash it. */
-function highlightRule(ruleId, seq) {
-    const row = document.querySelector(`tr[data-id="${CSS.escape(ruleId)}"]`);
-    if (!row) {
-        showToast(t('firewall.trace.ruleNotInView', { seq: seq ?? '?' }), 'info');
-        return;
+/** Show a row's chain tab (Advanced), scroll to the row and flash it. */
+function flashRow(row) {
+    const pane = row.closest('.tab-pane');
+    if (pane && !pane.classList.contains('active')) {
+        const btn = document.querySelector(`[data-bs-target="#${CSS.escape(pane.id)}"]`);
+        if (btn) bootstrap.Tab.getOrCreateInstance(btn).show();
     }
     row.scrollIntoView({ behavior: 'smooth', block: 'center' });
     row.classList.add('fw-row-flash');
     setTimeout(() => row.classList.remove('fw-row-flash'), 2500);
+}
+
+function findRow(ids) {
+    for (const id of ids) {
+        const row = document.querySelector(`tr[data-id="${CSS.escape(id)}"]`);
+        if (row) return row;
+    }
+    return null;
+}
+
+/** Scroll to a rule's row in the current view and flash it. */
+function highlightRule(ruleId, seq) {
+    const row = findRow([ruleId]);
+    if (!row) {
+        showToast(t('firewall.trace.ruleNotInView', { seq: seq ?? '?' }), 'info');
+        return;
+    }
+    flashRow(row);
+}
+
+/**
+ * The first of `ids` (row ids, best first) shown in the firewall page: in
+ * the current view, else in Advanced (switched to). False when none is.
+ */
+export async function gotoRule(ids) {
+    let row = findRow(ids);
+    if (!row && !location.hash.startsWith('#firewall/advanced')) {
+        location.hash = '#firewall/advanced';
+        for (let i = 0; i < 25 && !row; i++) {
+            await new Promise(r => setTimeout(r, 200));
+            row = findRow(ids);
+        }
+    }
+    if (!row) return false;
+    flashRow(row);
+    return true;
 }
 
 // ---------------------------------------------------------------------------
