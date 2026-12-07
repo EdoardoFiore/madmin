@@ -25,10 +25,34 @@ from .models import (
     DnsRecord, DnsRecordCreate, DnsRecordRead, DnsRecordUpdate,
 )
 from .service import dns_service, VALID_RECORD_TYPES
+from . import sync as dnssync
 from core.network.service import NetworkService
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+async def _apply(session: AsyncSession, ok: str, running: Optional[bool] = None,
+                 restart: bool = False) -> tuple[bool, str]:
+    """The configuration to madmind after a change already committed:
+    (applied, message). Not applied: logged, the database keeps the change
+    and the next apply (or madmind's start) carries it."""
+    try:
+        reply = await dnssync.apply(session, running=running, restart=restart)
+    except dnssync.DnsSyncError as e:
+        logger.error(f"DNS: configuration not applied: {e}")
+        return False, f"madmind: {e}"
+    return dnssync.message(reply, ok)
+
+
+async def _refused(session: AsyncSession) -> Optional[str]:
+    """What named-checkzone / named-checkconf refuse in the session's
+    configuration (flushed, not committed), or None."""
+    try:
+        errors = await dnssync.check(session)
+    except dnssync.DnsSyncError as e:
+        return f"madmind: {e}"
+    return " ".join(errors) if errors else None
 
 
 # ============================================================
@@ -41,12 +65,14 @@ async def get_status(
     _user: User = Depends(require_permission("dns.view")),
 ):
     """Get DNS service status and statistics."""
-    svc_status = dns_service.get_service_status()
+    live = await dnssync.status()
     stats = await dns_service.get_statistics(session)
     settings = await dns_service.get_or_create_settings(session)
 
     return {
-        **svc_status,
+        "running": bool(live.get("active")),
+        "enabled": settings.service_enabled,
+        "status": live.get("state") or "unknown",
         **stats,
         "mode": settings.mode,
     }
@@ -57,11 +83,16 @@ async def apply_config(
     session: AsyncSession = Depends(get_session),
     _user: User = Depends(require_permission("dns.manage")),
 ):
-    """Generate config, validate, apply firewall, restart bind9."""
-    success, msg = await dns_service.apply_config(session)
+    """Write the configuration through madmind and restart named."""
+    return await _run(session, "Configurazione applicata e servizio riavviato", restart=True)
+
+
+async def _run(session: AsyncSession, ok: str, restart: bool = False) -> dict:
+    """named running on the current configuration; the desired state kept
+    (madmind starts it again at boot)."""
+    success, msg = await _apply(session, ok, running=True, restart=restart)
     if not success:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
-    # Persist desired state: service should be running (restored on app startup)
     settings = await dns_service.get_or_create_settings(session)
     settings.service_enabled = True
     await session.commit()
@@ -73,24 +104,8 @@ async def start_service(
     session: AsyncSession = Depends(get_session),
     _user: User = Depends(require_permission("dns.manage")),
 ):
-    """Start bind9 (applies config first)."""
-    # Write & validate config before starting
-    ok, msg = await dns_service.write_all_configs(session)
-    if not ok:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
-
-    valid, msg = await asyncio.to_thread(dns_service.validate_config)
-    if not valid:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
-
-    ok, msg = await asyncio.to_thread(dns_service.start_service)
-    if not ok:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=msg)
-    # Persist desired state: service should be running (restored on app startup)
-    settings = await dns_service.get_or_create_settings(session)
-    settings.service_enabled = True
-    await session.commit()
-    return {"message": "Servizio DNS avviato"}
+    """Start named (configuration written and checked first)."""
+    return await _run(session, "Servizio DNS avviato")
 
 
 @router.post("/stop")
@@ -98,10 +113,15 @@ async def stop_service(
     session: AsyncSession = Depends(get_session),
     _user: User = Depends(require_permission("dns.manage")),
 ):
-    """Stop bind9."""
-    ok, msg = await asyncio.to_thread(dns_service.stop_service)
-    if not ok:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=msg)
+    """Stop named."""
+    try:
+        reply = await dnssync.apply(session, running=False)
+    except dnssync.DnsSyncError as e:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"madmind: {e}")
+    if reply.get("error") and not reply.get("stopped"):
+        live = await dnssync.status()
+        if live.get("active"):
+            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=reply["error"])
     # Persist desired state: must stay DOWN across restarts
     settings = await dns_service.get_or_create_settings(session)
     settings.service_enabled = False
@@ -114,15 +134,8 @@ async def restart_service(
     session: AsyncSession = Depends(get_session),
     _user: User = Depends(require_permission("dns.manage")),
 ):
-    """Restart bind9 (re-applies config)."""
-    success, msg = await dns_service.apply_config(session)
-    if not success:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
-    # Persist desired state: service should be running (restored on app startup)
-    settings = await dns_service.get_or_create_settings(session)
-    settings.service_enabled = True
-    await session.commit()
-    return {"message": "Servizio DNS riavviato"}
+    """Restart named (configuration written again)."""
+    return await _run(session, "Servizio DNS riavviato", restart=True)
 
 
 @router.get("/interfaces")
@@ -171,8 +184,8 @@ async def update_settings(
 
     settings = await dns_service.update_settings(session, data.dict(exclude_unset=True))
 
-    # Auto-apply: rewrite named.conf.options + reload
-    apply_ok, apply_msg = await dns_service.apply_settings_only(session)
+    # madmind writes named.conf.options, a running named reloads it
+    apply_ok, apply_msg = await _apply(session, "Impostazioni applicate")
 
     return {
         "id": str(settings.id),
@@ -267,8 +280,8 @@ async def create_zone(
     await session.commit()
     await session.refresh(zone)
 
-    # Auto-apply: write zone file + update named.conf.local + reload
-    apply_ok, apply_msg = await dns_service.apply_single_zone(session, zone)
+    # madmind writes the zone file and named.conf.local, a running named reloads
+    apply_ok, apply_msg = await _apply(session, "Zona applicata con successo")
 
     return {
         "id": str(zone.id),
@@ -374,8 +387,8 @@ async def update_zone(
     await session.commit()
     await session.refresh(zone)
 
-    # Auto-apply: update zone file + reload
-    apply_ok, apply_msg = await dns_service.apply_single_zone(session, zone)
+    # madmind rewrites what changed, a running named reloads
+    apply_ok, apply_msg = await _apply(session, "Zona applicata con successo")
 
     return {
         "message": "Zona aggiornata",
@@ -401,8 +414,10 @@ async def delete_zone(
     await session.delete(zone)
     await session.commit()
 
-    # Auto-apply: remove zone file + update named.conf.local + reload
-    await dns_service.remove_zone_files(zone_name, session)
+    # madmind removes the zone file and its statement, a running named reloads
+    ok, msg = await _apply(session, "Zona rimossa")
+    if not ok:
+        logger.warning(f"DNS zone {zone_name} removed from the database, not yet from named: {msg}")
 
 
 # ============================================================
@@ -472,9 +487,9 @@ async def create_record(
     session.add(record)
     await session.flush()  # sends to DB but keeps transaction open
 
-    # Validate zone with temp file (includes the new record via flushed session)
-    valid, validation_msg = await dns_service.validate_zone_temp(session, zone)
-    if not valid:
+    # The configuration with the new record checked by madmind (named-checkzone)
+    validation_msg = await _refused(session)
+    if validation_msg:
         # Zone invalid → rollback the record, return error
         await session.rollback()
         raise HTTPException(
@@ -486,8 +501,8 @@ async def create_record(
     await session.commit()
     await session.refresh(record)
 
-    # Auto-apply: rewrite zone file, reload
-    apply_ok, apply_msg = await dns_service.apply_single_zone(session, zone)
+    # madmind rewrites the zone file, a running named reloads
+    apply_ok, apply_msg = await _apply(session, "Zona applicata con successo")
 
     return {
         "id": str(record.id),
@@ -538,8 +553,8 @@ async def update_record(
     zone_result = await session.execute(select(DnsZone).where(DnsZone.id == record.zone_id))
     zone = zone_result.scalar_one_or_none()
     if zone and zone.zone_type == "master":
-        valid, validation_msg = await dns_service.validate_zone_temp(session, zone)
-        if not valid:
+        validation_msg = await _refused(session)
+        if validation_msg:
             await session.rollback()
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -551,7 +566,7 @@ async def update_record(
 
     apply_ok, apply_msg = False, "Zona non trovata"
     if zone:
-        apply_ok, apply_msg = await dns_service.apply_single_zone(session, zone)
+        apply_ok, apply_msg = await _apply(session, "Zona applicata con successo")
 
     return {
         "message": "Record aggiornato",
@@ -581,9 +596,9 @@ async def delete_record(
     zone_result = await session.execute(select(DnsZone).where(DnsZone.id == zone_id))
     zone = zone_result.scalar_one_or_none()
     if zone:
-        apply_ok, apply_msg = await dns_service.apply_single_zone(session, zone)
+        apply_ok, apply_msg = await _apply(session, "Zona applicata con successo")
         if not apply_ok:
-            logger.warning(f"apply_single_zone after record delete failed: {apply_msg}")
+            logger.warning(f"DNS apply after record delete failed: {apply_msg}")
 
 
 # ============================================================

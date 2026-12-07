@@ -1,7 +1,7 @@
 {
     "id": "dns",
     "name": "DNS Server",
-    "version": "1.4.0",
+    "version": "1.5.0",
     "description": "BIND9 DNS server management with zone control, record editing, forwarding and split DNS",
     "author": "MADMIN Team",
     "openapi_tag_description": "BIND9 DNS server — zone management, DNS record editing, forwarding and split DNS.",
@@ -10,9 +10,6 @@
             "bind9",
             "bind9-utils",
             "bind9-dnsutils"
-        ],
-        "pip": [
-            "jinja2>=3.0"
         ]
     },
     "database_migrations": [
@@ -70,7 +67,7 @@
             "dns_record"
         ],
         "irrecoverable_files": [],
-        "post_restore": null
+        "post_restore": "hooks/post_restore.py"
     },
     "dashboard_widgets": [
         {

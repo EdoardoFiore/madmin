@@ -118,6 +118,9 @@ class MockMadmindClient(MadmindClient):
         self.ipsec_up: set[str] = set()
         # OpenVPN: the instances of the last ovpn_apply, by id
         self.ovpn: dict[str, dict] = {}
+        # DNS: the last dns_apply, named running or not
+        self.dns: Optional[dict] = None
+        self.dns_up = False
 
     def _end(self, outcome: str, reason: str) -> None:
         import time
@@ -239,6 +242,20 @@ class MockMadmindClient(MadmindClient):
                                    "bytes_in": 0, "bytes_out": 0} for k, i in self.ovpn.items()]}
         if method == "ovpn_kill":
             return {"killed": False}
+        if method == "dns_apply":
+            import copy
+            spec = copy.deepcopy(params or {})
+            old, self.dns = self.dns, spec
+            changed = [] if old and {**old, "restart": False} == {**spec, "restart": False} else ["named.conf.local"]
+            was = self.dns_up
+            self.dns_up = bool(spec.get("running"))
+            return {"changed": changed, "started": self.dns_up and not was, "stopped": was and not self.dns_up,
+                    "reloaded": self.dns_up and was and bool(changed) and not spec.get("restart"),
+                    "restarted": self.dns_up and was and bool(spec.get("restart"))}
+        if method == "dns_check":
+            return {"errors": []}
+        if method == "dns_status":
+            return {"active": self.dns_up, "state": "active" if self.dns_up else "inactive"}
         if method == "firewall_status":
             return {"loaded": False, "managed": False, "applied_at": None, "repairs": 0, "last_error": None,
                     "pending_until": self.pending_until, "last_commit": self.last_commit}

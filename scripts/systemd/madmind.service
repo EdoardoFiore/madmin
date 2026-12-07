@@ -17,8 +17,9 @@ TimeoutStopSec=15
 RuntimeDirectory=madmind
 RuntimeDirectoryMode=0750
 # Boot copy of the firewall (firewall.nft), loaded by madmin-firewall-boot;
-# the WireGuard set (wireguard.json), the IPsec set (ipsec.json) and the
-# OpenVPN set (openvpn.json), 0600: they hold private and pre-shared keys
+# the WireGuard set (wireguard.json), the IPsec set (ipsec.json), the
+# OpenVPN set (openvpn.json) and the DNS configuration (dns.json), 0600: they
+# hold private and pre-shared keys
 StateDirectory=madmind
 StateDirectoryMode=0700
 Environment=RUST_LOG=info
@@ -31,7 +32,10 @@ Environment=RUST_LOG=info
 # (2.21.0): charon's VICI socket (/run/charon.vici, AF_UNIX, owned by root).
 # OpenVPN (2.22.0): the server and client configurations under /etc/openvpn,
 # the openvpn-server@/openvpn-client@ units through systemctl (D-Bus to PID 1)
-# and each instance's management socket (/run/openvpn/mgmt_<id>.sock).
+# and each instance's management socket (/run/openvpn/mgmt_<id>.sock). DNS
+# (2.23.0): named.conf.options, named.conf.local and the zone files under
+# /etc/bind, checked with named-checkconf/named-checkzone, named.service
+# through systemctl (reload = rndc over the unit's ExecReload).
 User=root
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -41,6 +45,7 @@ PrivateDevices=yes
 ProtectKernelTunables=yes
 ReadWritePaths=-/proc/sys/net/ipv4/conf/all/src_valid_mark
 ReadWritePaths=-/etc/openvpn
+ReadWritePaths=-/etc/bind
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes

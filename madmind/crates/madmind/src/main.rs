@@ -4,6 +4,7 @@
 //! VPN and services move here in the next phases.
 
 mod ct;
+mod dns;
 mod eval;
 mod firewall;
 mod ipsec;
@@ -12,6 +13,7 @@ mod ovpn;
 mod server;
 mod sessions;
 mod shadow;
+mod sysutil;
 mod vici;
 mod wg;
 
@@ -170,7 +172,12 @@ async fn serve(args: Args) -> Result<()> {
     let ovpn = Arc::new(ovpn::Ovpn::new(PathBuf::from(ovpn::STATE_PATH), ovpn::Paths::default()));
     let boot = ovpn.clone();
     tokio::spawn(async move { boot.start().await });
-    let server = server::Server::bind(&args.socket, args.access, fw.clone(), server::Vpn { wg, ipsec, ovpn })?;
+    // DNS: the last configuration of named again
+    let dns = Arc::new(dns::Dns::new(PathBuf::from(dns::STATE_PATH), dns::Paths::default()));
+    let boot = dns.clone();
+    tokio::spawn(async move { boot.start().await });
+    let services = server::Services { wg, ipsec, ovpn, dns };
+    let server = server::Server::bind(&args.socket, args.access, fw.clone(), services)?;
     let repairs = fw.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(firewall::REPAIR_INTERVAL);

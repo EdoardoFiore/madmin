@@ -19,6 +19,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub mod dns;
 pub mod firewall;
 pub mod ipsec;
 pub mod openvpn;
@@ -104,6 +105,12 @@ pub enum Call {
     OvpnStatus,
     /// Disconnect a client of an OpenVPN server.
     OvpnKill(openvpn::OvpnKill),
+    /// Bring the DNS server (BIND9) to the given configuration ([`dns`]).
+    DnsApply(dns::DnsApply),
+    /// Check a DNS configuration as `dns_apply` would, changing nothing.
+    DnsCheck(dns::DnsApply),
+    /// named.service's state.
+    DnsStatus,
     /// What is loaded, since when, how often it was put back.
     FirewallStatus,
 }
@@ -341,6 +348,9 @@ pub fn schema() -> serde_json::Value {
             "ovpn_apply": schemars::schema_for!(openvpn::OvpnApplyReply),
             "ovpn_status": schemars::schema_for!(openvpn::OvpnStatusReply),
             "ovpn_kill": schemars::schema_for!(openvpn::OvpnKillReply),
+            "dns_apply": schemars::schema_for!(dns::DnsApplyReply),
+            "dns_check": schemars::schema_for!(dns::DnsCheckReply),
+            "dns_status": schemars::schema_for!(dns::DnsStatusReply),
         },
     })
 }

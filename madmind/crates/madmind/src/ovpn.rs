@@ -15,8 +15,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::net::Ipv4Addr;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use madmind_api::openvpn::{
     OvpnApply, OvpnApplyReply, OvpnClientProfile, OvpnConnected, OvpnInstance, OvpnInstanceError, OvpnInstanceStatus,
@@ -25,6 +24,8 @@ use madmind_api::openvpn::{
 use madmind_api::wireguard::IpNet;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
+
+use crate::sysutil::{self, remove};
 use tracing::{info, warn};
 
 pub const STATE_PATH: &str = "/var/lib/madmind/openvpn.json";
@@ -231,69 +232,18 @@ pub fn files(p: &Paths, i: &OvpnInstance) -> Vec<File> {
     }
 }
 
-/// Write `f` unless it already holds this content. True when written.
 fn write_file(f: &File) -> io::Result<bool> {
-    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-    if let Ok(old) = std::fs::read(&f.path)
-        && old == f.content.as_bytes()
-    {
-        let mode = std::fs::metadata(&f.path)?.permissions().mode() & 0o777;
-        if mode != f.mode {
-            std::fs::set_permissions(&f.path, std::fs::Permissions::from_mode(f.mode))?;
-        }
-        return Ok(false);
-    }
-    if let Some(dir) = f.path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = f.path.with_extension("madmind.tmp");
-    let mut out = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(f.mode).open(&tmp)?;
-    out.write_all(f.content.as_bytes())?;
-    out.sync_all()?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(f.mode))?;
-    std::fs::rename(&tmp, &f.path)?;
-    Ok(true)
+    sysutil::write_file(&f.path, f.content.as_bytes(), f.mode)
 }
 
-fn remove(path: &Path) {
-    let r = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
-    if let Err(e) = r
-        && e.kind() != io::ErrorKind::NotFound
-    {
-        warn!("openvpn: removing {}: {e}", path.display());
-    }
-}
-
-/// systemctl with a deadline: (success, stdout).
+/// systemctl with a deadline: (success, stdout). A failure is an error
+/// except for is-active, whose exit status is the answer.
 fn systemctl(p: &Paths, args: &[&str]) -> Result<(bool, String), String> {
-    let mut child = Command::new(&p.systemctl)
-        .args(args)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("systemctl: {e}"))?;
-    let deadline = Instant::now() + UNIT_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("systemctl {}: no answer in {}s", args.join(" "), UNIT_TIMEOUT.as_secs()));
-            }
-            Err(e) => return Err(format!("systemctl: {e}")),
-        }
-    }
-    let out = child.wait_with_output().map_err(|e| format!("systemctl: {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if out.status.success() || args.first() == Some(&"is-active") {
-        Ok((out.status.success(), stdout))
+    let out = sysutil::run(&p.systemctl, args, UNIT_TIMEOUT)?;
+    if out.success || args.first() == Some(&"is-active") {
+        Ok((out.success, out.stdout))
     } else {
-        Err(format!("systemctl {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
+        Err(format!("systemctl {}: {}", args.join(" "), out.stderr))
     }
 }
 

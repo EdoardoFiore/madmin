@@ -870,6 +870,83 @@ def test_ipsec_through_madmind(token):
     wait_for(lambda: "10.198.0.0/24" not in _swanctl_conns(), timeout=20, what="connection unloaded")
 
 
+def _dig(name, rtype="A"):
+    return sh("dig", "@127.0.0.1", name, rtype, "+short", "+time=2", "+tries=1", check=False).stdout.strip()
+
+
+def _serial(path):
+    return next(line.split(";")[0].strip() for line in sh("cat", path).stdout.splitlines() if line.endswith("; serial"))
+
+
+def test_dns_through_madmind(token):
+    """named serves the files madmind writes: a zone and its records answer,
+    a no-op apply leaves the serial alone, a change moves it and reloads; a
+    record named-checkzone refuses is refused before it is committed; madmind
+    starts named again when it starts (boot); stop; a deleted zone's file
+    goes away."""
+    base = "/api/modules/dns"
+    zone_file = "/etc/bind/zones/db.e2e.lab"
+    status, zone = request("POST", f"{base}/zones", {"name": "e2e.lab"}, token=token, timeout=120)
+    assert status == 201, zone
+    zid = zone["id"]
+    try:
+        status, rec = request("POST", f"{base}/zones/{zid}/records",
+                              {"record_type": "A", "name": "www", "value": "10.77.0.5"}, token=token, timeout=120)
+        assert status == 201, rec
+        status, out = request("POST", f"{base}/start", token=token, timeout=180)
+        assert status == 200, out
+        assert _unit_active("named")
+        try:
+            wait_for(lambda: _dig("www.e2e.lab") == "10.77.0.5", timeout=30, what="www.e2e.lab answered")
+        except AssertionError:
+            print(sh("journalctl", "-u", "named", "-n", "50", "--no-pager", check=False).stdout)
+            print(sh("journalctl", "-u", "madmind", "-n", "50", "--no-pager", check=False).stdout)
+            raise
+
+        for path in ("/etc/bind/named.conf.options", "/etc/bind/named.conf.local", zone_file):
+            assert "Written by madmind" in sh("cat", path).stdout, path
+            assert sh("stat", "-c", "%a", path).stdout.strip() == "644", path
+        assert sh("stat", "-c", "%a", "/var/lib/madmind/dns.json").stdout.strip() == "600"
+
+        serial = _serial(zone_file)
+        status, out = request("POST", f"{base}/start", token=token, timeout=180)
+        assert status == 200, out
+        assert _serial(zone_file) == serial
+
+        status, rec = request("POST", f"{base}/zones/{zid}/records",
+                              {"record_type": "TXT", "name": "info", "value": 'e2e "quoted" text'},
+                              token=token, timeout=120)
+        assert status == 201 and rec["applied"], rec
+        assert int(_serial(zone_file)) > int(serial)
+        wait_for(lambda: "quoted" in _dig("info.e2e.lab", "TXT"), timeout=20, what="new record served (reload)")
+
+        # CNAME next to an A record: valid on its own, refused by named-checkzone
+        status, out = request("POST", f"{base}/zones/{zid}/records",
+                              {"record_type": "CNAME", "name": "www", "value": "other.e2e.lab"},
+                              token=token, timeout=120)
+        assert status == 400 and "CNAME" in out["detail"], out
+        status, recs = request("GET", f"{base}/zones/{zid}/records", token=token)
+        assert status == 200 and not any(r["record_type"] == "CNAME" for r in recs), recs
+        assert _dig("www.e2e.lab") == "10.77.0.5"
+
+        # madmind starts named again when it starts (boot)
+        sh("systemctl", "stop", "named")
+        sh("systemctl", "restart", "madmind")
+        wait_for(lambda: _unit_active("named"), timeout=60, what="named started again by madmind")
+        wait_healthy()
+        wait_for(lambda: _dig("www.e2e.lab") == "10.77.0.5", timeout=30, what="served after madmind restart")
+
+        status, out = request("POST", f"{base}/stop", token=token, timeout=180)
+        assert status == 200, out
+        assert not _unit_active("named")
+        status, st = request("GET", f"{base}/status", token=token)
+        assert status == 200 and st["running"] is False and st["enabled"] is False, st
+    finally:
+        request("DELETE", f"{base}/zones/{zid}", token=token, timeout=120)
+    assert sh("test", "-e", zone_file, check=False).returncode != 0
+    assert "e2e.lab" not in sh("cat", "/etc/bind/named.conf.local").stdout
+
+
 def test_restart_keeps_firewall():
     before = input_rules()
     restart_madmin()

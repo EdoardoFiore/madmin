@@ -562,6 +562,10 @@ Per ogni record: Nome, Valore/Dato, TTL (time to live in secondi).
 
 La scheda **Test** permette di interrogare il server DNS locale digitando un nome e selezionando il tipo di record, utile per verificare che le zone siano configurate correttamente.
 
+- Un record che BIND rifiuterebbe (es. un CNAME con lo stesso nome di un altro record) viene rifiutato con il motivo e non viene salvato.
+- Ogni modifica a zone, record o impostazioni è applicata subito: il server attivo ricarica la configurazione senza interrompere il servizio.
+- Il server avviato riparte da solo dopo un riavvio della macchina; quello fermato resta fermo.
+
 ---
 
 ### 6.5 IPsec VPN (StrongSwan)
