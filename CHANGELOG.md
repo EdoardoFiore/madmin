@@ -8,6 +8,20 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.20.0] - 2026-12-07
+
+### Changed
+- WireGuard (module 1.9.0) runs through madmind, without wg-quick and without configuration files: madmind gets the desired interfaces (`wg_apply`) and creates links, keys, peers, addresses, routes, policy-routing rules for a tunnel taking the default route, and DNS servers (systemd-resolved) over netlink. Changes are applied by difference: adding or removing a client does not drop the other clients' sessions (no more `wg syncconf` on a rewritten file).
+- Started instances come back at boot from madmind's own copy (`/var/lib/madmind/wireguard.json`, 0600), before the backend.
+- Keys are made in process (X25519, `cryptography`), no `wg genkey`; live status (handshakes, traffic) comes from madmind (`wg_status`).
+- Restore: the restored rows are the desired state (checked again in Python and in madmind), nothing is written to disk.
+- An imported client profile is started and kept enabled, so it comes back after a restart.
+- First start after the upgrade: the interfaces brought up by wg-quick are taken down by it once and recreated by madmind; the old `.conf` files stay for a rollback.
+- madmind unit: `ReadWritePaths` for `net.ipv4.conf.all.src_valid_mark` only (wg-quick's setting for a tunnel taking the default route).
+
+### Tests
+- madmind: set-device messages (diff, chunking of large peer sets, a peer split across dump messages), routes, rules, links, addresses, state file. Unit: interfaces built from the rows, bad rows left out, keys (RFC 7748 vector), status shapes. e2e: a handshake from a namespace with a profile from the API, a second client without dropping the first, the interface back after madmind restarts, stop; an imported client profile with its route and DNS.
+
 ## [2.19.0] - 2026-12-07
 
 ### Changed
@@ -17,7 +31,7 @@ Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backe
 ### Tests
 - madmind: catch-all drop, sets and limits, forward groups and returns, policy NAT and port forwards, interface patterns. Unit: the findings on the rows. e2e: a narrower accept under a wider one and a port forward blocked by a forward DROP, on the real IR.
 
- - 2026-12-07
+## [2.18.3] - 2026-12-07
 
 ### Fixed
 - Frontend test of 2.18.2: it moved on before the SPA had started the dashboard; it now waits for the dashboard's widgets request, holds it, opens the firewall page and only then lets the widgets arrive.
