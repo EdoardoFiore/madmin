@@ -3,7 +3,6 @@ WireGuard Module - API Router
 
 FastAPI endpoints for WireGuard VPN management.
 """
-import asyncio
 import html
 import logging
 import io
@@ -34,9 +33,9 @@ from .models import (
 )
 from core.validation import VpnInstanceValidators, iface_list
 import ipaddress
-from .service import wireguard_service, WIREGUARD_CONFIG_DIR, WireGuardService, get_public_ip, check_wg_interface
+from .service import wireguard_service, WireGuardService, get_public_ip, check_wg_interface
+from . import sync as wgsync
 from core.network.service import NetworkService
-from core.fsutil import atomic_write
 from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
@@ -95,7 +94,8 @@ async def list_instances(
     """List all WireGuard instances."""
     result = await db.execute(select(WgInstance))
     instances = result.scalars().all()
-    
+    live = await wgsync.status()
+
     response = []
     for inst in instances:
         count = await db.execute(
@@ -108,7 +108,7 @@ async def list_instances(
             dns_servers=inst.dns_servers,
             default_allowed_ips=inst.default_allowed_ips,
             firewall_default_policy=inst.firewall_default_policy,
-            status="running" if wireguard_service.get_interface_status(inst.interface) else "stopped",
+            status="running" if inst.interface in live else "stopped",
             client_count=count.scalar() or 0
         ))
     return response
@@ -135,14 +135,12 @@ async def create_instance(
     if existing.scalar_one_or_none():
         raise HTTPException(400, "Porta o interfaccia già in uso")
     
-    private_key, public_key = wireguard_service.generate_keypair()
-    
+    private_key, public_key = wgsync.generate_keypair()
+
     try:
-        network = ipaddress.ip_network(data.subnet, strict=False)
+        ipaddress.ip_network(data.subnet, strict=False)
     except ValueError:
         raise HTTPException(400, "Subnet non valida")
-    server_ip = str(list(network.hosts())[0])
-    
     instance = WgInstance(
         id=interface_name, name=data.name, port=data.port,
         subnet=data.subnet, interface=interface_name,
@@ -151,13 +149,7 @@ async def create_instance(
         dns_servers=data.dns_servers
     )
     db.add(instance)
-    
-    config = wireguard_service.create_server_config(
-        interface_name, data.port, private_key, f"{server_ip}/{network.prefixlen}"
-    )
-    config_path = WIREGUARD_CONFIG_DIR / f"{interface_name}.conf"
-    atomic_write(config_path, config, mode=0o600)
-    
+    # Brought up by /start (madmind, wg_apply): nothing on the system yet
     await db.commit()
     
     return WgInstanceRead(
@@ -194,7 +186,7 @@ async def get_instance(
         routes=instance.routes, dns_servers=instance.dns_servers,
         default_allowed_ips=instance.default_allowed_ips,
         firewall_default_policy=instance.firewall_default_policy,
-        status="running" if wireguard_service.get_interface_status(instance.interface) else "stopped",
+        status="running" if instance.interface in await wgsync.status() else "stopped",
         endpoint=instance.endpoint,
         client_count=count.scalar() or 0
     )
@@ -388,12 +380,6 @@ async def delete_instance(
     if not instance:
         raise HTTPException(404, "Istanza non trovata")
     
-    await asyncio.to_thread(wireguard_service.stop_interface, instance.interface)
-
-    config_path = WIREGUARD_CONFIG_DIR / f"{instance.interface}.conf"
-    if config_path.exists():
-        config_path.unlink()
-
     # No cascade on the FK: the tokens would outlive the clients they point at
     await db.execute(
         delete(WgMagicToken).where(
@@ -405,6 +391,27 @@ async def delete_instance(
 
     await db.delete(instance)
     await db.commit()
+    # madmind removes the interface (no longer in the set)
+    try:
+        await wgsync.apply(db)
+    except wgsync.WgSyncError as e:
+        logger.error(f"WireGuard: interface of the deleted instance {instance_id} not removed: {e}")
+
+
+async def _bring_up(db: AsyncSession, instance: WgInstance) -> Optional[str]:
+    """Bring an instance up through madmind: None, or why it failed (then
+    the set is applied again without it, so nothing half-made stays)."""
+    try:
+        reply = await wgsync.apply(db, up=instance.id)
+    except wgsync.WgSyncError as e:
+        return str(e)
+    why = reply["skipped"].get(instance.id) or wgsync.failed(reply, instance.interface)
+    if why:
+        try:
+            await wgsync.apply(db)
+        except wgsync.WgSyncError:
+            pass
+    return why
 
 
 @router.post("/instances/{instance_id}/start")
@@ -419,13 +426,14 @@ async def start_instance(
     if not instance:
         raise HTTPException(404, "Istanza non trovata")
     
-    if await WireGuardService.bring_instance_up(instance, db):
-        # Persist desired state so it is restored on app startup
-        instance.enabled = True
-        instance.status = "running"
-        await db.commit()
-        return {"status": "running"}
-    raise HTTPException(500, "Impossibile avviare istanza")
+    why = await _bring_up(db, instance)
+    if why:
+        raise HTTPException(500, f"Impossibile avviare istanza: {why}")
+    # Desired state: madmind brings it up again at boot, the firewall follows
+    instance.enabled = True
+    instance.status = "running"
+    await db.commit()
+    return {"status": "running"}
 
 
 @router.post("/instances/{instance_id}/stop")
@@ -440,13 +448,17 @@ async def stop_instance(
     if not instance:
         raise HTTPException(404, "Istanza non trovata")
     
-    if await WireGuardService.bring_instance_down(instance, db):
-        # Persist desired state: must stay DOWN across restarts
+    try:
+        reply = await wgsync.apply(db, down=instance.id)
+    except wgsync.WgSyncError as e:
+        raise HTTPException(500, f"Impossibile fermare istanza: {e}")
+    if instance.interface in reply.get("removed", []) or not wgsync.failed(reply, instance.interface):
+        # Desired state: must stay DOWN across restarts
         instance.enabled = False
         instance.status = "stopped"
         await db.commit()
         return {"status": "stopped"}
-    raise HTTPException(500, "Impossibile fermare istanza")
+    raise HTTPException(500, f"Impossibile fermare istanza: {wgsync.failed(reply, instance.interface)}")
 
 
 # --- CLIENT MODE: import, upstream-status, reconnect ---
@@ -521,9 +533,9 @@ async def import_client_instance(
 
     # Derive public key from private key
     try:
-        pub_key = wireguard_service._run_wg_command(["pubkey"], input_data=parsed["private_key"])
-    except Exception as e:
-        raise HTTPException(500, f"Impossibile derivare la chiave pubblica: {e}")
+        pub_key = wgsync.public_key(parsed["private_key"])
+    except ValueError as e:
+        raise HTTPException(400, f"PrivateKey non valida: {e}")
 
     instance = WgInstance(
         id=instance_id,
@@ -549,14 +561,14 @@ async def import_client_instance(
     await db.commit()
     await db.refresh(instance)
 
-    try:
-        wireguard_service.materialize_wg_client_instance(instance, parsed)
-    except Exception as e:
-        await db.delete(instance)
+    why = await _bring_up(db, instance)
+    started = why is None
+    if started:
+        instance.enabled = True
+        instance.status = "running"
         await db.commit()
-        raise HTTPException(500, f"Errore scrittura configurazione: {e}")
-
-    started = await asyncio.to_thread(wireguard_service.start_interface, instance.interface)
+    else:
+        parsed["warnings"].append(f"Avvio non riuscito: {why}")
 
     return {
         "id": instance.id,
@@ -582,7 +594,8 @@ async def get_upstream_status(
     if instance.direction != "client":
         raise HTTPException(400, "Endpoint disponibile solo per istanze client")
 
-    status = WireGuardService.get_wg_client_upstream_status(instance.interface)
+    iface = (await wgsync.status()).get(instance.interface)
+    status = wgsync.upstream_status(iface)
 
     instance.upstream_status = status["state"]
     if status["connected"] and status.get("last_handshake"):
@@ -593,7 +606,7 @@ async def get_upstream_status(
     return {
         "instance_id": instance_id,
         "upstream_endpoint": instance.upstream_endpoint,
-        "interface_up": wireguard_service.get_interface_status(instance.interface),
+        "interface_up": bool(iface and iface.get("up")),
         **status,
     }
 
@@ -613,14 +626,15 @@ async def reconnect_instance(
     if instance.direction != "client":
         raise HTTPException(400, "Endpoint disponibile solo per istanze client")
 
-    await asyncio.to_thread(wireguard_service.stop_interface, instance.interface)
-
-    if instance.imported_config:
-        parsed = wireguard_service.parse_imported_wg(instance.imported_config)
-        wireguard_service.materialize_wg_client_instance(instance, parsed)
-
-    started = await asyncio.to_thread(wireguard_service.start_interface, instance.interface)
-
+    # Down and up again: a new handshake, the endpoint's name resolved again
+    try:
+        await wgsync.apply(db, down=instance.id)
+    except wgsync.WgSyncError as e:
+        raise HTTPException(500, f"Riconnessione non riuscita: {e}")
+    started = await _bring_up(db, instance) is None
+    if started:
+        instance.enabled = True
+        instance.status = "running"
     instance.upstream_status = "unknown"
     await db.commit()
 
@@ -645,7 +659,7 @@ async def list_clients(
         raise HTTPException(404, "Istanza non trovata")
     
     # Get live peer status from wg show
-    peer_status = wireguard_service.get_peer_status(instance.interface)
+    peer_status = wgsync.peer_status((await wgsync.status()).get(instance.interface))
     
     # Get clients from database
     result = await db.execute(
@@ -706,8 +720,8 @@ async def create_client(
     if existing.scalar_one_or_none():
         raise HTTPException(400, "Nome client già esistente")
     
-    private_key, public_key = wireguard_service.generate_keypair()
-    psk = wireguard_service.generate_psk()
+    private_key, public_key = wgsync.generate_keypair()
+    psk = wgsync.generate_psk()
     allocated_ip = await wireguard_service.allocate_client_ip(db, instance)
 
     # Validate remote_lans CIDRs
@@ -729,20 +743,14 @@ async def create_client(
         remote_lans=remote_lans,
     )
     db.add(client)
-
-    # Server-side peer AllowedIPs: tunnel IP + client's remote LANs so WireGuard
-    # routes traffic destined for those subnets through this peer's tunnel.
-    peer_allowed_ips = allocated_ip
-    if remote_lans:
-        peer_allowed_ips = ", ".join([allocated_ip] + remote_lans)
-
-    config_path = WIREGUARD_CONFIG_DIR / f"{instance.interface}.conf"
-    wireguard_service.add_peer_to_config(config_path, public_key, psk, peer_allowed_ips, data.name)
-    
-    if wireguard_service.get_interface_status(instance.interface):
-        await asyncio.to_thread(wireguard_service.hot_reload_interface, instance.interface)
-    
     await db.commit()
+    # The peer (tunnel IP + remote LANs, routed through it) on the running
+    # interface; the others peers keep their sessions
+    if instance.enabled:
+        try:
+            await wgsync.apply(db)
+        except wgsync.WgSyncError as e:
+            logger.error(f"WireGuard: peer {data.name} not added to {instance.interface}: {e}")
     
     # If group_id provided, add client to group
     if data.group_id:
@@ -796,9 +804,6 @@ async def delete_client(
     if not client:
         raise HTTPException(404, "Client non trovato")
     
-    config_path = WIREGUARD_CONFIG_DIR / f"{instance.interface}.conf"
-    wireguard_service.remove_peer_from_config(config_path, client.public_key)
-    
     # Remove client from any groups
     from .models import WgGroupMember
     await db.execute(
@@ -809,11 +814,13 @@ async def delete_client(
         delete(WgMagicToken).where(WgMagicToken.client_id == client.id)
     )
     
-    if wireguard_service.get_interface_status(instance.interface):
-        await asyncio.to_thread(wireguard_service.hot_reload_interface, instance.interface)
-    
     await db.delete(client)
     await db.commit()
+    if instance.enabled:
+        try:
+            await wgsync.apply(db)
+        except wgsync.WgSyncError as e:
+            logger.error(f"WireGuard: peer {client_name} not removed from {instance.interface}: {e}")
 
 
 @router.get("/instances/{instance_id}/clients/{client_name}", response_model=WgClientRead)
@@ -839,7 +846,7 @@ async def get_client_detail(
         raise HTTPException(404, "Client non trovato")
     
     # Get live status
-    peer_status = wireguard_service.get_peer_status(instance.interface)
+    peer_status = wgsync.peer_status((await wgsync.status()).get(instance.interface))
     status = peer_status.get(client.public_key, {})
     
     # Calculate effective values

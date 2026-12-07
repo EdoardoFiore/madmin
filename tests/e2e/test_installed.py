@@ -437,6 +437,178 @@ def test_module_firewall_ir(token):
             request("DELETE", path, token=token)
 
 
+# -- WireGuard through madmind (2.20.0) -----------------------------------
+
+WG_HOST, WG_PEER = "10.196.0.1", "10.196.0.2"
+
+
+def _wg_ns_cleanup():
+    sh("ip", "netns", "del", "wgc", check=False)
+    sh("ip", "link", "del", "e2ewg", check=False)
+    sh("rm", "-f", "/etc/wireguard/e2e.key", "/etc/wireguard/e2e.psk", check=False)
+
+
+@pytest.fixture
+def wg_ns():
+    """A namespace on a veth pair, its own WireGuard device wg0 (keys under
+    /etc/wireguard: the wg AppArmor profile of 26.04 reads nothing else)."""
+    _wg_ns_cleanup()
+    sh("ip", "netns", "add", "wgc")
+    sh("ip", "link", "add", "e2ewg", "type", "veth", "peer", "name", "eth0", "netns", "wgc")
+    sh("ip", "addr", "add", f"{WG_HOST}/24", "dev", "e2ewg")
+    sh("ip", "link", "set", "e2ewg", "up")
+    for cmd in (["ip", "addr", "add", f"{WG_PEER}/24", "dev", "eth0"], ["ip", "link", "set", "eth0", "up"],
+                ["ip", "link", "set", "lo", "up"], ["ip", "link", "add", "wg0", "type", "wireguard"]):
+        sh("ip", "netns", "exec", "wgc", *cmd)
+    yield
+    _wg_ns_cleanup()
+
+
+def _ns_wg(*args):
+    return sh("ip", "netns", "exec", "wgc", "wg", *args)
+
+
+def _put_key(name, value):
+    subprocess.run(["sudo", "-n", "tee", f"/etc/wireguard/{name}"], input=value + "\n", text=True,
+                   capture_output=True, check=True)
+    sh("chmod", "600", f"/etc/wireguard/{name}")
+
+
+def _profile(text):
+    out = {}
+    for line in text.splitlines():
+        if "=" in line and not line.startswith("#"):
+            k, _, v = line.partition("=")
+            out[k.strip()] = v.strip()
+    return out
+
+
+def test_wireguard_server_tunnel(token, wg_ns):
+    """A server instance comes up through madmind (no wg-quick), a peer in a
+    namespace completes a handshake with a client profile from the API, a
+    second client does not drop the first one's session, the interface comes
+    back when madmind starts again, stop removes it."""
+    base = "/api/modules/wireguard/instances"
+    status, inst = request("POST", base, {"name": "e2etun", "port": 51997, "subnet": "10.197.0.0/24"}, token=token)
+    assert status == 201, inst
+    iid, iface = inst["id"], inst["interface"]
+    try:
+        status, out = request("PATCH", f"{base}/{iid}", {"endpoint": WG_HOST}, token=token)
+        assert status == 200, out
+        status, out = request("POST", f"{base}/{iid}/start", token=token)
+        assert status == 200 and out["status"] == "running", out
+        link = sh("ip", "-d", "link", "show", iface).stdout
+        assert "wireguard" in link, link
+        assert not sh("systemctl", "is-active", f"wg-quick@{iface}", check=False).stdout.strip() == "active"
+
+        status, client = request("POST", f"{base}/{iid}/clients", {"name": "peer1"}, token=token)
+        assert status == 201, client
+        status, text = request("GET", f"{base}/{iid}/clients/peer1/config", token=token)
+        assert status == 200, text
+        prof = _profile(text)
+        _put_key("e2e.key", prof["PrivateKey"])
+        _put_key("e2e.psk", prof["PresharedKey"])
+        _ns_wg("set", "wg0", "private-key", "/etc/wireguard/e2e.key", "peer", prof["PublicKey"],
+               "preshared-key", "/etc/wireguard/e2e.psk", "endpoint", prof["Endpoint"],
+               "allowed-ips", "10.197.0.0/24", "persistent-keepalive", "1")
+        sh("ip", "netns", "exec", "wgc", "ip", "addr", "add", prof["Address"], "dev", "wg0")
+        sh("ip", "netns", "exec", "wgc", "ip", "link", "set", "wg0", "up")
+        sh("ip", "netns", "exec", "wgc", "ip", "route", "add", "10.197.0.0/24", "dev", "wg0")
+
+        def connected():
+            sh("ip", "netns", "exec", "wgc", "ping", "-c1", "-W1", "10.197.0.1", check=False)
+            status, clients = request("GET", f"{base}/{iid}/clients", token=token)
+            return status == 200 and any(c["name"] == "peer1" and c["is_connected"] for c in clients)
+        wait_for(connected, timeout=30, what="handshake of peer1")
+        ping = sh("ip", "netns", "exec", "wgc", "ping", "-c2", "-W2", "10.197.0.1", check=False)
+        assert ping.returncode == 0, ping.stdout + ping.stderr
+
+        # A second client is added by difference: peer1 keeps its session
+        before = _ns_wg("show", "wg0", "latest-handshakes").stdout.split()
+        status, out = request("POST", f"{base}/{iid}/clients", {"name": "peer2"}, token=token)
+        assert status == 201, out
+        assert sh("wg", "show", iface, "peers").stdout.count("=") == 2
+        after = _ns_wg("show", "wg0", "latest-handshakes").stdout.split()
+        assert int(after[1]) >= int(before[1]) > 0, (before, after)
+        ping = sh("ip", "netns", "exec", "wgc", "ping", "-c1", "-W2", "10.197.0.1", check=False)
+        assert ping.returncode == 0, ping.stdout
+
+        # madmind brings its last set back when it starts (boot)
+        sh("ip", "link", "del", iface)
+        sh("systemctl", "restart", "madmind")
+        wait_for(lambda: sh("ip", "link", "show", iface, check=False).returncode == 0, timeout=30,
+                 what="interface brought back by madmind")
+        state = sh("stat", "-c", "%a", "/var/lib/madmind/wireguard.json").stdout.strip()
+        assert state == "600", state
+        wait_healthy()
+
+        status, out = request("POST", f"{base}/{iid}/stop", token=token)
+        assert status == 200 and out["status"] == "stopped", out
+        assert sh("ip", "link", "show", iface, check=False).returncode != 0
+    finally:
+        request("DELETE", f"{base}/{iid}", token=token)
+    assert sh("ip", "link", "show", iface, check=False).returncode != 0
+
+
+def test_wireguard_client_instance(token, wg_ns):
+    """An imported profile (MADMIN as a peer of an upstream server): the
+    namespace is the server; the tunnel, its route and its DNS server
+    (systemd-resolved) come from the profile."""
+    server_priv = sh("wg", "genkey").stdout.strip()
+    _put_key("e2e.key", server_priv)
+    server_pub = subprocess.run(["wg", "pubkey"], input=server_priv, capture_output=True, text=True).stdout.strip()
+    _ns_wg("set", "wg0", "private-key", "/etc/wireguard/e2e.key", "listen-port", "51996")
+    sh("ip", "netns", "exec", "wgc", "ip", "addr", "add", "10.195.0.1/24", "dev", "wg0")
+    sh("ip", "netns", "exec", "wgc", "ip", "link", "set", "wg0", "up")
+
+    my_priv = sh("wg", "genkey").stdout.strip()
+    my_pub = subprocess.run(["wg", "pubkey"], input=my_priv, capture_output=True, text=True).stdout.strip()
+    _ns_wg("set", "wg0", "peer", my_pub, "allowed-ips", "10.195.0.2/32,10.194.0.0/24")
+    profile = (f"[Interface]\nPrivateKey = {my_priv}\nAddress = 10.195.0.2/32\nDNS = 10.195.0.1\n\n"
+               f"[Peer]\nPublicKey = {server_pub}\nEndpoint = {WG_PEER}:51996\n"
+               f"AllowedIPs = 10.195.0.0/24, 10.193.0.0/24\nPersistentKeepalive = 1\n")
+    status, out = _import(profile, token)
+    assert status == 200 and out["status"] == "running", out
+    iid, iface = out["id"], out["interface"]
+    try:
+        def up():
+            ping = sh("ping", "-c1", "-W1", "10.195.0.1", check=False)
+            return ping.returncode == 0
+        wait_for(up, timeout=30, what="tunnel to the upstream server")
+        routes = sh("ip", "route", "show", "dev", iface).stdout
+        assert "10.193.0.0/24" in routes, routes
+        dns = sh("resolvectl", "dns", iface, check=False).stdout
+        assert "10.195.0.1" in dns, dns
+        status, st = request("GET", f"/api/modules/wireguard/instances/{iid}/upstream-status", token=token)
+        assert status == 200 and st["interface_up"] and st["connected"], st
+    finally:
+        request("DELETE", f"/api/modules/wireguard/instances/{iid}", token=token)
+    assert sh("ip", "link", "show", iface, check=False).returncode != 0
+
+
+def _import(profile, token):
+    """POST /instances/import as multipart with the name field."""
+    import json as _json
+    import urllib.error
+    import urllib.request as _ur
+    from madmin_client import BASE, _CTX
+    boundary = "----madmin-e2e-wg"
+    parts = [
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\ne2eup\r\n".encode(),
+        (f"--{boundary}\r\nContent-Disposition: form-data; name=\"config\"; filename=\"up.conf\"\r\n"
+         "Content-Type: application/octet-stream\r\n\r\n").encode() + profile.encode() + b"\r\n",
+        f"--{boundary}--\r\n".encode(),
+    ]
+    req = _ur.Request(BASE + "/api/modules/wireguard/instances/import", data=b"".join(parts), method="POST",
+                      headers={"Content-Type": f"multipart/form-data; boundary={boundary}",
+                               "Authorization": f"Bearer {token}"})
+    try:
+        with _ur.urlopen(req, context=_CTX, timeout=120) as resp:
+            return resp.status, _json.loads(resp.read() or b"null")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(errors="replace")
+
+
 def test_restart_keeps_firewall():
     before = input_rules()
     restart_madmin()

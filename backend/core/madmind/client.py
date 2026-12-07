@@ -111,6 +111,8 @@ class MockMadmindClient(MadmindClient):
         super().__init__(*args, **kwargs)
         self.pending_until: Optional[int] = None
         self.last_commit: Optional[dict] = None
+        # WireGuard: the interfaces of the last wg_apply, by name
+        self.wg: dict[str, dict] = {}
 
     def _end(self, outcome: str, reason: str) -> None:
         import time
@@ -175,6 +177,20 @@ class MockMadmindClient(MadmindClient):
                     "decision": {"decision": "uncertain", "hook": "input", "chain": "input"}}
         if method == "firewall_shadow":
             return {"findings": []}
+        if method == "wg_apply":
+            wanted = {i["name"]: i for i in (params or {}).get("interfaces", [])}
+            reply = {"created": [n for n in wanted if n not in self.wg],
+                     "updated": [n for n in wanted if n in self.wg and self.wg[n] != wanted[n]],
+                     "removed": [n for n in self.wg if n not in wanted], "errors": []}
+            self.wg = wanted
+            return reply
+        if method == "wg_status":
+            return {"interfaces": [
+                {"name": n, "up": True, "listen_port": i.get("listen_port"),
+                 "peers": [{"public_key": p["public_key"], "allowed_ips": p.get("allowed_ips", []),
+                            "endpoint": p.get("endpoint"), "last_handshake": 0, "rx_bytes": 0, "tx_bytes": 0}
+                           for p in i.get("peers", [])]}
+                for n, i in self.wg.items()]}
         if method == "firewall_status":
             return {"loaded": False, "managed": False, "applied_at": None, "repairs": 0, "last_error": None,
                     "pending_until": self.pending_until, "last_commit": self.last_commit}

@@ -3,7 +3,9 @@ WireGuard Module - on_disable Hook
 
 Deactivating the module removes everything WireGuard on this machine, as if
 the module had never been activated (by design: the module owns WireGuard):
-1. Bring down every WireGuard interface and disable any wg-quick@ unit
+1. madmind drops its interfaces (an empty wg_apply, also forgotten at its
+   next start), then every other WireGuard interface goes down and any
+   wg-quick@ unit is disabled
 2. Empty /etc/wireguard/ (every config, MADMIN's or not)
 3. Remove the sysctl file written by post_install
 
@@ -31,6 +33,7 @@ async def run():
     """on_disable hook for WireGuard module."""
     logger.info("Running WireGuard on_disable hook")
 
+    await _madmind_none()
     _disable_units()
     _bring_down_interfaces()
     _empty_dir(WG_DIR)
@@ -38,6 +41,19 @@ async def run():
 
     logger.info("WireGuard on_disable complete")
     return True
+
+
+async def _madmind_none():
+    from core.madmind.client import MadmindError, get_client
+    try:
+        await get_client().call("wg_apply", {"interfaces": []}, timeout=60.0)
+    except MadmindError as e:
+        logger.warning(f"madmind did not drop its WireGuard interfaces: {e}")
+    try:
+        from modules.wireguard.sync import _marker
+        _marker().unlink(missing_ok=True)
+    except Exception as e:
+        logger.warning(f"WireGuard marker not removed: {e}")
 
 
 def _disable_units():

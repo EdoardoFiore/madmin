@@ -6,9 +6,11 @@
 mod ct;
 mod eval;
 mod firewall;
+mod nl;
 mod server;
 mod sessions;
 mod shadow;
+mod wg;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -23,6 +25,7 @@ use tracing::{error, info};
 
 const USAGE: &str = "\
 usage: madmind serve  [--socket PATH] [--allow-uid UID]... [--allow-gid GID]... [--state FILE] [--nft PATH]
+                      [--wg-state FILE]
        madmind health [--socket PATH]
        madmind schema
        madmind fw-compile [FILE]   (IR JSON from FILE or stdin, nft script on stdout)
@@ -37,6 +40,7 @@ struct Args {
     file: Option<PathBuf>,
     state: PathBuf,
     nft: PathBuf,
+    wg_state: PathBuf,
 }
 
 fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args> {
@@ -48,6 +52,7 @@ fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args> {
         file: None,
         state: PathBuf::from(firewall::STATE_PATH),
         nft: PathBuf::from(firewall::NFT),
+        wg_state: PathBuf::from(wg::STATE_PATH),
     };
     while let Some(flag) = argv.next() {
         let mut value = || argv.next().with_context(|| format!("{flag} needs a value"));
@@ -55,6 +60,7 @@ fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args> {
             "--socket" => args.socket = PathBuf::from(value()?),
             "--state" => args.state = PathBuf::from(value()?),
             "--nft" => args.nft = PathBuf::from(value()?),
+            "--wg-state" => args.wg_state = PathBuf::from(value()?),
             "--allow-uid" => args.access.uids.push(value()?.parse().context("--allow-uid: not a number")?),
             "--allow-gid" => args.access.gids.push(value()?.parse().context("--allow-gid: not a number")?),
             other if !other.starts_with('-') && args.file.is_none() => args.file = Some(PathBuf::from(other)),
@@ -143,7 +149,11 @@ async fn serve(args: Args) -> Result<()> {
 
     let fw = Arc::new(firewall::Firewall::new(args.nft.clone(), args.state.clone()));
     fw.start().await;
-    let server = server::Server::bind(&args.socket, args.access, fw.clone())?;
+    // WireGuard: the last set again (after a reboot the tunnels are gone)
+    let wg = Arc::new(wg::Wg::new(args.wg_state.clone()));
+    let boot = wg.clone();
+    tokio::spawn(async move { boot.start().await });
+    let server = server::Server::bind(&args.socket, args.access, fw.clone(), wg)?;
     let repairs = fw.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(firewall::REPAIR_INTERVAL);

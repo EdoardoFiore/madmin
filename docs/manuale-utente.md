@@ -402,6 +402,8 @@ WireGuard è una VPN moderna, ad alte prestazioni, basata su crittografia a chia
      - *Split Tunnel*: aggiungere le reti da instradare nella VPN e l'interfaccia locale di uscita
 3. Premere **Crea**.
 
+L'istanza parte con **Avvia** e si ferma con **Ferma**. Un'istanza avviata torna su da sola dopo un riavvio della macchina, prima ancora che l'interfaccia di MADMIN sia disponibile. Aggiungere o eliminare un client non interrompe i client già collegati.
+
 #### Gestire i Client
 
 Aprire un'istanza per accedere alla gestione client:

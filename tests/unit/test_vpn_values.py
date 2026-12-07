@@ -1,10 +1,9 @@
 """Regression tests for the values written to VPN configs (1.5.3): a restored
-row must not add directives to files run as root."""
+row must not add directives to files run as root (WireGuard: to what madmind
+is sent, 2.20.0)."""
 import pytest
 
-from modules.wireguard.service import (
-    WireGuardService, check_wg_interface, check_wg_key, check_wg_allowed_ips,
-)
+from modules.wireguard.service import check_wg_interface, check_wg_key, check_wg_allowed_ips
 from modules.openvpn.service import check_instance_id, check_interface
 
 KEY = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk="
@@ -30,19 +29,20 @@ def test_wg_allowed_ips():
         check_wg_allowed_ips("10.0.0.2/32\nPostUp = id")
 
 
-def test_peer_block_refuses_injection():
-    block = WireGuardService.peer_block(KEY, None, "10.0.0.2/32", "alice")
-    assert "PublicKey = " + KEY in block and "PresharedKey" not in block
-    with pytest.raises(ValueError):
-        WireGuardService.peer_block(KEY, None, "10.0.0.2/32", "alice\nPostUp = id")
-
-
-def test_server_config_refuses_injection():
-    WireGuardService.create_server_config("wg0", 51820, KEY, "10.0.0.1/24")
-    with pytest.raises(ValueError):
-        WireGuardService.create_server_config("wg0", 51820, KEY + "\nPostUp = id", "10.0.0.1/24")
-    with pytest.raises(ValueError):
-        WireGuardService.create_server_config("wg0", 70000, KEY, "10.0.0.1/24")
+def test_server_spec_refuses_bad_rows():
+    """2.20.0: no config file any more; a restored row still goes through the
+    checks before it reaches madmind (which checks again)."""
+    from types import SimpleNamespace as NS
+    from modules.wireguard.sync import server_spec
+    inst = NS(interface="wg0", port=51820, subnet="10.0.0.0/24", private_key=KEY)
+    good = NS(name="alice", public_key=KEY, preshared_key=None, allocated_ip="10.0.0.2/32", remote_lans=[])
+    bad = NS(name="eve", public_key=KEY + "\nPostUp = id", preshared_key=None, allocated_ip="10.0.0.3/32",
+             remote_lans=[])
+    spec = server_spec(inst, [good, bad])
+    assert [p["allowed_ips"] for p in spec["peers"]] == [["10.0.0.2/32"]]
+    for field, value in (("private_key", KEY + "\nPostUp = id"), ("port", 70000), ("interface", "wg+")):
+        with pytest.raises(ValueError):
+            server_spec(NS(**{**vars(inst), field: value}), [])
 
 
 def test_openvpn_ids():

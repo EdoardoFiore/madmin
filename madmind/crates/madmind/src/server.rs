@@ -15,6 +15,7 @@ use madmind_api::{
 
 use crate::firewall::{Firewall, FwError};
 use crate::sessions::{self, SessError};
+use crate::wg::Wg;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Semaphore, watch};
@@ -44,13 +45,14 @@ pub struct Server {
     path: PathBuf,
     access: Arc<Access>,
     firewall: Arc<Firewall>,
+    wg: Arc<Wg>,
     started: Instant,
 }
 
 impl Server {
     /// Bind the socket, replacing a stale one. Mode 0660: the group is the
     /// directory's (systemd's RuntimeDirectory), the peer check decides.
-    pub fn bind(path: &Path, access: Access, firewall: Arc<Firewall>) -> Result<Self> {
+    pub fn bind(path: &Path, access: Access, firewall: Arc<Firewall>, wg: Arc<Wg>) -> Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
@@ -62,7 +64,7 @@ impl Server {
         let listener = UnixListener::bind(path).with_context(|| format!("binding {}", path.display()))?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))
             .with_context(|| format!("chmod {}", path.display()))?;
-        Ok(Self { listener, path: path.to_path_buf(), access: Arc::new(access), firewall, started: Instant::now() })
+        Ok(Self { listener, path: path.to_path_buf(), access: Arc::new(access), firewall, wg, started: Instant::now() })
     }
 
     pub fn path(&self) -> &Path {
@@ -85,9 +87,10 @@ impl Server {
                     let Ok(permit) = slots.clone().acquire_owned().await else { break };
                     let access = self.access.clone();
                     let firewall = self.firewall.clone();
+                    let wg = self.wg.clone();
                     let started = self.started;
                     tokio::spawn(async move {
-                        if let Err(e) = serve(stream, &access, &firewall, started).await {
+                        if let Err(e) = serve(stream, &access, &firewall, &wg, started).await {
                             debug!("connection closed: {e:#}");
                         }
                         drop(permit);
@@ -100,7 +103,7 @@ impl Server {
     }
 }
 
-async fn serve(stream: UnixStream, access: &Access, firewall: &Firewall, started: Instant) -> Result<()> {
+async fn serve(stream: UnixStream, access: &Access, firewall: &Firewall, wg: &Wg, started: Instant) -> Result<()> {
     let cred = stream.peer_cred().context("peer credentials")?;
     let (uid, gid) = (cred.uid(), cred.gid());
     if !access.allows(uid, gid) {
@@ -126,7 +129,7 @@ async fn serve(stream: UnixStream, access: &Access, firewall: &Firewall, started
                 return Ok(());
             }
             Some(LineRead::Line) => match std::str::from_utf8(&line) {
-                Ok(text) => handle(text.trim_end_matches(['\r', '\n']), &mut greeted, uid, firewall, started).await,
+                Ok(text) => handle(text.trim_end_matches(['\r', '\n']), &mut greeted, uid, firewall, wg, started).await,
                 Err(_) => Response::err(0, ErrorCode::BadRequest, "not UTF-8"),
             },
         };
@@ -171,7 +174,7 @@ async fn send<W: AsyncWriteExt + Unpin>(write: &mut W, response: &Response) -> R
     Ok(())
 }
 
-async fn handle(text: &str, greeted: &mut bool, uid: u32, firewall: &Firewall, started: Instant) -> Response {
+async fn handle(text: &str, greeted: &mut bool, uid: u32, firewall: &Firewall, wg: &Wg, started: Instant) -> Response {
     let request = match parse_request(text) {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -248,6 +251,17 @@ async fn handle(text: &str, greeted: &mut bool, uid: u32, firewall: &Firewall, s
             Err(e) => Response::err(request.id, ErrorCode::Invalid, e.to_string()),
             Ok(()) => Response::ok(request.id, &crate::shadow::analyze(&req.ruleset)),
         },
+        Call::WgApply(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => match wg.apply(req).await {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+            },
+        },
+        Call::WgStatus => match wg.status().await {
+            Ok(reply) => Response::ok(request.id, &reply),
+            Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+        },
         Call::SessionsClose(req) => match sessions::close(req).await {
             Ok(reply) => Response::ok(request.id, &reply),
             Err(e) => sess_err(request.id, e),
@@ -296,7 +310,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
         let path = dir.path().join("m.sock");
         let firewall = Arc::new(Firewall::new(dir.path().join("no-nft"), dir.path().join("firewall.nft")));
-        let server = Server::bind(&path, access, firewall).unwrap_or_else(|e| panic!("bind: {e}"));
+        let wg = Arc::new(Wg::new(dir.path().join("wireguard.json")));
+        let server = Server::bind(&path, access, firewall, wg).unwrap_or_else(|e| panic!("bind: {e}"));
         let (tx, rx) = watch::channel(false);
         tokio::spawn(server.run(rx));
         (dir, path, tx)

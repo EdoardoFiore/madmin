@@ -23,6 +23,7 @@ pub mod firewall;
 pub mod sessions;
 pub mod shadow;
 pub mod trace;
+pub mod wireguard;
 
 /// Version of this protocol. A client speaking another one is refused at hello.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -83,6 +84,10 @@ pub enum Call {
     FirewallTrace(trace::FirewallTrace),
     /// Rules of the given ruleset an earlier rule makes useless ([`shadow`]).
     FirewallShadow(shadow::FirewallShadow),
+    /// Bring madmind's WireGuard interfaces to the given set ([`wireguard`]).
+    WgApply(wireguard::WgApply),
+    /// The WireGuard interfaces madmind manages, with their peers.
+    WgStatus,
     /// What is loaded, since when, how often it was put back.
     FirewallStatus,
 }
@@ -311,6 +316,8 @@ pub fn schema() -> serde_json::Value {
             "sessions_close": schemars::schema_for!(sessions::SessionsCloseReply),
             "firewall_trace": schemars::schema_for!(trace::TraceReply),
             "firewall_shadow": schemars::schema_for!(shadow::ShadowReply),
+            "wg_apply": schemars::schema_for!(wireguard::WgApplyReply),
+            "wg_status": schemars::schema_for!(wireguard::WgStatusReply),
         },
     })
 }

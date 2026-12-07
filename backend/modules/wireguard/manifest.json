@@ -1,7 +1,7 @@
 {
     "id": "wireguard",
     "name": "WireGuard VPN",
-    "version": "1.8.0",
+    "version": "1.9.0",
     "description": "WireGuard VPN instance and client management with firewall groups and multi-instance support",
     "author": "MADMIN Team",
     "openapi_tag_description": "WireGuard VPN — multi-instance management, client provisioning, QR codes, firewall groups and rules.",

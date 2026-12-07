@@ -183,8 +183,9 @@ curl -X POST /api/modules/wireguard/instances/wg_office/groups/wg_office_restric
 ## 📋 Requirements
 
 - Linux with WireGuard kernel module
-- Root access (for wg commands)
-- `wg` and `wg-quick` utilities installed
+- madmind (MADMIN 2.20.0+): interfaces, keys and peers go through it over
+  netlink (`wg_apply`); no wg-quick, no file under /etc/wireguard
+- `wireguard-tools` stays installed for troubleshooting (`wg show`)
 
 ```bash
 # Debian/Ubuntu
@@ -201,8 +202,9 @@ yum install wireguard-tools
 # Check if WireGuard module is loaded
 lsmod | grep wireguard
 
-# Check systemd service status
-systemctl status wg-quick@wg_instance
+# What madmind keeps and what it reported
+wg show wg_instance
+journalctl -u madmind | grep -i wireguard
 ```
 
 ### Firewall rules not applied

@@ -107,6 +107,7 @@ dependencies = [
  "madmind-nft",
  "netlink-sys",
  "sd-notify",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

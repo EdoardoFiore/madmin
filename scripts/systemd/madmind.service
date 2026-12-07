@@ -16,14 +16,17 @@ TimeoutStopSec=15
 # The socket lives here: 0750, root only until the backend runs unprivileged
 RuntimeDirectory=madmind
 RuntimeDirectoryMode=0750
-# Boot copy of the firewall (firewall.nft), loaded by madmin-firewall-boot
+# Boot copy of the firewall (firewall.nft), loaded by madmin-firewall-boot;
+# the WireGuard set (wireguard.json, 0600: it holds the private keys)
 StateDirectory=madmind
 StateDirectoryMode=0700
 Environment=RUST_LOG=info
 
 # Root, with only what its subsystems need: the socket, and since 2.10.0 the
 # firewall (nft over netlink, CAP_NET_ADMIN). Each phase opens only what it
-# needs.
+# needs. WireGuard (2.20.0): links, keys and routes over netlink (the kernel
+# loads the module itself), DNS through resolvectl (D-Bus, AF_UNIX), and the
+# one sysctl wg-quick sets for a tunnel taking the default route.
 User=root
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -31,6 +34,7 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
+ReadWritePaths=-/proc/sys/net/ipv4/conf/all/src_valid_mark
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
