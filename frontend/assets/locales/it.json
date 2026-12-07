@@ -337,7 +337,8 @@
             "viewToggle": "Vista firewall",
             "standard": "Standard",
             "advanced": "Avanzata",
-            "objects": "Oggetti"
+            "objects": "Oggetti",
+            "tools": "Strumenti"
         },
         "std": {
             "newPolicy": "Nuova regola",
@@ -785,8 +786,10 @@
             "kind_restore": "import",
             "loadMore": "Carica altre",
             "empty": "Nessuna versione registrata",
-            "diffHint": "rispetto alla versione precedente, in sintassi nft"
-        }
+            "diffHint": "rispetto alla versione precedente, in sintassi nft",
+            "parentPruned": "La versione precedente ({number}) non è più conservata: differenze non disponibili."
+        },
+        "moreActions": "Altre azioni"
     },
     "network": {
         "title": "Interfacce di Rete",

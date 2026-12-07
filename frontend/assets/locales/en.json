@@ -337,7 +337,8 @@
             "viewToggle": "Firewall view",
             "standard": "Standard",
             "advanced": "Advanced",
-            "objects": "Objects"
+            "objects": "Objects",
+            "tools": "Tools"
         },
         "std": {
             "newPolicy": "New Policy",
@@ -785,8 +786,10 @@
             "kind_restore": "import",
             "loadMore": "Load more",
             "empty": "No versions recorded",
-            "diffHint": "against the previous version, in nft syntax"
-        }
+            "diffHint": "against the previous version, in nft syntax",
+            "parentPruned": "The previous version ({number}) is no longer kept: no changes to show."
+        },
+        "moreActions": "More actions"
     },
     "network": {
         "title": "Network Interfaces",

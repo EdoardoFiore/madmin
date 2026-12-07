@@ -99,18 +99,28 @@ export async function render(container) {
     if (checkPermission('firewall.manage')) {
         setPageActions(`
             <div class="btn-list">
-                <button class="btn btn-outline-secondary" id="btn-export">
-                    <i class="ti ti-download me-2"></i>${t('firewall.exportBtn')}
-                </button>
-                <button class="btn btn-outline-secondary" id="btn-import">
-                    <i class="ti ti-upload me-2"></i>${t('firewall.importBtn')}
-                </button>
-                <button class="btn btn-outline-secondary" id="btn-gw-access">
-                    <i class="ti ti-network me-2"></i>${t('firewall.gatewayAccess')}
-                </button>
                 <button class="btn btn-primary" id="btn-add-rule">
                     <i class="ti ti-plus me-2"></i>${t('firewall.newRule')}
                 </button>
+                <div class="dropdown">
+                    <button type="button" class="btn btn-outline-secondary btn-icon" id="btn-rules-menu"
+                            data-bs-toggle="dropdown" aria-expanded="false"
+                            title="${t('firewall.moreActions')}" aria-label="${t('firewall.moreActions')}">
+                        <i class="ti ti-dots-vertical"></i>
+                    </button>
+                    <div class="dropdown-menu dropdown-menu-end">
+                        <button type="button" class="dropdown-item" id="btn-gw-access">
+                            <i class="ti ti-network me-2"></i>${t('firewall.gatewayAccess')}
+                        </button>
+                        <div class="dropdown-divider"></div>
+                        <button type="button" class="dropdown-item" id="btn-export">
+                            <i class="ti ti-download me-2"></i>${t('firewall.exportBtn')}
+                        </button>
+                        <button type="button" class="dropdown-item" id="btn-import">
+                            <i class="ti ti-upload me-2"></i>${t('firewall.importBtn')}
+                        </button>
+                    </div>
+                </div>
             </div>
         `);
     }
@@ -1228,23 +1238,30 @@ function renderRuleRow(rule, orderedColumns) {
             <td class="rule-actions">
                 ${canManage ? `
                     <div class="btn-group btn-group-sm">
-                        ${['DROP', 'REJECT'].includes(rule.action) ? `
-                        <button class="btn btn-ghost-warning btn-flush-conntrack"
-                                title="${t('firewall.terminateSessionsHint')}">
-                            <i class="ti ti-plug-x"></i>
-                        </button>` : ''}
-                        <button class="btn btn-ghost-secondary btn-capture" title="${t('firewall.capture.fromRule')}">
-                            <i class="ti ti-radar"></i>
-                        </button>
-                        <button class="btn btn-ghost-secondary btn-duplicate" title="${t('common.copy')}">
-                            <i class="ti ti-copy"></i>
-                        </button>
                         <button class="btn btn-ghost-primary btn-edit" title="${t('common.edit')}">
                             <i class="ti ti-edit"></i>
                         </button>
-                        <button class="btn btn-ghost-danger btn-delete" title="${t('common.delete')}">
-                            <i class="ti ti-trash"></i>
-                        </button>
+                        <div class="dropdown">
+                            <button class="btn btn-ghost-secondary btn-sm" data-bs-toggle="dropdown"
+                                    data-bs-popper-config='{"strategy":"fixed"}'
+                                    aria-label="${escapeHtml(t('firewall.moreActions'))}"><i class="ti ti-dots-vertical"></i></button>
+                            <div class="dropdown-menu dropdown-menu-end">
+                                ${['DROP', 'REJECT'].includes(rule.action) ? `
+                                <button class="dropdown-item btn-flush-conntrack" title="${t('firewall.terminateSessionsHint')}">
+                                    <i class="ti ti-plug-x me-2"></i>${t('firewall.terminateSessions')}
+                                </button>` : ''}
+                                <button class="dropdown-item btn-capture">
+                                    <i class="ti ti-radar me-2"></i>${t('firewall.capture.fromRule')}
+                                </button>
+                                <button class="dropdown-item btn-duplicate">
+                                    <i class="ti ti-copy me-2"></i>${t('common.copy')}
+                                </button>
+                                <div class="dropdown-divider"></div>
+                                <button class="dropdown-item text-danger btn-delete">
+                                    <i class="ti ti-trash me-2"></i>${t('common.delete')}
+                                </button>
+                            </div>
+                        </div>
                     </div>
                 ` : ''}
             </td>
@@ -1421,12 +1438,12 @@ function setupRowEvents(container) {
             if (!rule) return;
             btn.disabled = true;
             const icon = btn.querySelector('i');
-            icon.className = 'ti ti-loader-2 spin';
+            icon.className = 'ti ti-loader-2 spin me-2';
             try {
                 await terminateSessions(rule);
             } finally {
                 btn.disabled = false;
-                icon.className = 'ti ti-plug-x';
+                icon.className = 'ti ti-plug-x me-2';
             }
         });
     });

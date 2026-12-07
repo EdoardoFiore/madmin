@@ -142,7 +142,7 @@ Il firewall gestisce le regole della macchina (**nftables**, caricate da madmind
 | **Avanzata** | Tutte le tabelle e catene gestite, comprese le regole verso la macchina stessa (INPUT) e le regole NAT personalizzate |
 | **Oggetti** | Indirizzi, gruppi di indirizzi e IP Pool riutilizzabili nelle regole |
 
-La vista scelta tra Standard e Avanzata viene ricordata per l'utente. In entrambe sono disponibili **Simula pacchetto**, **Cattura traffico** e **Versioni**; in Avanzata anche **Anteprima ruleset**.
+La vista scelta tra Standard e Avanzata viene ricordata per l'utente. Gli strumenti sono nel menu **⋮** accanto a **Oggetti**: **Simula pacchetto**, **Cattura traffico**, **Versioni** e, in Avanzata, **Anteprima ruleset**. In Avanzata il menu **⋮** accanto a **Nuova regola** contiene **Accesso gateway**, **Esporta** e **Importa**; su ogni regola restano visibili **Modifica** e il menu **⋮** con termina sessioni (DROP/REJECT), cattura, duplica ed elimina.
 
 ### Come viene valutato il traffico
 
@@ -274,7 +274,7 @@ Più modifiche fatte durante la prova vengono confermate o annullate insieme. Le
 
 ### Versioni
 
-Il pulsante **Versioni** mostra ogni configurazione applicata, numerata, con autore e stato (confermata, da confermare, annullata). **Differenze** confronta la versione con la precedente come un diff di GitHub: ogni regola è una riga in sintassi nft (la stessa dell'anteprima nell'editor), raggruppata per catena, seguita da gruppi forward, oggetti, gruppi di indirizzi e IP Pool; in verde le righe aggiunte, in rosso le rimosse, attorno qualche riga invariata. Una regola modificata appare come una riga rimossa e una aggiunta. Con `firewall.manage`, **Ripristina** riporta la configurazione del firewall (regole, oggetti, gruppi, IP Pool) a quella di una versione confermata: il ripristino diventa una nuova versione e, se cambia l'accesso alla macchina, va confermato come ogni altra modifica. Il ripristino non è possibile mentre una modifica attende conferma.
+Il pulsante **Versioni** mostra ogni configurazione applicata, numerata, con autore e stato (confermata, da confermare, annullata). **Differenze** confronta la versione con la precedente come un diff di GitHub: ogni regola è una riga in sintassi nft (la stessa dell'anteprima nell'editor), raggruppata per catena, seguita da gruppi forward, oggetti, gruppi di indirizzi e IP Pool; in verde le righe aggiunte, in rosso le rimosse, attorno qualche riga invariata. Una regola modificata appare come una riga rimossa e una aggiunta. Con `firewall.manage`, **Ripristina** riporta la configurazione del firewall (regole, oggetti, gruppi, IP Pool) a quella di una versione confermata: il ripristino diventa una nuova versione e, se cambia l'accesso alla macchina, va confermato come ogni altra modifica. Il ripristino non è possibile mentre una modifica attende conferma. Vengono conservate le ultime 100 versioni (`CONFIG_VERSIONS_KEEP` in `/opt/madmin/etc/madmin.env`, da 10 a 1000): le più vecchie vengono rimosse alla modifica successiva, tranne quelle in prova e l'ultima confermata.
 
 ### Simula pacchetto
 

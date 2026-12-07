@@ -11,9 +11,9 @@
  *   #firewall/advanced   -> Advanced (power-user) view
  *   #firewall/objects    -> Address objects & groups
  *
- * The traffic capture (tcpdump) opens from the toolbar in every mode, for
- * firewall.manage; the configuration versions (diff, restore) for everyone
- * with firewall.view.
+ * The tools (packet tracer, traffic capture for firewall.manage, ruleset
+ * preview in Advanced, configuration versions) are in the ⋮ menu of the
+ * toolbar.
  */
 import { apiPatch } from '../../api.js';
 import { getUser, checkPermission } from '../../app.js';
@@ -60,23 +60,33 @@ function toolbar(mode) {
                 ${seg('advanced', 'adjustments-alt', t('firewall.hub.advanced'))}
             </div>
             <div class="btn-list">
-                <button type="button" class="btn btn-outline-secondary" id="fw-open-trace">
-                    <i class="ti ti-route me-1"></i>${t('firewall.trace.title')}
-                </button>
-                ${checkPermission('firewall.manage') ? `
-                <button type="button" class="btn btn-outline-secondary" id="fw-open-capture">
-                    <i class="ti ti-radar me-1"></i>${t('firewall.capture.button')}
-                </button>` : ''}
-                ${mode === 'advanced' ? `
-                <button type="button" class="btn btn-outline-secondary" id="fw-open-preview">
-                    <i class="ti ti-terminal-2 me-1"></i>${t('firewall.preview.button')}
-                </button>` : ''}
-                <button type="button" class="btn btn-outline-secondary" id="fw-open-versions">
-                    <i class="ti ti-history me-1"></i>${t('firewall.commit.history')}
-                </button>
                 <a href="#firewall/objects" class="btn ${mode === 'objects' ? 'btn-primary' : 'btn-outline-secondary'}">
                     <i class="ti ti-address-book me-1"></i>${t('firewall.hub.objects')}
                 </a>
+                <div class="dropdown">
+                    <button type="button" class="btn btn-outline-secondary btn-icon" id="fw-tools-menu"
+                            data-bs-toggle="dropdown" aria-expanded="false"
+                            title="${t('firewall.hub.tools')}" aria-label="${t('firewall.hub.tools')}">
+                        <i class="ti ti-dots-vertical"></i>
+                    </button>
+                    <div class="dropdown-menu dropdown-menu-end">
+                        <button type="button" class="dropdown-item" id="fw-open-trace">
+                            <i class="ti ti-route me-2"></i>${t('firewall.trace.title')}
+                        </button>
+                        ${checkPermission('firewall.manage') ? `
+                        <button type="button" class="dropdown-item" id="fw-open-capture">
+                            <i class="ti ti-radar me-2"></i>${t('firewall.capture.button')}
+                        </button>` : ''}
+                        ${mode === 'advanced' ? `
+                        <button type="button" class="dropdown-item" id="fw-open-preview">
+                            <i class="ti ti-terminal-2 me-2"></i>${t('firewall.preview.button')}
+                        </button>` : ''}
+                        <div class="dropdown-divider"></div>
+                        <button type="button" class="dropdown-item" id="fw-open-versions">
+                            <i class="ti ti-history me-2"></i>${t('firewall.commit.history')}
+                        </button>
+                    </div>
+                </div>
             </div>
         </div>`;
 }

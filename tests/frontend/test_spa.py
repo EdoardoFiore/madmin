@@ -134,6 +134,7 @@ def test_versions_diff_is_nft(app, errors, api_token):
     confirm_pending()
     try:
         app.goto(BASE + "/#firewall/advanced")
+        app.click("#fw-tools-menu")
         app.click("#fw-open-versions")
         app.wait_for_selector("#ver-list .ver-diff-btn")
         app.locator("#ver-list .ver-diff-btn").first.click()
@@ -143,4 +144,24 @@ def test_versions_diff_is_nft(app, errors, api_token):
         assert "@@ " in added and '"comment":' not in added
     finally:
         request("DELETE", f"/api/firewall/rules/{rule['id']}", token=api_token)
+    assert not errors, errors
+
+
+def test_advanced_actions_in_menus(app, errors):
+    """Advanced keeps New rule and Edit visible; the rest is in the ⋮ menus."""
+    app.goto(BASE + "/#firewall/advanced")
+    app.wait_for_selector("#table-filter")
+    assert app.is_visible("#btn-add-rule")
+    for hidden in ("#btn-export", "#btn-import", "#btn-gw-access", "#fw-open-trace", "#fw-open-versions"):
+        assert not app.is_visible(hidden), hidden
+    app.click("#btn-rules-menu")
+    assert app.is_visible("#btn-export") and app.is_visible("#btn-gw-access")
+    app.keyboard.press("Escape")
+    app.click("#fw-tools-menu")
+    assert app.is_visible("#fw-open-trace") and app.is_visible("#fw-open-preview")
+    app.keyboard.press("Escape")
+    row = app.locator("tr.draggable-row").first
+    if row.count():
+        assert row.locator(".btn-edit").is_visible()
+        assert not row.locator(".btn-delete").is_visible()
     assert not errors, errors
