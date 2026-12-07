@@ -1,7 +1,7 @@
 """2.7.0 firewall surface: managed chains, INPUT built-ins, pre-2.7.0 detection."""
 from types import SimpleNamespace
 
-from core.firewall import flowmatch, surface
+from core.firewall import surface
 
 
 def test_managed_chains():
@@ -40,12 +40,3 @@ def test_loopback_and_catch_all_detection():
     assert surface._matches_all(rule(action="DROP"), set())
     assert not surface._matches_all(rule(action="DROP", state="NEW"), set())
     assert not surface._matches_all(rule(action="DROP"), {1})
-
-
-def test_local_source():
-    topo = flowmatch.Topology([], {"192.0.2.1", "127.0.0.1"}, None)
-    flow = lambda src: flowmatch.Flow(proto="tcp", src=src, dst="192.0.2.1", sport=None, dport=22, reply_src="192.0.2.1")
-    assert flowmatch.is_local_source(flow("127.0.0.1"), topo)
-    assert flowmatch.is_local_source(flow("127.5.5.5"), topo)
-    assert flowmatch.is_local_source(flow("192.0.2.1"), topo)
-    assert not flowmatch.is_local_source(flow("198.51.100.7"), topo)

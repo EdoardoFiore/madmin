@@ -170,6 +170,9 @@ class MockMadmindClient(MadmindClient):
             return {"selected": 0, "uncertain": 0, "protected": 0, "closed": 0, "samples": []}
         if method == "sessions_close":
             return {"closed": 0, "gone": len((params or {}).get("sessions", []))}
+        if method == "firewall_trace":
+            return {"hook": "input", "steps": [], "notes": ["mock"],
+                    "decision": {"decision": "uncertain", "hook": "input", "chain": "input"}}
         if method == "firewall_status":
             return {"loaded": False, "managed": False, "applied_at": None, "repairs": 0, "last_error": None,
                     "pending_until": self.pending_until, "last_commit": self.last_commit}

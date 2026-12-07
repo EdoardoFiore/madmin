@@ -236,6 +236,14 @@ async fn handle(text: &str, greeted: &mut bool, uid: u32, firewall: &Firewall, s
             Ok(reply) => Response::ok(request.id, &reply),
             Err(e) => sess_err(request.id, e),
         },
+        Call::FirewallTrace(req) => match req.ruleset.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e.to_string()),
+            Ok(()) => {
+                // Without the routing table the given interfaces still count
+                let topo = sessions::topology().await.unwrap_or_default();
+                Response::ok(request.id, &crate::eval::trace(&req.ruleset, &topo, &req.packet))
+            }
+        },
         Call::SessionsClose(req) => match sessions::close(req).await {
             Ok(reply) => Response::ok(request.id, &reply),
             Err(e) => sess_err(request.id, e),

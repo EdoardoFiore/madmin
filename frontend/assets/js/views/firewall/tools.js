@@ -165,15 +165,19 @@ function traceResultHtml(res, advanced) {
     const d = res.decision;
     const ruleLink = (id, seq) => `<a href="#" data-goto-rule="${escapeHtml(id)}" data-seq="${escapeHtml(seq ?? '')}">#${escapeHtml(seq ?? '?')}</a>`;
     let verdict;
+    const moduleRef = (chain, comment) => `<span class="text-muted">${escapeHtml(t('firewall.trace.moduleChain'))}</span> <code>${escapeHtml(chain)}</code>${comment ? ` <span class="text-muted small">${escapeHtml(comment)}</span>` : ''}`;
     if (d.rule_id) {
         verdict = t('firewall.trace.decidedBy', { rule: '§', action: escapeHtml(d.action) }).replace('§', ruleLink(d.rule_id, d.seq));
+    } else if (d.module) {
+        verdict = escapeHtml(t('firewall.trace.decidedByModule', { chain: '§' })).replace('§', `<code>${escapeHtml(d.module)}</code>`);
     } else {
         verdict = escapeHtml(t(`firewall.trace.auto_${d.auto}`));
     }
     const ok = d.action === 'ACCEPT';
+    const tone = ok ? 'alert-success' : d.action === 'DROP' ? 'alert-danger' : 'alert-warning';
     const steps = res.steps.map(s => `
         <tr class="${s.result === 'match' ? 'table-active' : ''}">
-            <td>${ruleLink(s.rule_id, s.seq)}</td>
+            <td>${s.module ? moduleRef(s.module, s.comment) : ruleLink(s.rule_id, s.seq)}</td>
             <td>${actionBadge(s.action)}</td>
             <td>${s.result === 'match'
                 ? `<span class="badge bg-green-lt">${t('firewall.trace.match')}</span>`
@@ -183,9 +187,9 @@ function traceResultHtml(res, advanced) {
         </tr>`).join('');
     const notes = (res.notes || []).map(n => `<div class="text-muted small"><i class="ti ti-info-circle me-1"></i>${escapeHtml(t(`firewall.trace.note_${n}`))}</div>`).join('');
     return `
-        <div class="alert ${ok ? 'alert-success' : 'alert-danger'}">
+        <div class="alert ${tone}">
             <div class="d-flex align-items-center gap-2">
-                <i class="ti ${ok ? 'ti-circle-check' : 'ti-ban'} fs-2"></i>
+                <i class="ti ${ok ? 'ti-circle-check' : d.action === 'DROP' ? 'ti-ban' : 'ti-help-circle'} fs-2"></i>
                 <div><strong>${escapeHtml(d.action)}</strong> — ${verdict}</div>
             </div>
         </div>
@@ -194,7 +198,7 @@ function traceResultHtml(res, advanced) {
             <dt class="col-4">${t('firewall.trace.interfaces')}</dt>
             <dd class="col-8"><code>${escapeHtml(res.in_interface || '?')}</code>${res.out_interface ? ` → <code>${escapeHtml(res.out_interface)}</code>` : ''}</dd>
             ${res.dnat ? `<dt class="col-4">${t('firewall.trace.portForward')}</dt>
-                <dd class="col-8">${ruleLink(res.dnat.rule_id, '')} ${escapeHtml(res.dnat.action)} ${res.dnat.to ? `→ <code>${escapeHtml(res.dnat.to)}</code>` : ''}</dd>` : ''}
+                <dd class="col-8">${res.dnat.rule_id ? ruleLink(res.dnat.rule_id, '') : res.dnat.module ? moduleRef(res.dnat.module) : ''} ${escapeHtml(res.dnat.action)} ${res.dnat.to ? `→ <code>${escapeHtml(res.dnat.to)}</code>` : ''}</dd>` : ''}
             ${res.nat_exception ? `<dt class="col-4">${t('firewall.trace.portForward')}</dt>
                 <dd class="col-8">${escapeHtml(t('firewall.trace.natException', { rule: '§' })).replace('§', ruleLink(res.nat_exception.rule_id, res.nat_exception.seq))}</dd>` : ''}
             ${res.snat ? `<dt class="col-4">${t('firewall.trace.leavesAs')}</dt>
@@ -211,7 +215,7 @@ function traceResultHtml(res, advanced) {
 }
 
 /**
- * The address a forwarded connection leaves with (backend _trace_snat): the
+ * The address a forwarded connection leaves with (backend _snat_view): the
  * first Advanced nat/POSTROUTING rule that matches, else the NAT of the
  * policy that accepted it.
  */

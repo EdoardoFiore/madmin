@@ -91,6 +91,13 @@ def delete_rule(token, rule):
     request("POST", "/api/firewall/apply", token=token)
 
 
+def trace(token, src, dst, dport):
+    status, out = request("POST", "/api/firewall/trace", {"protocol": "tcp", "source": src, "destination": dst,
+                                                          "dport": dport}, token=token)
+    assert status == 200, out
+    return out
+
+
 def test_engine_in_use(token):
     status, out = request("GET", "/api/firewall/engine", token=token)
     assert status == 200 and out["engine"] == "nftables", out
@@ -100,10 +107,15 @@ def test_engine_in_use(token):
 def test_input_closed_then_opened(token):
     url = f"http://{LAN}:18080/"
     assert fetch("lan", url) is None, "the implicit INPUT drop let it through"
+    tr = trace(token, LAN_HOST, LAN, 18080)
+    assert tr["chain"] == "INPUT" and tr["in_interface"] == "e2elan", tr
+    assert tr["decision"] == {"auto": "implicit_deny", "action": "DROP"}, tr
     rule = add_rule(token, table_name="filter", chain="INPUT", action="ACCEPT", protocol="tcp", port="18080",
                     in_interface="e2elan")
     try:
         assert fetch("lan", url) == LAN_HOST
+        tr = trace(token, LAN_HOST, LAN, 18080)
+        assert tr["decision"]["rule_id"] == rule["id"] and tr["decision"]["action"] == "ACCEPT", tr
         # the counters see it (summed into the durable table)
         status, counters = request("GET", "/api/firewall/counters", token=token)
         assert status == 200, counters
@@ -122,6 +134,12 @@ def test_forward_denied_then_policy_nat(token):
     try:
         # wan has no route to lan: the answer proves the masquerade
         assert fetch("lan", url) == WAN
+        # the tracer agrees: this rule, leaving with the address of e2ewan
+        tr = trace(token, LAN_HOST, WAN_HOST, 18081)
+        assert tr["chain"] == "FORWARD" and tr["out_interface"] == "e2ewan", tr
+        assert tr["decision"]["rule_id"] == rule["id"], tr
+        assert tr["snat"]["kind"] == "masquerade" and tr["snat"]["ip"] == WAN, tr
+        assert tr["snat"]["rule_id"] == rule["id"], tr
     finally:
         delete_rule(token, rule)
     assert fetch("lan", url) is None
@@ -135,6 +153,10 @@ def test_port_forward(token):
     try:
         # DNAT and its FORWARD companion: lan sees the real client
         assert fetch("wan", url) == WAN_HOST
+        tr = trace(token, WAN_HOST, WAN, 18082)
+        assert tr["dnat"]["rule_id"] == rule["id"] and tr["dnat"]["to"] == f"{LAN_HOST}:18083", tr
+        assert tr["chain"] == "FORWARD" and tr["out_interface"] == "e2elan", tr
+        assert tr["decision"] == {"auto": "dnat_companion", "action": "ACCEPT"}, tr
     finally:
         delete_rule(token, rule)
     assert fetch("wan", url) is None

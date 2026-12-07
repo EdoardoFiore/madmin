@@ -6,7 +6,6 @@ API endpoints for machine firewall management.
 import asyncio
 import ipaddress
 import logging
-import subprocess
 from typing import List, Optional
 import json
 import re
@@ -59,7 +58,6 @@ from .orchestrator import (
     IMPLICIT_DENY_COMMENT,
 )
 from .naming import FirewallError
-from . import flowmatch
 from .protected_ports import validate_protected_port_collision, port_specs_overlap
 from . import addresses, geoip, natpool, surface
 from core.timeutil import utcnow
@@ -1401,92 +1399,6 @@ class FlushRequest(SQLModel):
     dry_run: bool = True
 
 
-async def _rule_views(session: AsyncSession, chain: str, table: str = "filter") -> List[flowmatch.RuleView]:
-    """
-    Enabled rules of `table`/`chain` in evaluation order (filter FORWARD: groups in
-    ForwardSection order, then rule order), with address refs resolved to
-    networks. An FQDN object never resolved, or a country list not on disk,
-    makes that side "unknown": the matcher then keeps the connection.
-    """
-    rules = (await session.execute(
-        select(MachineFirewallRule).where(
-            MachineFirewallRule.table_name == table,
-            MachineFirewallRule.chain == chain,
-            MachineFirewallRule.enabled == True,  # noqa: E712
-        ).order_by(*RULE_ORDER)
-    )).scalars().all()
-    if table == "filter" and chain == "FORWARD":
-        sections = (await session.execute(select(ForwardSection))).scalars().all()
-        pos = {(x.in_interface, x.out_interface): x.position for x in sections}
-        rules = sorted(rules, key=lambda r: (pos.get(section_key(r), len(pos)), r.order))
-
-    refs = (await session.execute(
-        select(FirewallRuleAddress).where(FirewallRuleAddress.rule_id.in_([r.id for r in rules]))
-    )).scalars().all() if rules else []
-    side = await _address_side_resolver(session)
-
-    views = []
-    for r in rules:
-        try:
-            src = side(r.source, [x for x in refs if x.rule_id == r.id and x.direction == "source"])
-            dst = side(r.destination, [x for x in refs if x.rule_id == r.id and x.direction == "destination"])
-        except ValueError:
-            src = dst = "unknown"
-        views.append(flowmatch.RuleView(
-            id=str(r.id), action=r.action, protocol=r.protocol, port=r.port,
-            in_interface=r.in_interface, out_interface=r.out_interface,
-            src=src, dst=dst, state=r.state, limited=bool(r.limit_rate),
-        ))
-    return views
-
-
-async def _address_side_resolver(session: AsyncSession):
-    """
-    A function (literal, refs) -> the networks one side of a rule matches:
-    None = any, a list of networks, or "unknown" when an object cannot be
-    resolved (an FQDN never resolved, a country list not on disk). refs are
-    rows or dicts carrying object_id / group_id. Raises ValueError on a bad
-    literal.
-    """
-    objects = {o.id: o for o in (await session.execute(select(AddressObject))).scalars().all()}
-    members: dict = {}
-    for m in (await session.execute(select(AddressGroupMember))).scalars().all():
-        if m.member_object_id:
-            members.setdefault(m.group_id, []).append(m.member_object_id)
-
-    def obj_nets(obj):
-        if obj is None or not obj.enabled:
-            return []
-        if obj.type == "fqdn":
-            ips = json.loads(obj.resolved_ips) if obj.resolved_ips else None
-            return None if not ips else [ipaddress.ip_network(ip, strict=False) for ip in ips]
-        entries = geoip._read_cached_cidrs(obj.value) if obj.type == "geo" else addresses.resolve_entries(obj.type, obj.value)
-        if obj.type == "geo" and not entries:
-            return None
-        return [ipaddress.ip_network(e, strict=False) for e in entries]
-
-    def ref_ids(ref):
-        get = ref.get if isinstance(ref, dict) else (lambda k: getattr(ref, k, None))
-        oid, gid = get("object_id"), get("group_id")
-        if oid:
-            return [_uuid(oid)]
-        return members.get(_uuid(gid), []) if gid else []
-
-    def side(literal, refs):
-        if not refs:
-            return None if not literal else [ipaddress.ip_network(literal, strict=False)]
-        nets = []
-        for ref in refs:
-            for oid in ref_ids(ref):
-                n = obj_nets(objects.get(oid))
-                if n is None:
-                    return "unknown"
-                nets.extend(n)
-        return nets
-
-    return side
-
-
 class TraceRequest(SQLModel):
     protocol: str = "tcp"            # tcp | udp | icmp | protocol number
     source: str
@@ -1545,69 +1457,154 @@ async def _seq_map(session: AsyncSession, chain: str, table: str = "filter") -> 
     return {str(r.id): i for i, r in enumerate(rules, start=1)}
 
 
-async def _trace_snat(session: AsyncSession, flow, topo, decision: dict) -> dict:
-    """
-    The address a forwarded connection leaves with. The nat/POSTROUTING rules
-    of Advanced come first, in order (the first match decides); then the NAT
-    of the policy that accepted the connection (its connection mark).
-    kind: none | masquerade | snat | pool | netmap | unknown.
-    """
+_PROTO_NUM = {"tcp": 6, "udp": 17, "icmp": 1}
+_RESULT = {"match": "match", "no_match": "no", "unknown": "unknown"}
+# Chains of MADMIN's own ruleset (core/firewall/ir.py); any other is a module's
+_CORE_CHAINS = {"input", "forward", "prerouting", "postrouting", "gw_excepts", "gw_protect"}
+
+
+def _is_module_chain(chain: str) -> bool:
+    return chain not in _CORE_CHAINS and not chain.startswith("mfwd_")
+
+
+def _comment_id(comment: Optional[str], prefix: str) -> Optional[str]:
+    if comment and comment.startswith(prefix):
+        return comment[len(prefix):]
+    return None
+
+
+async def _trace_view(session: AsyncSession, res: dict, src: str) -> dict:
+    """madmind's trace (rule comments, IR chains) as the tracer panel shows
+    it: rule ids and positions, automatic rules by kind, module chains."""
     from .orchestrator import rule_nat_target
-    pools = {p.id: p for p in (await session.execute(select(NatPool))).scalars().all()}
-    out_dev = topo.dev_for(flow.reply_src)
-    try:
-        addrs = await asyncio.to_thread(natpool.interface_addresses)
-    except Exception:
-        addrs = {}
 
-    def describe(action, args, pool):
-        if action == "MASQUERADE":
-            ips = addrs.get(out_dev) or []
-            return {"kind": "masquerade", "ip": ips[0] if ips else None, "interface": out_dev}
-        if action == "NETMAP":
-            # NETMAP keeps the host part of the source
-            net = ipaddress.IPv4Network(args["netmap_to"])
-            host = int(ipaddress.IPv4Address(flow.src)) & int(net.hostmask)
-            return {"kind": "netmap", "ip": str(net.network_address + host), "pool": pool.name if pool else None}
-        return {"kind": "pool" if pool else "snat", "ip": args.get("to_source"),
-                "pool": pool.name if pool else None}
+    v = res.get("decision") or {}
+    # A drop in prerouting decides before input/forward: its hook is the verdict's
+    hook = res.get("hook") or v.get("hook")
+    chain = {"input": "INPUT", "forward": "FORWARD", "prerouting": "PREROUTING"}.get(hook, "OUTPUT")
+    seqs = {
+        "INPUT": await _seq_map(session, "INPUT"),
+        "FORWARD": await _seq_map(session, "FORWARD"),
+        "PREROUTING": await _seq_map(session, "PREROUTING", table="nat"),
+        "POSTROUTING": await _seq_map(session, "POSTROUTING", table="nat"),
+    }
+    seq_of = {rid: n for m in seqs.values() for rid, n in m.items()}
+    ids = set()
+    for item in [*res.get("steps", []), res.get("decision") or {}, res.get("dnat") or {},
+                 res.get("nat_exception") or {}, res.get("snat") or {}]:
+        for prefix in ("ID_", "MADMIN_AUTO_NAT_"):
+            rid = _comment_id(item.get("comment") or item.get("rule"), prefix)
+            if rid:
+                ids.add(rid)
+    rows = {}
+    for rid in ids:
+        try:
+            row = await session.get(MachineFirewallRule, uuid.UUID(rid))
+        except ValueError:
+            row = None
+        if row is not None:
+            rows[rid] = row
 
-    rows = {str(r.id): r for r in (await session.execute(
-        select(MachineFirewallRule).where(
-            MachineFirewallRule.table_name == "nat", MachineFirewallRule.chain == "POSTROUTING")
-    )).scalars().all()}
-    seq = await _seq_map(session, "POSTROUTING", table="nat")
-    for view in await _rule_views(session, "POSTROUTING", table="nat"):
-        m = flowmatch.match(view, flow, "POSTROUTING", topo)
-        if m is False:
+    steps = []
+    for st in res.get("steps", []):
+        if st.get("hook") != hook:
             continue
-        where = {"rule_id": view.id, "seq": seq.get(view.id), "advanced": True}
-        if m is None:
-            return {"kind": "unknown", **where}
-        rule = rows[view.id]
-        if rule.action in ("ACCEPT", "RETURN"):
-            return {"kind": "none", **where}
-        try:
-            action, args = rule_nat_target(rule, pools) or (rule.action, {"to_source": rule.to_source})
-        except ValueError:
-            return {"kind": "unknown", **where}
-        return {**describe(action, args, pools.get(rule.nat_pool_id)), **where}
+        rid = _comment_id(st.get("comment"), "ID_")
+        result = _RESULT.get(st.get("result"), "unknown")
+        if rid and rid in rows:
+            steps.append({"rule_id": rid, "seq": seq_of.get(rid), "action": rows[rid].action, "result": result})
+        elif _is_module_chain(st.get("chain", "")) and st.get("action") not in ("jump", "return", "mark", "log"):
+            steps.append({"module": st["chain"], "comment": st.get("comment"),
+                          "action": st.get("action", "").upper(), "result": result})
 
-    policy_id = decision.get("rule_id")
-    policy = await session.get(MachineFirewallRule, uuid.UUID(policy_id)) if policy_id else None
-    if policy is not None and policy.policy_nat and policy.action == "ACCEPT":
-        # Without an outgoing interface the NAT companion matches the default
-        # route interface (ir.py): traffic leaving elsewhere keeps
-        # its source
-        if not policy.out_interface and out_dev != topo.default_dev:
-            return {"kind": "none"}
+    comment = v.get("rule") or ""
+    action = {"allowed": "ACCEPT", "denied": "DROP"}.get(v.get("decision"), "?")
+    rid = _comment_id(comment, "ID_")
+    if hook is None:
+        decision = {"auto": "local_output", "action": "ACCEPT"}
+    elif rid and rid in rows:
+        decision = {"rule_id": rid, "seq": seq_of.get(rid), "action": rows[rid].action}
+    elif comment == "MADMIN_BUILTIN_LOOPBACK":
+        decision = {"auto": "loopback", "action": "ACCEPT"}
+    elif comment in ("MADMIN_INPUT_IMPLICIT_DENY", "MADMIN_IMPLICIT_DENY"):
+        decision = {"auto": "implicit_deny", "action": "DROP"}
+    elif comment.startswith(("MADMIN_AUTO_DNAT_", "MADMIN_AUTO_HAIRPIN_")):
+        decision = {"auto": "dnat_companion", "action": "ACCEPT"}
+    elif comment.startswith("MADMIN_AUTO_RDR_"):
+        decision = {"auto": "redirect_companion", "action": "ACCEPT"}
+    elif v.get("chain") in ("gw_protect", "gw_excepts"):
+        decision = {"auto": "gateway_protection", "action": action}
+    elif v.get("chain") and _is_module_chain(v["chain"]):
+        decision = {"module": v["chain"], "comment": comment or None, "action": action}
+    elif not v.get("chain"):
+        decision = {"auto": "chain_policy", "action": "ACCEPT"}
+    else:
+        decision = {"auto": "uncertain" if v.get("decision") == "uncertain" else "engine", "action": action}
+
+    dnat = None
+    if res.get("dnat"):
+        d = res["dnat"]
+        drid = _comment_id(d.get("comment"), "ID_") or _comment_id(d.get("comment"), "MADMIN_AUTO_HAIRPIN_")
+        to = d.get("addr") or ""
+        if d.get("port"):
+            to = f"{to}:{d['port']}"
+        dnat = {"rule_id": drid, "action": d.get("action", "").upper(), "to": to or None}
+        if d.get("chain") and _is_module_chain(d["chain"]):
+            dnat["module"] = d["chain"]
+    nat_exception = None
+    if res.get("nat_exception"):
+        nrid = _comment_id(res["nat_exception"].get("comment"), "ID_")
+        nat_exception = {"rule_id": nrid, "seq": seq_of.get(nrid), "action": "ACCEPT"}
+
+    snat = None
+    if chain == "FORWARD" and decision.get("action") == "ACCEPT":
+        snat = await _snat_view(session, res.get("snat"), res.get("oif"), src, rows, seq_of, decision,
+                                rule_nat_target)
+    return {
+        "chain": chain,
+        "in_interface": res.get("iif"),
+        "out_interface": res.get("oif") if chain == "FORWARD" else None,
+        "dnat": dnat, "nat_exception": nat_exception, "steps": steps, "decision": decision, "snat": snat,
+        "notes": res.get("notes", []),
+    }
+
+
+async def _snat_view(session, s, out_dev, src, rows, seq_of, decision, rule_nat_target) -> dict:
+    """The address a forwarded connection leaves with. kind: none |
+    masquerade | snat | pool | netmap | unknown; the deciding rule (an
+    Advanced nat/POSTROUTING rule, or the policy whose NAT it is)."""
+    if not s:
+        return {"kind": "none"}
+    comment = s.get("comment") or ""
+    adv = _comment_id(comment, "ID_")
+    policy = _comment_id(comment, "MADMIN_AUTO_NAT_")
+    where = {}
+    if adv:
+        where = {"rule_id": adv, "seq": seq_of.get(adv), "advanced": True}
+    elif policy:
+        where = {"rule_id": policy, "seq": decision.get("seq") or seq_of.get(policy)}
+    if s.get("action") == "accept":
+        return {"kind": "none", **where}
+    row = rows.get(adv or policy or "")
+    pool = None
+    if row is not None and row.nat_pool_id:
+        pool = await session.get(NatPool, row.nat_pool_id)
+    if s.get("action") == "masquerade":
         try:
-            action, args = policy_nat_target(policy, pools)
+            addrs = await asyncio.to_thread(natpool.interface_addresses)
+        except Exception:
+            addrs = {}
+        ips = addrs.get(out_dev) or []
+        return {"kind": "masquerade", "ip": ips[0] if ips else None, "interface": out_dev, **where}
+    if s.get("action") == "netmap":
+        try:
+            net = ipaddress.IPv4Network(s.get("addr"))
+            host = int(ipaddress.IPv4Address(src)) & int(net.hostmask)
+            ip = str(net.network_address + host)
         except ValueError:
-            return {"kind": "unknown", "rule_id": policy_id, "seq": decision.get("seq")}
-        return {**describe(action, args, pools.get(policy.nat_pool_id)),
-                "rule_id": policy_id, "seq": decision.get("seq")}
-    return {"kind": "none"}
+            ip = None
+        return {"kind": "netmap", "ip": ip, "pool": pool.name if pool else None, **where}
+    return {"kind": "pool" if pool else "snat", "ip": s.get("addr"), "pool": pool.name if pool else None, **where}
 
 
 @router.post("/trace")
@@ -1619,98 +1616,33 @@ async def trace_packet(
     """
     Which rule decides a packet (the first one of a new connection)?
 
-    Simulates the MADMIN rules in engine order: port forwards (nat PREROUTING
-    DNAT) rewrite the destination first, then INPUT (to this machine) or
-    FORWARD. Interfaces not given are inferred from the routing table.
-    Module chains (VPN, IPsec, DNS) run before MADMIN's and are not simulated.
-    A forwarded connection that is accepted also gets `snat`: the address it
-    leaves with (see _trace_snat).
+    madmind evaluates the ruleset of the current configuration (the IR of
+    ir.py, module chains included) as the kernel would: port forwards and
+    exemptions in prerouting, the routing decision, INPUT (to this machine)
+    or FORWARD, then source NAT in postrouting for an accepted forwarded
+    packet. Interfaces not given come from the routing table. A rule whose
+    match cannot be known (a rate limit) is marked uncertain and passed over.
     """
-    import ipaddress
-    try:
-        topo = await asyncio.to_thread(flowmatch.Topology.from_system) if not settings.mock_iptables else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        topo = None
-    routes = []
+    from core.madmind.client import MadmindError, MadmindUnavailable, get_client
+    from . import ir
+    ruleset = await ir.build_ir(session, firewall_orchestrator)
+    proto = _PROTO_NUM.get(data.protocol)
+    packet = {"proto": proto if proto is not None else int(data.protocol), "src": data.source,
+              "dst": data.destination}
+    if data.dport is not None:
+        packet["dport"] = data.dport
     if data.in_interface:
-        routes.append((ipaddress.ip_network(f"{data.source}/32"), data.in_interface))
-    if topo is None:
-        topo = flowmatch.Topology([], set(), None)
-    notes = []
-
-    def flow_for(dst, reply_src):
-        return flowmatch.Flow(proto=data.protocol, src=data.source, dst=dst, sport=None,
-                              dport=data.dport, reply_src=reply_src)
-
-    # 1. Port forwards: first matching DNAT rewrites the destination
-    dnat = None
-    pre_topo = flowmatch.Topology(routes + topo.routes, topo.local_ips, topo.default_dev)
-    targets = await firewall_orchestrator.resolve_dnat_targets(
-        session, await firewall_orchestrator.get_enabled_dnat_rules(session))
-    # An exception of Advanced (ACCEPT/RETURN) matched first ends the chain
-    # without a rewrite: the port forwards below it never see the packet
-    nat_exception = None
-    pre_seq = await _seq_map(session, "PREROUTING", table="nat")
-    for view in await _rule_views(session, "PREROUTING", table="nat"):
-        if view.action not in ("DNAT", "REDIRECT", "ACCEPT", "RETURN"):
-            continue
-        m = flowmatch.match(view, flow_for(data.destination, data.destination), "PREROUTING", pre_topo)
-        if m is None:
-            notes.append("uncertain_dnat")
-            break
-        if m:
-            if view.action in ("ACCEPT", "RETURN"):
-                nat_exception = {"rule_id": view.id, "seq": pre_seq.get(view.id), "action": view.action}
-                break
-            to = targets.get(uuid.UUID(view.id)) if view.action == "DNAT" else None
-            dnat = {"rule_id": view.id, "action": view.action, "to": to}
-            break
-    # After a DNAT, FORWARD sees the internal target as destination
-    reply_src = dnat["to"].split(":")[0] if dnat and dnat.get("to") else data.destination
-
-    # 2. Chain: to this machine (not forwarded elsewhere) or through it
-    flow = flow_for(data.destination, reply_src)
+        packet["iif"] = data.in_interface
     if data.out_interface:
-        routes.append((ipaddress.ip_network(f"{reply_src}/32"), data.out_interface))
-    ttopo = flowmatch.Topology(routes + topo.routes, topo.local_ips, topo.default_dev)
-    # REDIRECT always delivers to this machine, whatever the original destination
-    chain = "INPUT" if dnat and dnat["action"] == "REDIRECT" else flowmatch.chain_of(flow, ttopo)
-    if not topo.local_ips:
-        notes.append("no_topology")
-
-    # 3. Rules in order: the first terminal match decides
-    seq = await _seq_map(session, chain)
-    steps = []
-    decision = None
-    if chain == "INPUT" and flowmatch.is_local_source(flow, ttopo):
-        # The built-in loopback accept, before every rule (surface.py)
-        decision = {"auto": "loopback", "action": "ACCEPT"}
-    for view in ([] if decision else await _rule_views(session, chain)):
-        m = flowmatch.match(view, flow, chain, ttopo)
-        steps.append({"rule_id": view.id, "seq": seq.get(view.id), "action": view.action,
-                      "result": "match" if m else ("unknown" if m is None else "no")})
-        if m is None and view.action in flowmatch.TERMINAL:
-            notes.append("uncertain_rule")
-        if m and view.action in flowmatch.TERMINAL and not view.limited:
-            decision = {"rule_id": view.id, "seq": seq.get(view.id), "action": view.action}
-            break
-    if decision is None:
-        if chain == "FORWARD" and dnat and dnat["action"] == "DNAT":
-            decision = {"auto": "dnat_companion", "action": "ACCEPT"}
-        else:
-            # FORWARD and INPUT both end with the engine's implicit deny
-            # (module chains, before MADMIN_INPUT, may have accepted first)
-            decision = {"auto": "implicit_deny", "action": "DROP"}
-    snat = None
-    if chain == "FORWARD" and decision["action"] == "ACCEPT":
-        snat = await _trace_snat(session, flow, ttopo, decision)
-    return {
-        "chain": chain,
-        "in_interface": ttopo.dev_for(data.source),
-        "out_interface": ttopo.dev_for(reply_src) if chain == "FORWARD" else None,
-        "dnat": dnat, "nat_exception": nat_exception, "steps": steps, "decision": decision, "snat": snat,
-        "notes": sorted(set(notes)),
-    }
+        packet["oif"] = data.out_interface
+    try:
+        res = await get_client().call("firewall_trace", {"ruleset": ruleset, "packet": packet}, timeout=30.0)
+    except MadmindUnavailable as e:
+        raise HTTPException(status_code=503, detail=f"madmind non raggiungibile: {e.message}")
+    except MadmindError as e:
+        logger.error(f"madmind trace failed: {e}")
+        raise HTTPException(status_code=500, detail=f"Simulazione non riuscita: {e.message}")
+    return await _trace_view(session, res, data.source)
 
 
 _PROTO_NAMES = {1: "icmp", 6: "tcp", 17: "udp"}

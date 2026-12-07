@@ -290,7 +290,7 @@ Il pulsante **Versioni** mostra ogni configurazione applicata, numerata, con aut
 
 ### Simula pacchetto
 
-Indica quale regola decide una nuova connessione. Inserire protocollo, IP sorgente e destinazione, porta ed eventualmente le interfacce (altrimenti dedotte dalla tabella di routing). Il risultato mostra l'eventuale port forward applicato, la catena, ogni regola valutata con l'esito, la regola che decide e, per il traffico consentito in uscita, l'indirizzo con cui esce. Le catene dei moduli non sono simulate.
+Indica quale regola decide una nuova connessione. Inserire protocollo, IP sorgente e destinazione, porta ed eventualmente le interfacce (altrimenti dedotte dalla tabella di routing). Il risultato mostra l'eventuale port forward applicato, la catena, ogni regola valutata con l'esito, la regola che decide e, per il traffico consentito in uscita, l'indirizzo con cui esce. La simulazione è fatta da madmind sul ruleset completo, catene dei moduli comprese (VPN, IPsec, DNS: indicate come "catena modulo"); una regola con condizioni non valutabili (es. limite di frequenza) viene segnalata e saltata, e se è lei a decidere l'esito è *incerto* (giallo).
 
 ### Anteprima ruleset
 

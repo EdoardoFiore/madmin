@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod firewall;
 pub mod sessions;
+pub mod trace;
 
 /// Version of this protocol. A client speaking another one is refused at hello.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -77,6 +78,8 @@ pub enum Call {
     SessionsSelect(sessions::SessionsSelect),
     /// Close the named connections.
     SessionsClose(sessions::SessionsClose),
+    /// Which rules a new connection meets in the given ruleset ([`trace`]).
+    FirewallTrace(trace::FirewallTrace),
     /// What is loaded, since when, how often it was put back.
     FirewallStatus,
 }
@@ -303,6 +306,7 @@ pub fn schema() -> serde_json::Value {
             "sessions_list": schemars::schema_for!(sessions::SessionsListReply),
             "sessions_select": schemars::schema_for!(sessions::SessionsSelectReply),
             "sessions_close": schemars::schema_for!(sessions::SessionsCloseReply),
+            "firewall_trace": schemars::schema_for!(trace::TraceReply),
         },
     })
 }

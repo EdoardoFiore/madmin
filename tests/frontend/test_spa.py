@@ -167,6 +167,22 @@ def test_advanced_actions_in_menus(app, errors):
     assert not errors, errors
 
 
+def test_tracer_panel(app, errors):
+    """2.18.0: Simula pacchetto runs madmind's evaluation (loopback here)."""
+    app.goto(BASE + "/#firewall/advanced")
+    app.click("#fw-tools-menu")
+    app.click("#fw-open-trace")
+    app.wait_for_selector("#tr-form")
+    app.fill("#tr-src", "127.0.0.1")
+    app.fill("#tr-dst", "127.0.0.1")
+    app.fill("#tr-port", "5432")
+    app.click("#tr-form button[type=submit]")
+    app.wait_for_selector("#tr-result .alert", timeout=20000)
+    assert app.is_visible("#tr-result .alert-success"), app.text_content("#tr-result")
+    assert "ACCEPT" in app.text_content("#tr-result .alert")
+    assert not errors, errors
+
+
 def test_sessions_panel(app, errors):
     """2.15.0: the open connections, judged by madmind (the panel's own one
     among them, marked as the client's and without a close button)."""
