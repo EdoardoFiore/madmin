@@ -3,11 +3,11 @@ IPsec VPN Module - API Router
 
 FastAPI endpoints for IPsec tunnel management.
 """
+import asyncio
 import logging
 from datetime import datetime
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.concurrency import run_in_threadpool
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete
@@ -25,7 +25,8 @@ from .models import (
     IpsecFirewallRuleCreate, IpsecFirewallRuleRead, IpsecFirewallRuleUpdate,
     IpsecChildSaFirewallPolicyUpdate, IpsecFirewallRulesOrderUpdate,
 )
-from .service import strongswan_service
+from .service import strongswan_service, conn_name
+from . import sync
 from . import tasks
 from core.timeutil import utcnow
 
@@ -55,8 +56,8 @@ async def list_tunnels(
     tunnels = result.scalars().all()
     
     
-    # Get active Child SA names for status
-    active_child_sas = await run_in_threadpool(strongswan_service.get_active_child_sas)
+    # Installed Child SAs, by (connection, name): names are unique per tunnel only
+    installed = sync.installed_children(await sync.status()) if tunnels else set()
     
     response = []
     for tunnel in tunnels:
@@ -65,7 +66,7 @@ async def list_tunnels(
         for child in tunnel.child_sas:
             child_read = IpsecChildSaRead(
                 **child.model_dump(),
-                is_up=(child.name in active_child_sas)
+                is_up=((conn_name(tunnel.id), child.name) in installed)
             )
             child_sas_read.append(child_read)
             
@@ -100,35 +101,10 @@ async def create_tunnel(
     await db.flush()
     await db.refresh(tunnel)
     
-    # Generate and save configuration
-    config = strongswan_service.generate_tunnel_config(
-        tunnel_id=tunnel.id,
-        name=tunnel.name,
-        ike_version=tunnel.ike_version,
-        mode=tunnel.mode,
-        local_address=tunnel.local_address,
-        remote_address=tunnel.remote_address,
-        local_id=tunnel.local_id,
-        remote_id=tunnel.remote_id,
-        auth_method=tunnel.auth_method,
-        ike_proposal=tunnel.ike_proposal,
-        ike_lifetime=tunnel.ike_lifetime,
-        dpd_action=tunnel.dpd_action,
-        dpd_delay=tunnel.dpd_delay,
-        nat_traversal=tunnel.nat_traversal,
-        child_sas=[]  # No Child SAs yet
-    )
-    await run_in_threadpool(strongswan_service.sync_tunnel_config, tunnel, config)
-    
-    # Update secrets if PSK
-    if tunnel.auth_method == "psk" and tunnel.psk:
-        await _update_all_secrets(db)
-    
-    # Reload swanctl
-    await run_in_threadpool(strongswan_service.load_all_connections)
-    
     await db.commit()
-    
+    # Loaded once it has a Child SA (a connection without one carries nothing)
+    await _sync(db)
+
     logger.info(f"Created IPsec tunnel: {tunnel.name}")
     
     return IpsecTunnelRead(
@@ -208,47 +184,8 @@ async def update_tunnel(
     if data.name and data.name != old_name:
         logger.info(f"Renamed IPsec tunnel {old_name} -> {tunnel.name}")
     
-    # Regenerate configuration
-    child_sas_data = [
-        {
-            "name": c.name,
-            "local_ts": c.local_ts,
-            "remote_ts": c.remote_ts,
-            "esp_proposal": c.esp_proposal,
-            "esp_lifetime": c.esp_lifetime,
-            "start_action": c.start_action,
-            "close_action": c.close_action,
-        }
-        for c in tunnel.child_sas if c.enabled
-    ]
-    
-    config = strongswan_service.generate_tunnel_config(
-        tunnel_id=tunnel.id,
-        name=tunnel.name,
-        ike_version=tunnel.ike_version,
-        mode=tunnel.mode,
-        local_address=tunnel.local_address,
-        remote_address=tunnel.remote_address,
-        local_id=tunnel.local_id,
-        remote_id=tunnel.remote_id,
-        auth_method=tunnel.auth_method,
-        ike_proposal=tunnel.ike_proposal,
-        ike_lifetime=tunnel.ike_lifetime,
-        dpd_action=tunnel.dpd_action,
-        dpd_delay=tunnel.dpd_delay,
-        nat_traversal=tunnel.nat_traversal,
-        child_sas=child_sas_data
-    )
-    await run_in_threadpool(strongswan_service.sync_tunnel_config, tunnel, config)
-    
-    # Update secrets
-    if tunnel.auth_method == "psk":
-        await _update_all_secrets(db)
-    
-    # Reload
-    await run_in_threadpool(strongswan_service.load_all_connections)
-
     await db.commit()
+    await _sync(db)
     await db.refresh(tunnel)
     
     logger.info(f"Updated IPsec tunnel: {tunnel.name}")
@@ -276,14 +213,6 @@ async def delete_tunnel(
     
     tunnel_name = tunnel.name
 
-    # Terminate the SA, then unload the connection: terminating alone leaves the
-    # connection loaded in charon, which would keep answering the peer.
-    await run_in_threadpool(strongswan_service.terminate_tunnel, tunnel.id)
-    await run_in_threadpool(strongswan_service.unload_connection, tunnel.id)
-    
-    # Remove config file
-    await run_in_threadpool(strongswan_service.delete_tunnel_config, tunnel.id)
-
     # Delete traffic stats first (to avoid FK constraint violation)
     from modules.strongswan.models import IpsecTrafficStats
     await db.execute(
@@ -294,15 +223,9 @@ async def delete_tunnel(
     await db.delete(tunnel)
     await db.commit()
     
-    # Update secrets
-    await _update_all_secrets(db)
-    
-    # Reload
-    await run_in_threadpool(strongswan_service.load_all_connections)
+    # madmind terminates its SAs and unloads the connection (no longer in the set)
+    await _sync(db)
 
-    # Safety net: config files this tunnel (or an earlier version) left behind
-    await strongswan_service.prune_orphan_configs(db)
-    
     logger.info(f"Deleted IPsec tunnel: {tunnel_name}")
     
     return {"status": "deleted", "name": tunnel_name}
@@ -329,7 +252,7 @@ async def start_tunnel(
     tunnel.enabled = True
     await db.commit()
 
-    # Generate config, load and initiate (shared with on_startup restore hook)
+    # Load (through madmind) and initiate, as the watchdog and on_startup do
     success = await strongswan_service.bring_tunnel_up(tunnel, db)
 
     if success:
@@ -356,20 +279,18 @@ async def stop_tunnel(
     if not tunnel:
         raise HTTPException(status_code=404, detail="Tunnel not found")
     
-    # 1. Terminate active SA
-    await run_in_threadpool(strongswan_service.terminate_tunnel, tunnel.id)
-    
-    # 2. Unload connection from runtime (prevents auto-response)
-    await run_in_threadpool(strongswan_service.unload_connection, tunnel.id)
-    
-    # 3. Delete config file (prevents loading on restart)
-    await run_in_threadpool(strongswan_service.delete_tunnel_config, tunnel.id)
-    
-    # 4. Update DB
     tunnel.enabled = False
     tunnel.status = "disconnected"
     await db.commit()
-    
+    # Out of the set: madmind terminates the SAs and unloads the connection,
+    # so charon stops answering the peer
+    try:
+        reply = await sync.apply(db)
+    except sync.IpsecSyncError as e:
+        raise HTTPException(status_code=503, detail=f"madmind: {e}")
+    if conn_name(tunnel.id) in (await sync.status()).get("loaded", []):
+        raise HTTPException(status_code=500, detail=sync.failed(reply, tunnel.id) or "Connessione ancora caricata")
+
     return {"status": "terminated", "name": tunnel.name}
 
 
@@ -388,7 +309,7 @@ async def get_tunnel_status(
     if not tunnel:
         raise HTTPException(status_code=404, detail="Tunnel not found")
     
-    status = await run_in_threadpool(strongswan_service.get_tunnel_status, tunnel.id)
+    status = await strongswan_service.get_tunnel_status(tunnel.id)
 
     # Update DB status based on VICI state
     if status["ike_state"] == "ESTABLISHED":
@@ -421,9 +342,9 @@ async def get_tunnel_logs(
     if not tunnel:
         raise HTTPException(status_code=404, detail="Tunnel not found")
     
-    logs_data = await run_in_threadpool(
-        strongswan_service.get_tunnel_logs, 
-        tunnel.name, 
+    logs_data = await asyncio.to_thread(
+        strongswan_service.get_tunnel_logs,
+        tunnel.id,
         lines,
         tunnel.remote_address
     )
@@ -515,60 +436,9 @@ async def create_child_sa(
     await db.flush()
     await db.refresh(child)
     
-    # Regenerate tunnel config with new child
-    all_children = tunnel.child_sas + [child]
-    child_sas_data = [
-        {
-            "name": c.name,
-            "local_ts": c.local_ts,
-            "remote_ts": c.remote_ts,
-            "esp_proposal": c.esp_proposal,
-            "esp_lifetime": c.esp_lifetime,
-            "start_action": c.start_action,
-            "close_action": c.close_action,
-        }
-        for c in all_children if c.enabled
-    ]
-    
-    config = strongswan_service.generate_tunnel_config(
-        tunnel_id=tunnel.id,
-        name=tunnel.name,
-        ike_version=tunnel.ike_version,
-        mode=tunnel.mode,
-        local_address=tunnel.local_address,
-        remote_address=tunnel.remote_address,
-        local_id=tunnel.local_id,
-        remote_id=tunnel.remote_id,
-        auth_method=tunnel.auth_method,
-        ike_proposal=tunnel.ike_proposal,
-        ike_lifetime=tunnel.ike_lifetime,
-        dpd_action=tunnel.dpd_action,
-        dpd_delay=tunnel.dpd_delay,
-        nat_traversal=tunnel.nat_traversal,
-        child_sas=child_sas_data
-    )
-    await run_in_threadpool(strongswan_service.sync_tunnel_config, tunnel, config)
-    
-    # Load only this tunnel's connection (leaves other tunnels untouched)
-    await run_in_threadpool(
-        strongswan_service.load_single_connection,
-        tunnel.id,
-        ike_version=tunnel.ike_version,
-        mode=tunnel.mode,
-        local_address=tunnel.local_address,
-        remote_address=tunnel.remote_address,
-        local_id=tunnel.local_id,
-        remote_id=tunnel.remote_id,
-        auth_method=tunnel.auth_method,
-        ike_proposal=tunnel.ike_proposal,
-        ike_lifetime=tunnel.ike_lifetime,
-        dpd_action=tunnel.dpd_action,
-        dpd_delay=tunnel.dpd_delay,
-        nat_traversal=tunnel.nat_traversal,
-        child_sas=child_sas_data,
-    )
-
     await db.commit()
+    # The tunnel's connection again, with the new child (others untouched)
+    await _sync(db)
 
     logger.info(f"Created Child SA {child.name} for tunnel {tunnel.name}")
     
@@ -599,67 +469,8 @@ async def update_child_sa(
     for key, value in update_data.items():
         setattr(child, key, value)
     
-    # Get tunnel for regeneration
-    result = await db.execute(
-        select(IpsecTunnel)
-        .options(selectinload(IpsecTunnel.child_sas))
-        .where(IpsecTunnel.id == tunnel_id)
-    )
-    tunnel = result.scalar_one_or_none()
-    
-    # Regenerate config
-    child_sas_data = [
-        {
-            "name": c.name,
-            "local_ts": c.local_ts,
-            "remote_ts": c.remote_ts,
-            "esp_proposal": c.esp_proposal,
-            "esp_lifetime": c.esp_lifetime,
-            "start_action": c.start_action,
-            "close_action": c.close_action,
-        }
-        for c in tunnel.child_sas if c.enabled
-    ]
-    
-    config = strongswan_service.generate_tunnel_config(
-        tunnel_id=tunnel.id,
-        name=tunnel.name,
-        ike_version=tunnel.ike_version,
-        mode=tunnel.mode,
-        local_address=tunnel.local_address,
-        remote_address=tunnel.remote_address,
-        local_id=tunnel.local_id,
-        remote_id=tunnel.remote_id,
-        auth_method=tunnel.auth_method,
-        ike_proposal=tunnel.ike_proposal,
-        ike_lifetime=tunnel.ike_lifetime,
-        dpd_action=tunnel.dpd_action,
-        dpd_delay=tunnel.dpd_delay,
-        nat_traversal=tunnel.nat_traversal,
-        child_sas=child_sas_data
-    )
-    await run_in_threadpool(strongswan_service.sync_tunnel_config, tunnel, config)
-
-    # Load only this tunnel's connection (leaves other tunnels untouched)
-    await run_in_threadpool(
-        strongswan_service.load_single_connection,
-        tunnel.id,
-        ike_version=tunnel.ike_version,
-        mode=tunnel.mode,
-        local_address=tunnel.local_address,
-        remote_address=tunnel.remote_address,
-        local_id=tunnel.local_id,
-        remote_id=tunnel.remote_id,
-        auth_method=tunnel.auth_method,
-        ike_proposal=tunnel.ike_proposal,
-        ike_lifetime=tunnel.ike_lifetime,
-        dpd_action=tunnel.dpd_action,
-        dpd_delay=tunnel.dpd_delay,
-        nat_traversal=tunnel.nat_traversal,
-        child_sas=child_sas_data,
-    )
-
     await db.commit()
+    await _sync(db)
     await db.refresh(child)
 
     logger.info(f"Updated Child SA {child.name}")
@@ -686,79 +497,14 @@ async def delete_child_sa(
     if not child:
         raise HTTPException(status_code=404, detail="Child SA not found")
     
-    tunnel = child.tunnel
     child_name = child.name
     
     # 1. Delete child from DB
     await db.delete(child)
     await db.commit()
     
-    # 2. Handle remaining children tasks (Config)
-    if tunnel:
-        # Fetch remaining children
-        remaining_result = await db.execute(
-            select(IpsecChildSa)
-            .where(IpsecChildSa.tunnel_id == tunnel.id)
-            .order_by(IpsecChildSa.name)
-            .options(selectinload(IpsecChildSa.firewall_rules))
-        )
-        remaining_children = remaining_result.scalars().all()
-        
-        # Regenerate config
-        child_sas_data = [
-            {
-                "name": c.name,
-                "local_ts": c.local_ts,
-                "remote_ts": c.remote_ts,
-                "esp_proposal": c.esp_proposal,
-                "esp_lifetime": c.esp_lifetime,
-                "start_action": c.start_action,
-                "close_action": c.close_action,
-            }
-            for c in remaining_children if c.enabled
-        ]
-        
-        config = strongswan_service.generate_tunnel_config(
-            tunnel_id=tunnel.id,
-            name=tunnel.name,
-            ike_version=tunnel.ike_version,
-            mode=tunnel.mode,
-            local_address=tunnel.local_address,
-            remote_address=tunnel.remote_address,
-            local_id=tunnel.local_id,
-            remote_id=tunnel.remote_id,
-            auth_method=tunnel.auth_method,
-            ike_proposal=tunnel.ike_proposal,
-            ike_lifetime=tunnel.ike_lifetime,
-            dpd_action=tunnel.dpd_action,
-            dpd_delay=tunnel.dpd_delay,
-            nat_traversal=tunnel.nat_traversal,
-            child_sas=child_sas_data
-        )
-        await run_in_threadpool(strongswan_service.sync_tunnel_config, tunnel, config)
-
-        # Load only this tunnel's connection (leaves other tunnels untouched)
-        await run_in_threadpool(
-            strongswan_service.load_single_connection,
-            tunnel.id,
-            ike_version=tunnel.ike_version,
-            mode=tunnel.mode,
-            local_address=tunnel.local_address,
-            remote_address=tunnel.remote_address,
-            local_id=tunnel.local_id,
-            remote_id=tunnel.remote_id,
-            auth_method=tunnel.auth_method,
-            ike_proposal=tunnel.ike_proposal,
-            ike_lifetime=tunnel.ike_lifetime,
-            dpd_action=tunnel.dpd_action,
-            dpd_delay=tunnel.dpd_delay,
-            nat_traversal=tunnel.nat_traversal,
-            child_sas=child_sas_data,
-        )
-
-    await db.commit()
-
-    await strongswan_service.prune_orphan_configs(db)
+    # The connection without it (or unloaded, when it was the last one)
+    await _sync(db)
 
     logger.info(f"Deleted Child SA {child_name}")
     
@@ -783,14 +529,10 @@ async def start_child_sa(
     if not child:
         raise HTTPException(status_code=404, detail="Child SA not found")
         
-    success = await run_in_threadpool(
-        strongswan_service.initiate_child_sa, 
-        child.tunnel.id, 
-        child.name
-    )
-    
+    success, reason = await sync.initiate(child.tunnel_id, child.name)
+
     if not success:
-        raise HTTPException(status_code=500, detail="Failed to initiate Child SA")
+        raise HTTPException(status_code=500, detail=reason or "Failed to initiate Child SA")
         
     return {"status": "started", "name": child.name}
 
@@ -813,11 +555,7 @@ async def stop_child_sa(
     if not child:
         raise HTTPException(status_code=404, detail="Child SA not found")
         
-    success = await run_in_threadpool(
-        strongswan_service.terminate_child_sa, 
-        child.tunnel.id, 
-        child.name
-    )
+    success = await sync.terminate(child.tunnel_id, child.name)
     
     if not success:
         raise HTTPException(status_code=500, detail="Failed to terminate Child SA")
@@ -1035,12 +773,11 @@ async def update_default_policy(
     return {"status": "updated", "policy_in": child.firewall_policy_in, "policy_out": child.firewall_policy_out}
 
 
-async def _update_all_secrets(db: AsyncSession):
-    """Regenerate secrets file with all tunnels' PSKs."""
-    result = await db.execute(
-        select(IpsecTunnel).where(IpsecTunnel.auth_method == "psk")
-    )
-    tunnels = result.scalars().all()
-
-    secrets_entries = strongswan_service.secrets_entries_for(tunnels)
-    await run_in_threadpool(strongswan_service.update_secrets_file, secrets_entries)
+async def _sync(db: AsyncSession) -> None:
+    """The whole set to madmind after a change. The change is saved either
+    way: a tunnel left out is logged (sync.apply) and madmind keeps the last
+    set it took."""
+    try:
+        await sync.apply(db)
+    except sync.IpsecSyncError as e:
+        logger.error(f"IPsec: connections not sent to madmind: {e}")

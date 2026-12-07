@@ -17,7 +17,8 @@ TimeoutStopSec=15
 RuntimeDirectory=madmind
 RuntimeDirectoryMode=0750
 # Boot copy of the firewall (firewall.nft), loaded by madmin-firewall-boot;
-# the WireGuard set (wireguard.json, 0600: it holds the private keys)
+# the WireGuard set (wireguard.json) and the IPsec set (ipsec.json), 0600:
+# they hold the private and pre-shared keys
 StateDirectory=madmind
 StateDirectoryMode=0700
 Environment=RUST_LOG=info
@@ -26,7 +27,8 @@ Environment=RUST_LOG=info
 # firewall (nft over netlink, CAP_NET_ADMIN). Each phase opens only what it
 # needs. WireGuard (2.20.0): links, keys and routes over netlink (the kernel
 # loads the module itself), DNS through resolvectl (D-Bus, AF_UNIX), and the
-# one sysctl wg-quick sets for a tunnel taking the default route.
+# one sysctl wg-quick sets for a tunnel taking the default route. IPsec
+# (2.21.0): charon's VICI socket (/run/charon.vici, AF_UNIX, owned by root).
 User=root
 NoNewPrivileges=yes
 ProtectSystem=strict

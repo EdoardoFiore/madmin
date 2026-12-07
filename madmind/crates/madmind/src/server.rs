@@ -14,6 +14,7 @@ use madmind_api::{
 };
 
 use crate::firewall::{Firewall, FwError};
+use crate::ipsec::Ipsec;
 use crate::sessions::{self, SessError};
 use crate::wg::Wg;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -40,19 +41,25 @@ impl Access {
     }
 }
 
+/// The VPN subsystems.
+pub struct Vpn {
+    pub wg: Arc<Wg>,
+    pub ipsec: Arc<Ipsec>,
+}
+
 pub struct Server {
     listener: UnixListener,
     path: PathBuf,
     access: Arc<Access>,
     firewall: Arc<Firewall>,
-    wg: Arc<Wg>,
+    vpn: Arc<Vpn>,
     started: Instant,
 }
 
 impl Server {
     /// Bind the socket, replacing a stale one. Mode 0660: the group is the
     /// directory's (systemd's RuntimeDirectory), the peer check decides.
-    pub fn bind(path: &Path, access: Access, firewall: Arc<Firewall>, wg: Arc<Wg>) -> Result<Self> {
+    pub fn bind(path: &Path, access: Access, firewall: Arc<Firewall>, vpn: Vpn) -> Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
@@ -64,7 +71,14 @@ impl Server {
         let listener = UnixListener::bind(path).with_context(|| format!("binding {}", path.display()))?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))
             .with_context(|| format!("chmod {}", path.display()))?;
-        Ok(Self { listener, path: path.to_path_buf(), access: Arc::new(access), firewall, wg, started: Instant::now() })
+        Ok(Self {
+            listener,
+            path: path.to_path_buf(),
+            access: Arc::new(access),
+            firewall,
+            vpn: Arc::new(vpn),
+            started: Instant::now(),
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -87,10 +101,10 @@ impl Server {
                     let Ok(permit) = slots.clone().acquire_owned().await else { break };
                     let access = self.access.clone();
                     let firewall = self.firewall.clone();
-                    let wg = self.wg.clone();
+                    let vpn = self.vpn.clone();
                     let started = self.started;
                     tokio::spawn(async move {
-                        if let Err(e) = serve(stream, &access, &firewall, &wg, started).await {
+                        if let Err(e) = serve(stream, &access, &firewall, &vpn, started).await {
                             debug!("connection closed: {e:#}");
                         }
                         drop(permit);
@@ -103,7 +117,7 @@ impl Server {
     }
 }
 
-async fn serve(stream: UnixStream, access: &Access, firewall: &Firewall, wg: &Wg, started: Instant) -> Result<()> {
+async fn serve(stream: UnixStream, access: &Access, firewall: &Firewall, vpn: &Vpn, started: Instant) -> Result<()> {
     let cred = stream.peer_cred().context("peer credentials")?;
     let (uid, gid) = (cred.uid(), cred.gid());
     if !access.allows(uid, gid) {
@@ -129,7 +143,9 @@ async fn serve(stream: UnixStream, access: &Access, firewall: &Firewall, wg: &Wg
                 return Ok(());
             }
             Some(LineRead::Line) => match std::str::from_utf8(&line) {
-                Ok(text) => handle(text.trim_end_matches(['\r', '\n']), &mut greeted, uid, firewall, wg, started).await,
+                Ok(text) => {
+                    handle(text.trim_end_matches(['\r', '\n']), &mut greeted, uid, firewall, vpn, started).await
+                }
                 Err(_) => Response::err(0, ErrorCode::BadRequest, "not UTF-8"),
             },
         };
@@ -174,7 +190,14 @@ async fn send<W: AsyncWriteExt + Unpin>(write: &mut W, response: &Response) -> R
     Ok(())
 }
 
-async fn handle(text: &str, greeted: &mut bool, uid: u32, firewall: &Firewall, wg: &Wg, started: Instant) -> Response {
+async fn handle(
+    text: &str,
+    greeted: &mut bool,
+    uid: u32,
+    firewall: &Firewall,
+    vpn: &Vpn,
+    started: Instant,
+) -> Response {
     let request = match parse_request(text) {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -253,19 +276,39 @@ async fn handle(text: &str, greeted: &mut bool, uid: u32, firewall: &Firewall, w
         },
         Call::WgApply(req) => match req.check() {
             Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
-            Ok(()) => match wg.apply(req).await {
+            Ok(()) => match vpn.wg.apply(req).await {
                 Ok(reply) => Response::ok(request.id, &reply),
                 Err(e) => Response::err(request.id, ErrorCode::Failed, e),
             },
         },
-        Call::WgStatus => match wg.status().await {
+        Call::WgStatus => match vpn.wg.status().await {
             Ok(reply) => Response::ok(request.id, &reply),
             Err(e) => Response::err(request.id, ErrorCode::Failed, e),
         },
+        Call::IpsecApply(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => match vpn.ipsec.apply(req).await {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+            },
+        },
+        Call::IpsecInitiate(ctl) => ipsec_control(&vpn.ipsec, request.id, "initiate", ctl).await,
+        Call::IpsecTerminate(ctl) => ipsec_control(&vpn.ipsec, request.id, "terminate", ctl).await,
+        Call::IpsecStatus => Response::ok(request.id, &vpn.ipsec.status().await),
         Call::SessionsClose(req) => match sessions::close(req).await {
             Ok(reply) => Response::ok(request.id, &reply),
             Err(e) => sess_err(request.id, e),
         },
+    }
+}
+
+async fn ipsec_control(ipsec: &Ipsec, id: u64, cmd: &'static str, ctl: madmind_api::ipsec::IpsecControl) -> Response {
+    if let Err(e) = ctl.check() {
+        return Response::err(id, ErrorCode::Invalid, e);
+    }
+    match ipsec.control(cmd, ctl).await {
+        Ok(reply) => Response::ok(id, &reply),
+        Err(e) => Response::err(id, ErrorCode::Failed, e),
     }
 }
 
@@ -310,8 +353,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
         let path = dir.path().join("m.sock");
         let firewall = Arc::new(Firewall::new(dir.path().join("no-nft"), dir.path().join("firewall.nft")));
-        let wg = Arc::new(Wg::new(dir.path().join("wireguard.json")));
-        let server = Server::bind(&path, access, firewall, wg).unwrap_or_else(|e| panic!("bind: {e}"));
+        let vpn = Vpn {
+            wg: Arc::new(Wg::new(dir.path().join("wireguard.json"))),
+            ipsec: Arc::new(Ipsec::new(dir.path().join("ipsec.json"), dir.path().join("charon.vici"))),
+        };
+        let server = Server::bind(&path, access, firewall, vpn).unwrap_or_else(|e| panic!("bind: {e}"));
         let (tx, rx) = watch::channel(false);
         tokio::spawn(server.run(rx));
         (dir, path, tx)

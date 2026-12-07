@@ -20,6 +20,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub mod firewall;
+pub mod ipsec;
 pub mod sessions;
 pub mod shadow;
 pub mod trace;
@@ -88,6 +89,14 @@ pub enum Call {
     WgApply(wireguard::WgApply),
     /// The WireGuard interfaces madmind manages, with their peers.
     WgStatus,
+    /// Bring madmind's IPsec connections in charon to the given set ([`ipsec`]).
+    IpsecApply(ipsec::IpsecApply),
+    /// Initiate an IKE SA of madmind's, or one of its Child SAs.
+    IpsecInitiate(ipsec::IpsecControl),
+    /// Terminate an IKE SA of madmind's, or one of its Child SAs.
+    IpsecTerminate(ipsec::IpsecControl),
+    /// The SAs of madmind's connections.
+    IpsecStatus,
     /// What is loaded, since when, how often it was put back.
     FirewallStatus,
 }
@@ -318,6 +327,10 @@ pub fn schema() -> serde_json::Value {
             "firewall_shadow": schemars::schema_for!(shadow::ShadowReply),
             "wg_apply": schemars::schema_for!(wireguard::WgApplyReply),
             "wg_status": schemars::schema_for!(wireguard::WgStatusReply),
+            "ipsec_apply": schemars::schema_for!(ipsec::IpsecApplyReply),
+            "ipsec_initiate": schemars::schema_for!(ipsec::IpsecControlReply),
+            "ipsec_terminate": schemars::schema_for!(ipsec::IpsecControlReply),
+            "ipsec_status": schemars::schema_for!(ipsec::IpsecStatusReply),
         },
     })
 }

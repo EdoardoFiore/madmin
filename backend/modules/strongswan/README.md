@@ -15,7 +15,7 @@ Site-to-Site IPsec VPN management with strongSwan, IKEv1/IKEv2 support, per-Chil
 ## Requirements
 
 - Debian/Ubuntu Linux server
-- strongSwan with swanctl (modern configuration)
+- strongSwan (charon), connections loaded over VICI by madmind
 - MADMIN core
 
 ## Installation
@@ -84,12 +84,19 @@ Each Child SA has its own firewall with separate Inbound and Outbound policies:
 2. Go to the **Statistiche** tab
 3. View real-time traffic graphs with period selection (1h, 6h, 24h, 7d)
 
-## Configuration Files
+## Connections (MADMIN 2.21.0)
 
-The module generates configuration files in `/etc/swanctl/conf.d/`:
+No configuration file is written. `sync.py` builds the desired connections
+from the database (enabled tunnels with at least one enabled Child SA, every
+value checked again) and sends them to madmind (`ipsec_apply`), which loads
+them and their pre-shared keys into charon over VICI (`/run/charon.vici`) and
+unloads the `madmin_*` connections no longer wanted. madmind keeps the last
+set (`/var/lib/madmind/ipsec.json`, 0600) and loads it again whenever charon
+restarts. Initiate, terminate and status also go through madmind.
 
-- `madmin_{tunnel_name}.conf` - Tunnel configuration
-- `madmin_secrets.conf` - PSK secrets (mode 600)
+Certificates (auth `pubkey`) stay under `/etc/swanctl/x509*`, loaded by
+`strongswan.service` when charon starts. The `madmin_*.conf` files of earlier
+versions are removed once at the first start after the upgrade.
 
 ## Firewall Integration
 

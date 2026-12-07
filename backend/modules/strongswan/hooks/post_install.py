@@ -4,7 +4,7 @@ IPsec VPN Module - Post-install Hook
 Executes after module installation to configure system for strongSwan:
 1. Enable and start strongswan-swanctl service
 2. Create /etc/swanctl/conf.d directory with correct permissions
-3. Create empty secrets file with secure permissions
+3. (connections and keys: loaded by madmind over VICI, sync.py)
 4. Enable IP forwarding persistently
 """
 import subprocess
@@ -45,19 +45,8 @@ def run():
         except Exception as e:
             errors.append(f"Failed to create {dir_path}: {e}")
     
-    # 2. Create empty secrets file with secure permissions
-    logger.info("Creating secrets configuration file...")
-    secrets_file = Path("/etc/swanctl/conf.d/madmin_secrets.conf")
-    try:
-        if not secrets_file.exists():
-            atomic_write(secrets_file, "# MADMIN IPsec VPN secrets - managed by MADMIN\nsecrets {\n}\n", mode=0o600)
-            logger.info(f"Created {secrets_file} with mode 600")
-        else:
-            logger.info(f"{secrets_file} already exists")
-    except PermissionError:
-        errors.append(f"Permission denied creating {secrets_file}")
-    except Exception as e:
-        errors.append(f"Failed to create {secrets_file}: {e}")
+    # 2. Connections and pre-shared keys go to charon through madmind (VICI):
+    #    no file of MADMIN's under /etc/swanctl/conf.d
     
     # 3. Enable IP forwarding (required for IPsec routing)
     logger.info("Enabling IP forwarding...")

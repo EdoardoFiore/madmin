@@ -609,6 +609,52 @@ def _import(profile, token):
         return e.code, e.read().decode(errors="replace")
 
 
+# -- strongSwan through madmind (2.21.0) -----------------------------------
+
+def _swanctl_conns():
+    return sh("swanctl", "--list-conns", check=False).stdout
+
+
+def test_ipsec_through_madmind(token):
+    """A tunnel reaches charon over VICI through madmind (no swanctl file):
+    loaded with its Child SA once it has one, its key with it (start against
+    an unreachable peer: negotiation still running, not a load error), gone
+    from charon on stop, loaded again by madmind when charon restarts, unloaded
+    on delete."""
+    base = "/api/modules/strongswan/tunnels"
+    status, tunnel = request("POST", base, {"name": "e2evici", "remote_address": "203.0.113.77",
+                                            "psk": "e2e-vici-psk-0123456789"}, token=token)
+    assert status == 200, tunnel
+    tid = tunnel["id"]
+    try:
+        status, child = request("POST", f"{base}/{tid}/children",
+                                {"name": "lan", "local_ts": "192.168.198.0/24", "remote_ts": "10.198.0.0/24",
+                                 "start_action": "none"}, token=token)
+        assert status == 200, child
+        conns = wait_for(lambda: (c := _swanctl_conns()) and "madmin_" in c and "10.198.0.0/24" in c and c,
+                         timeout=20, what="connection loaded into charon")
+        assert "203.0.113.77" in conns, conns
+        assert not sh("sh", "-c", "ls /etc/swanctl/conf.d/madmin_* 2>/dev/null", check=False).stdout.strip()
+
+        status, out = request("POST", f"{base}/{tid}/start", token=token)
+        assert status == 200 and out["status"] in ("initiated", "established"), out
+        status, st = request("GET", f"{base}/{tid}/status", token=token)
+        assert status == 200 and st["ike_state"] in ("CONNECTING", "DISCONNECTED", "ESTABLISHED"), st
+
+        status, out = request("POST", f"{base}/{tid}/stop", token=token)
+        assert status == 200, out
+        assert "10.198.0.0/24" not in _swanctl_conns()
+
+        status, out = request("POST", f"{base}/{tid}/start", token=token)
+        assert status == 200, out
+        sh("systemctl", "restart", "strongswan")
+        wait_for(lambda: "10.198.0.0/24" in _swanctl_conns(), timeout=40,
+                 what="connection loaded again after charon restarted")
+    finally:
+        request("DELETE", f"{base}/{tid}", token=token)
+    wait_for(lambda: "10.198.0.0/24" not in _swanctl_conns(), timeout=20, what="connection unloaded")
+
+
 def test_restart_keeps_firewall():
     before = input_rules()
     restart_madmin()

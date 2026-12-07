@@ -113,6 +113,9 @@ class MockMadmindClient(MadmindClient):
         self.last_commit: Optional[dict] = None
         # WireGuard: the interfaces of the last wg_apply, by name
         self.wg: dict[str, dict] = {}
+        # IPsec: the connections of the last ipsec_apply, by name; initiated ones
+        self.ipsec: dict[str, dict] = {}
+        self.ipsec_up: set[str] = set()
 
     def _end(self, outcome: str, reason: str) -> None:
         import time
@@ -191,6 +194,31 @@ class MockMadmindClient(MadmindClient):
                             "endpoint": p.get("endpoint"), "last_handshake": 0, "rx_bytes": 0, "tx_bytes": 0}
                            for p in i.get("peers", [])]}
                 for n, i in self.wg.items()]}
+        if method == "ipsec_apply":
+            wanted = {c["name"]: c for c in (params or {}).get("connections", [])}
+            reply = {"loaded": sorted(n for n in wanted if self.ipsec.get(n) != wanted[n]),
+                     "unloaded": sorted(n for n in self.ipsec if n not in wanted),
+                     "deferred": False, "errors": []}
+            self.ipsec = wanted
+            self.ipsec_up &= set(wanted)
+            return reply
+        if method in ("ipsec_initiate", "ipsec_terminate"):
+            name = (params or {}).get("ike", "")
+            if name not in self.ipsec:
+                return {"success": False, "error": f"IKE_SA config '{name}' not found", "log": []}
+            if method == "ipsec_initiate":
+                self.ipsec_up.add(name)
+            elif not (params or {}).get("child"):
+                self.ipsec_up.discard(name)
+            return {"success": True, "log": []}
+        if method == "ipsec_status":
+            return {"charon": True, "loaded": sorted(self.ipsec), "sas": [
+                {"name": n, "uniqueid": str(i + 1), "state": "ESTABLISHED", "local_host": "", "remote_host": "",
+                 "initiator": True, "established": 0,
+                 "children": [{"name": c["name"], "uniqueid": str(i + 1), "state": "INSTALLED", "bytes_in": 0,
+                               "bytes_out": 0, "packets_in": 0, "packets_out": 0}
+                              for c in self.ipsec[n].get("children", [])]}
+                for i, n in enumerate(sorted(self.ipsec_up))]}
         if method == "firewall_status":
             return {"loaded": False, "managed": False, "applied_at": None, "repairs": 0, "last_error": None,
                     "pending_until": self.pending_until, "last_commit": self.last_commit}

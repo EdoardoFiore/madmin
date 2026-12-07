@@ -2,10 +2,9 @@
 strongSwan Module - on_disable Hook
 
 Executed when the module is deactivated:
-1. Terminate all active IPsec tunnels
-2. Remove MADMIN-managed config files (madmin_*.conf)
-3. Reload swanctl to clear in-memory state
-4. Stop strongswan service
+1. Unload MADMIN's connections and keys through madmind (empty ipsec_apply)
+2. Remove swanctl files left by versions before 2.21.0 (madmin_*.conf)
+3. Stop strongswan service
 
 Does NOT remove:
 - Certificates (/etc/swanctl/x509*, /etc/swanctl/private/)
@@ -25,23 +24,16 @@ async def run():
     """on_disable hook for strongSwan module."""
     logger.info("Running strongSwan on_disable hook")
     
-    # 1. Terminate all active tunnels
+    # 1. An empty set: madmind terminates and unloads every connection of
+    #    MADMIN's (and its keys); charon's other connections stay
     try:
-        result = subprocess.run(
-            ['swanctl', '--terminate', '--ike', '*'],
-            capture_output=True,
-            text=True, timeout=30
-        )
-        if result.returncode == 0:
-            logger.info("All tunnels terminated")
-        else:
-            logger.info(f"Tunnel termination result: {result.stderr.strip()}")
-    except FileNotFoundError:
-        logger.warning("swanctl not found, skipping tunnel termination")
+        from core.madmind.client import get_client
+        await get_client().call("ipsec_apply", {"connections": []}, timeout=120.0)
+        logger.info("IPsec connections unloaded")
     except Exception as e:
-        logger.warning(f"Failed to terminate tunnels: {e}")
-    
-    # 2. Remove MADMIN-managed config files only
+        logger.warning(f"IPsec connections not unloaded: {e}")
+
+    # 2. Leftovers of the versions that wrote swanctl files (before 2.21.0)
     conf_dir = Path("/etc/swanctl/conf.d")
     if conf_dir.exists():
         for conf_file in conf_dir.glob("madmin_*.conf"):
@@ -50,21 +42,13 @@ async def run():
                 logger.info(f"Removed {conf_file}")
             except Exception as e:
                 logger.warning(f"Failed to remove {conf_file}: {e}")
-    
-    # 3. Reload swanctl to clear in-memory connections
     try:
-        subprocess.run(
-            ['swanctl', '--load-all'],
-            capture_output=True,
-            text=True, timeout=30
-        )
-        logger.info("swanctl configuration reloaded")
-    except FileNotFoundError:
-        logger.warning("swanctl not found, skipping reload")
+        from config import get_settings
+        (Path(get_settings().data_dir) / "strongswan" / "madmind").unlink(missing_ok=True)
     except Exception as e:
-        logger.warning(f"Failed to reload swanctl: {e}")
-    
-    # 4. Stop strongswan service (don't disable — might be re-activated)
+        logger.warning(f"Migration marker not removed: {e}")
+
+    # 3. Stop strongswan service (don't disable — might be re-activated)
     try:
         subprocess.run(
             ['systemctl', 'stop', 'strongswan'],

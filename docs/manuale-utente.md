@@ -587,6 +587,7 @@ IPsec è una VPN progettata per connessioni **site-to-site** stabili e permanent
 
 - Il tunnel può essere avviato/fermato manualmente
 - La sezione **SA** (Security Associations) mostra le associazioni di sicurezza attive e le statistiche di traffico
+- Un tunnel avviato resta caricato in strongSwan anche dopo un riavvio della macchina o del servizio strongSwan, e viene ricollegato automaticamente se cade. Un tunnel senza Child SA abilitate non viene caricato (non trasporterebbe traffico).
 
 #### Firewall (sezione "Firewall" nel dettaglio tunnel)
 

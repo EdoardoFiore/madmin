@@ -6,10 +6,12 @@
 mod ct;
 mod eval;
 mod firewall;
+mod ipsec;
 mod nl;
 mod server;
 mod sessions;
 mod shadow;
+mod vici;
 mod wg;
 
 use std::path::PathBuf;
@@ -153,7 +155,17 @@ async fn serve(args: Args) -> Result<()> {
     let wg = Arc::new(wg::Wg::new(args.wg_state.clone()));
     let boot = wg.clone();
     tokio::spawn(async move { boot.start().await });
-    let server = server::Server::bind(&args.socket, args.access, fw.clone(), wg)?;
+    // IPsec: the last set loaded into charon whenever charon (re)starts
+    let ipsec = Arc::new(ipsec::Ipsec::new(PathBuf::from(ipsec::STATE_PATH), PathBuf::from(ipsec::VICI_PATH)));
+    let watcher = ipsec.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(ipsec::WATCH_INTERVAL);
+        loop {
+            tick.tick().await;
+            watcher.watch().await;
+        }
+    });
+    let server = server::Server::bind(&args.socket, args.access, fw.clone(), server::Vpn { wg, ipsec })?;
     let repairs = fw.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(firewall::REPAIR_INTERVAL);
