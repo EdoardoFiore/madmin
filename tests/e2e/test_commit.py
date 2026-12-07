@@ -131,17 +131,18 @@ def test_rollback_on_timeout(token):
     assert state["last_commit"]["reason"] == "timeout", state
 
 
-def test_backend_restart_while_pending(token):
-    """The trial belongs to madmind: a backend restart does not end it."""
-    rule = add_input(token, 9404)
+def test_restart_while_pending_rolls_back(token):
+    """madmind is PartOf madmin: restarting the service (an update does)
+    ends the trial with the confirmed ruleset, and the database follows."""
+    add_input(token, 9404)
     restart_madmin()
     token = login()
     state = commit_state(token)
-    assert state["pending"], state
-    confirm(token)
-    assert "dport 9404" in boot_copy()
-    request("DELETE", f"/api/firewall/rules/{rule['id']}", token=token)
-    confirm(token)
+    assert not state["pending"], state
+    assert state["last_commit"] == {**state["last_commit"], "outcome": "rolled_back", "reason": "restart"}, state
+    assert "dport 9404" not in listing()
+    assert "e2e-commit-9404" not in input_comments(token)
+    assert versions(token, 1)[0]["kind"] == "rollback"
 
 
 def test_change_refused_while_db_unsettled_then_allowed(token):

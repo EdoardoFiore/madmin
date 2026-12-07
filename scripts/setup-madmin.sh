@@ -740,6 +740,19 @@ if [ "$PROTECT_WAN" = "true" ]; then
     fi
 fi
 
+# The defaults and the managed LAN change access to the machine: as changes
+# made with the admin's token they are loaded on trial (commit-confirm) and
+# would be undone after FIREWALL_CONFIRM_TIMEOUT or at the next restart. The
+# installer is the one who knows they are right: confirm them.
+if [ -n "$JWT_TOKEN" ]; then
+    CONFIRM_HTTP=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
+        "http://localhost:8000/api/firewall/commit/confirm" \
+        -H "Authorization: Bearer $JWT_TOKEN")
+    if [ "$CONFIRM_HTTP" != "200" ]; then
+        log_warning "Firewall changes not confirmed (HTTP $CONFIRM_HTTP): confirm them from the banner in the UI within 2 minutes."
+    fi
+fi
+
 # If LAN provisioning enabled the DHCP module, restart the service so the module's
 # router is mounted cleanly (the isc-dhcp-server service runs regardless).
 if [ "$PROVISION_LAN" = "true" ]; then

@@ -270,7 +270,7 @@ Una modifica che può cambiare come si raggiunge la macchina (regole di **Ingres
 - **Annulla modifica**: si torna subito all'ultima configurazione confermata.
 - Nessuna conferma entro il tempo: madmind torna da solo all'ultima configurazione confermata, anche se il pannello non è più raggiungibile proprio a causa della modifica. Le regole nel database vengono riportate a quella configurazione.
 
-Più modifiche fatte durante la prova vengono confermate o annullate insieme. Le modifiche che non toccano l'accesso alla macchina (forward, NAT in uscita) sono definitive subito. Non vanno in prova il restore di un backup, le operazioni del Manager e gli aggiornamenti automatici degli oggetti FQDN/geo. Un riavvio della macchina durante la prova riparte dalla configurazione confermata.
+Più modifiche fatte durante la prova vengono confermate o annullate insieme. Le modifiche che non toccano l'accesso alla macchina (forward, NAT in uscita) sono definitive subito. Non vanno in prova il restore di un backup, le operazioni del Manager e gli aggiornamenti automatici degli oggetti FQDN/geo. Un riavvio della macchina o del servizio MADMIN (anche un aggiornamento) durante la prova riparte dalla configurazione confermata.
 
 ### Versioni
 

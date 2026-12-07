@@ -341,7 +341,8 @@ mod tests {
 
     #[test]
     fn apply_pending_params() {
-        let line = r#"{"id":5,"method":"firewall_apply_pending","params":{"ruleset":{"chains":[]},"confirm_timeout":120}}"#;
+        let line =
+            r#"{"id":5,"method":"firewall_apply_pending","params":{"ruleset":{"chains":[]},"confirm_timeout":120}}"#;
         let call = parse_request(line).map(|r| r.call);
         assert!(matches!(call, Ok(Call::FirewallApplyPending(FirewallApplyPending { confirm_timeout: 120, .. }))));
         let extra = r#"{"id":5,"method":"firewall_apply_pending","params":{"ruleset":{"chains":[]},"confirm_timeout":120,"x":1}}"#;
