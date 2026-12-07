@@ -8,6 +8,26 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.22.0] - 2026-12-07
+
+### Changed
+- OpenVPN (module 1.7.0) runs through madmind: the backend no longer writes OpenVPN configurations nor runs systemctl. madmind gets the desired instances (`ovpn_apply`), writes each server configuration and its client-config-dir, or each imported client profile and its files, from typed values (nothing the caller sends becomes a directive of its own), and starts, restarts or stops the `openvpn-server@` / `openvpn-client@` units. A file is rewritten only when its content changes; a CCD file alone (a client added or revoked) does not restart the server.
+- A running server whose configuration changed (routing, DNS, site-to-site, a client's remote LANs) or whose certificate was renewed is restarted; its clients reconnect on their own. Before, the new routes waited for a manual restart.
+- Started instances come back at boot from madmind's own copy (`/var/lib/madmind/openvpn.json`, 0600), without the backend. An imported client profile is started and kept enabled.
+- Connected clients, upstream state and traffic come from each instance's management socket through madmind (`ovpn_status`), no longer from status files.
+- A revoked client is disconnected through madmind (`ovpn_kill` on the management socket).
+- A renewed CRL no longer restarts the server: OpenVPN reloads the file when it changes.
+- Restore: the restored rows are the desired state (checked again in Python and in madmind).
+- First start after the upgrade: instances whose unit runs are marked enabled (an import did not record it), stale files the backend wrote are removed, and a running instance restarts once on the configuration madmind writes.
+- madmind unit: `ReadWritePaths=-/etc/openvpn`.
+
+### Fixed
+- The CCD file of a client carried a fixed /24 mask instead of the instance subnet's.
+- Changing the routing of a server dropped the `route` lines of the clients' remote LANs; a client with remote LANs wrote the server configuration to a path OpenVPN never reads.
+
+### Tests
+- madmind: server and client configurations, CCD files, units following the set (start, no-op, CCD only, restart on a route or a revision, stop, removal; key 0600, CCD directory 0755), management answers and socket. Unit: instances built from the rows, bad rows refused, bad clients left out, directives of an imported profile ignored, status shapes, kill. e2e: a client in a namespace connects with its profile from the API and gets its CCD address, a second client does not drop it, a revoked one is disconnected, the unit started again by madmind, stop and delete; an imported profile connected to an upstream server in a namespace.
+
 ## [2.21.0] - 2026-12-07
 
 ### Changed
