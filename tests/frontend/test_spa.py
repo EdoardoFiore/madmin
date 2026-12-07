@@ -173,6 +173,10 @@ def test_sessions_panel(app, errors):
     app.goto(BASE + "/#firewall/advanced")
     app.click("#fw-tools-menu")
     app.click("#fw-open-sessions")
+    app.wait_for_selector("#ses-count:not(:empty)", timeout=20000)
+    # the browser runs on the machine: its connections are local, hidden by default
+    assert "127.0.0.1" not in app.text_content("#ses-rows")
+    app.check("#ses-local")
     app.wait_for_selector("#ses-rows tr[data-idx]", timeout=20000)
     assert re.search(r"\d+", app.text_content("#ses-count"))
     badges = app.eval_on_selector_all("#ses-rows .badge", "els => els.map(e => e.textContent.trim())")

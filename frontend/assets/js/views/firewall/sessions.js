@@ -53,6 +53,10 @@ export function openSessions() {
                 <option value="denied">${escapeHtml(t('firewall.sessions.denied'))}</option>
                 <option value="uncertain">${escapeHtml(t('firewall.sessions.uncertain'))}</option>
             </select>
+            <label class="form-check form-switch m-0 align-self-center">
+                <input class="form-check-input" type="checkbox" id="ses-local">
+                <span class="form-check-label small">${escapeHtml(t('firewall.sessions.showLocal'))}</span>
+            </label>
             <button type="button" class="btn btn-sm btn-outline-secondary" id="ses-refresh">
                 <i class="ti ti-refresh me-1"></i>${escapeHtml(t('firewall.sessions.refresh'))}
             </button>
@@ -85,6 +89,7 @@ export function openSessions() {
     const countEl = el.querySelector('#ses-count');
     const filterEl = el.querySelector('#ses-filter');
     const decisionEl = el.querySelector('#ses-decision');
+    const localEl = el.querySelector('#ses-local');
     let data = { sessions: [], total: 0, truncated: false, client_ip: '' };
 
     async function load() {
@@ -98,6 +103,12 @@ export function openSessions() {
         render();
     }
 
+    // nginx → backend on 127.0.0.1:8000, PostgreSQL, the resolver: one per
+    // API call, lingering in TIME_WAIT; hidden unless asked for
+    function isLocal(s) {
+        return s.orig.src.startsWith('127.') && s.orig.dst.startsWith('127.');
+    }
+
     function mine(s) {
         return data.client_ip && (s.orig.src === data.client_ip || s.orig.dst === data.client_ip);
     }
@@ -106,10 +117,13 @@ export function openSessions() {
         const q = filterEl.value.trim().toLowerCase();
         const want = decisionEl.value;
         const list = data.sessions.filter(s => {
+            if (!localEl.checked && isLocal(s)) return false;
             if (want && verdictOf(s).key !== want) return false;
             return !q || connText(s).toLowerCase().includes(q);
         });
+        const hidden = localEl.checked ? 0 : data.sessions.filter(isLocal).length;
         countEl.textContent = t('firewall.sessions.count', { shown: list.length, total: data.total })
+            + (hidden ? ' · ' + t('firewall.sessions.localHidden', { n: hidden }) : '')
             + (data.truncated ? ' · ' + t('firewall.sessions.truncated', { n: data.sessions.length }) : '');
         if (!list.length) {
             rowsEl.innerHTML = `<tr><td colspan="5" class="text-muted text-center py-3">${escapeHtml(t('firewall.sessions.empty'))}</td></tr>`;
@@ -135,6 +149,7 @@ export function openSessions() {
 
     filterEl.addEventListener('input', render);
     decisionEl.addEventListener('change', render);
+    localEl.addEventListener('change', render);
     el.querySelector('#ses-refresh').addEventListener('click', load);
     el.querySelector('#ses-close-denied')?.addEventListener('click', async () => {
         await closeDeniedSessions();

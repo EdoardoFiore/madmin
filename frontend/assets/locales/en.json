@@ -595,7 +595,9 @@
             "verdict": "Verdict",
             "rule": "Rule",
             "traffic": "Traffic",
-            "afterConfirmTitle": "Close the connections no longer allowed?"
+            "afterConfirmTitle": "Close the connections no longer allowed?",
+            "showLocal": "Show local traffic",
+            "localHidden": "{n} local (127.0.0.1) hidden"
         },
         "terminateSessionsTitle": "Terminate existing connections",
         "terminateSessionsDesc": "All active sessions matching this {action} rule will be immediately terminated. This is useful mainly for newly created or repositioned rules, to force re-evaluation of already established traffic.",
