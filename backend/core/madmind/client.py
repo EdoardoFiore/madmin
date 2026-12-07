@@ -173,6 +173,8 @@ class MockMadmindClient(MadmindClient):
         if method == "firewall_trace":
             return {"hook": "input", "steps": [], "notes": ["mock"],
                     "decision": {"decision": "uncertain", "hook": "input", "chain": "input"}}
+        if method == "firewall_shadow":
+            return {"findings": []}
         if method == "firewall_status":
             return {"loaded": False, "managed": False, "applied_at": None, "repairs": 0, "last_error": None,
                     "pending_until": self.pending_until, "last_commit": self.last_commit}

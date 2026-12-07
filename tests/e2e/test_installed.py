@@ -214,6 +214,44 @@ def test_trace_loopback_and_implicit_drop(token):
     assert out["decision"] == {"auto": "loopback", "action": "ACCEPT"}, out
 
 
+def test_shadow_analysis(token):
+    """2.19.0: madmind finds the rules an earlier one makes useless, on the
+    real IR (forward groups followed): a narrower INPUT accept below a wider
+    one, and a port forward whose FORWARD companion a DROP policy decides."""
+    wan = sh("ip", "-4", "route", "show", "default").stdout.split(" dev ")[1].split()[0]
+    bodies = [
+        {"table_name": "filter", "chain": "INPUT", "action": "ACCEPT", "protocol": "tcp", "port": "9500:9510",
+         "in_interface": wan, "comment": "e2e-shadow-wide"},
+        {"table_name": "filter", "chain": "INPUT", "action": "ACCEPT", "protocol": "tcp", "port": "9505",
+         "in_interface": wan, "comment": "e2e-shadow-narrow"},
+        {"table_name": "filter", "chain": "FORWARD", "action": "DROP", "in_interface": wan,
+         "comment": "e2e-shadow-fwd-drop"},
+        {"table_name": "nat", "chain": "PREROUTING", "action": "DNAT", "protocol": "tcp", "port": "9520",
+         "in_interface": wan, "to_destination": "10.67.0.10:80", "comment": "e2e-shadow-pf"},
+    ]
+    created = {}
+    try:
+        for body in bodies:
+            status, rule = request("POST", "/api/firewall/rules", {"enabled": True, **body}, token=token)
+            assert status in (200, 201), (body["comment"], rule)
+            created[body["comment"]] = rule["id"]
+        status, rules = request("GET", "/api/firewall/rules", token=token)
+        assert status == 200, rules
+        by_id = {r["id"]: r for r in rules}
+        narrow = by_id[created["e2e-shadow-narrow"]]
+        assert narrow["shadow_kind"] == "redundant", narrow
+        assert narrow["shadowed_by"] == created["e2e-shadow-wide"], narrow
+        assert by_id[created["e2e-shadow-wide"]]["shadow_kind"] is None
+        pf = by_id[created["e2e-shadow-pf"]]
+        assert pf["forward_blocked_by"] == created["e2e-shadow-fwd-drop"], pf
+        companion = by_id[f"auto-dnat-{created['e2e-shadow-pf']}"]
+        assert companion["shadow_kind"] == "shadowed", companion
+    finally:
+        for rid in created.values():
+            request("DELETE", f"/api/firewall/rules/{rid}", token=token)
+        request("POST", "/api/firewall/apply", token=token)
+
+
 def test_nft_preview(token):
     """The real ruleset, with objects, policy NAT, a port forward with hairpin
     and a REDIRECT, compiles for nftables and nft accepts the script."""

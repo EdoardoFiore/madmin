@@ -554,7 +554,7 @@ class MachineFirewallRuleResponse(SQLModel):
     auto_generated: bool = False  # synthetic read-only row (e.g. DNAT/NAT companion)
     # filter, nat/POSTROUTING and nat/PREROUTING rules: 1-based position in
     # evaluation order within the chain (FORWARD: groups in section order),
-    # and an earlier rule that makes this one useless (see shadow.py)
+    # and an earlier rule that makes this one useless (madmind firewall_shadow, router._annotate_shadow)
     seq: Optional[int] = None
     shadowed_by: Optional[str] = None
     shadowed_by_seq: Optional[int] = None

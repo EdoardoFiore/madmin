@@ -842,13 +842,10 @@ def _implicit_deny_response(chain: str = "FORWARD") -> MachineFirewallRuleRespon
     )
 
 
-async def _annotate_sequence_and_shadow(session: AsyncSession, rules, responses) -> None:
-    """Evaluation sequence and shadowed/duplicate rules, per filter chain, nat/POSTROUTING and nat/PREROUTING."""
-    from . import shadow
-
+async def _annotate_sequence(session: AsyncSession, rules, responses) -> None:
+    """Evaluation sequence per filter chain, nat/POSTROUTING and nat/PREROUTING."""
     sections = (await session.execute(select(ForwardSection))).scalars().all()
     pos = {(x.in_interface, x.out_interface): x.position for x in sections}
-    by_id = {str(r.id): resp for r, resp in zip(rules, responses)}
     chains: dict = {}
     for r, resp in zip(rules, responses):
         if r.table_name == "filter" or (r.table_name == "nat" and r.chain in ("POSTROUTING", "PREROUTING")):
@@ -860,65 +857,78 @@ async def _annotate_sequence_and_shadow(session: AsyncSession, rules, responses)
             items.sort(key=lambda it: it[0].order)
         for i, (_, resp) in enumerate(items, start=1):
             resp.seq = i
-        for rid, info in shadow.analyze([resp for _, resp in items], nat=table == "nat",
-                                        prerouting=table == "nat" and chain == "PREROUTING").items():
-            resp = by_id[rid]
-            resp.shadowed_by = info["by"]
-            resp.shadowed_by_seq = by_id[info["by"]].seq
-            resp.shadow_kind = info["kind"]
 
 
-def _annotate_blocked_forwards(responses) -> None:
+# Rows of GET /rules by the comment their line carries in the IR (ir.py)
+_COMPANION_ROWS = {
+    ("forward", "MADMIN_AUTO_DNAT_"): "auto-dnat-",
+    ("forward", "MADMIN_AUTO_HAIRPIN_"): "auto-hairpin-fwd-",
+    ("postrouting", "MADMIN_AUTO_NAT_"): "auto-nat-",
+}
+
+
+def _finding_row(hook: str, comment: Optional[str]) -> Optional[str]:
+    rid = _comment_id(comment, "ID_")
+    if rid:
+        return rid
+    for (h, prefix), row in _COMPANION_ROWS.items():
+        if h == hook and comment and comment.startswith(prefix):
+            return row + comment[len(prefix):]
+    return None
+
+
+async def _annotate_shadow(session: AsyncSession, responses, full: bool) -> None:
     """
-    The FORWARD accepts of the port forwards (and of their hairpin) come after
-    every policy: a DROP/REJECT policy matching all of a companion's traffic
-    decides it first and the forward never works. Flag the companion row and,
-    for the main companion, the port forward itself. Same conservative
-    coverage as the shadow analysis: an earlier ACCEPT covering it, or a
-    policy that only partly overlaps it, is not reported.
+    Rules an earlier rule makes useless, as madmind finds them on the IR of
+    the current configuration (firewall_shadow: jumps, forward groups and
+    module chains followed; sets compared by name; conservative). On the rows:
+    - a rule: shadowed_by / shadow_kind (shadowed, shadowed_nat, duplicate,
+      redundant), by an earlier rule of the panel;
+    - a port forward companion a DROP/REJECT policy decides first: the
+      companion is shadowed and the port forward forward_blocked_by;
+    - a policy's NAT line an Advanced nat/POSTROUTING rule NATs differently
+      first: the policy is nat_overridden_by it (full listing only).
+    madmind unreachable: no annotation.
     """
-    from . import shadow
-    policies = sorted(
-        (r for r in responses if r.table_name == "filter" and r.chain == "FORWARD"
-         and not r.auto_generated and r.enabled and r.seq is not None),
-        key=lambda r: r.seq,
-    )
+    from core.madmind.client import MadmindError, MadmindUnavailable, get_client
+    from . import ir
+    try:
+        ruleset = await ir.build_ir(session, firewall_orchestrator)
+        res = await get_client().call("firewall_shadow", {"ruleset": ruleset}, timeout=15.0)
+    except (MadmindUnavailable, MadmindError) as e:
+        logger.warning(f"Shadow analysis unavailable: {e}")
+        return
     by_id = {r.id: r for r in responses}
-    for comp in responses:
-        if not (comp.auto_generated and comp.chain == "FORWARD"
-                and comp.id.startswith(("auto-dnat-", "auto-hairpin-fwd-"))):
+    for f in res.get("findings", []):
+        hook = f.get("hook", "")
+        row = by_id.get(_finding_row(hook, (f.get("rule") or {}).get("comment")) or "")
+        by = by_id.get(_comment_id((f.get("by") or {}).get("comment"), "ID_") or "")
+        kind = f.get("kind")
+        if row is None or by is None or row.shadow_kind:
             continue
-        for policy in policies:
-            if policy.action not in shadow.TERMINAL or not shadow.covers(policy, comp):
-                continue
-            if policy.action != "ACCEPT":
-                comp.shadowed_by, comp.shadowed_by_seq, comp.shadow_kind = policy.id, policy.seq, "shadowed"
-                owner = by_id.get(comp.id[-36:]) if comp.id.startswith("auto-dnat-") else None
-                if owner is not None:
-                    owner.forward_blocked_by, owner.forward_blocked_by_seq = policy.id, policy.seq
-            break
+        if row.id.startswith("auto-nat-"):
+            if kind == "shadowed" and full:
+                policy = by_id.get(row.id[len("auto-nat-"):])
+                if policy is not None:
+                    policy.nat_overridden_by, policy.nat_overridden_by_seq = by.id, by.seq
+            continue
+        if row.auto_generated and kind != "shadowed":
+            continue
+        row.shadowed_by, row.shadowed_by_seq, row.shadow_kind = by.id, by.seq, kind
+        if row.id.startswith("auto-dnat-"):
+            owner = by_id.get(row.id[len("auto-dnat-"):])
+            if owner is not None:
+                owner.forward_blocked_by, owner.forward_blocked_by_seq = by.id, by.seq
 
 
-def _policy_nat_decision(resp) -> tuple:
-    """A policy's NAT in shadow.nat_decision's terms (comparable to an SNAT rule)."""
-    if resp.to_source or resp.nat_pool_id:
-        return ("SNAT", resp.to_source, resp.nat_pool_id)
-    return ("MASQUERADE", None, None)
-
-
-async def _annotate_nat(rules, responses, default_if: Optional[str], full: bool) -> None:
+async def _annotate_nat(rules, responses, default_if: Optional[str]) -> None:
     """
     For every forward policy with NAT:
     - nat_via: where its NAT applies when it names no outgoing interface
       (the default-route interface: the companion carries -o <it>);
-    - nat_warning ip_not_local: its address is no longer on that interface;
-    - nat_overridden_by: an enabled nat/POSTROUTING rule of Advanced that
-      matches all of its traffic and NATs it differently. Those rules are
-      evaluated first, so the policy's NAT never applies: Standard and
-      Advanced disagree. Only with the full listing (full=True).
+    - nat_warning ip_not_local: its address is no longer on that interface.
+    An Advanced NAT rule overriding it: _annotate_shadow (nat_overridden_by).
     """
-    from types import SimpleNamespace
-    from . import shadow
     policies = [(r, resp) for r, resp in zip(rules, responses)
                 if r.table_name == "filter" and r.chain == "FORWARD" and r.policy_nat and r.action == "ACCEPT"]
     if not policies:
@@ -929,25 +939,12 @@ async def _annotate_nat(rules, responses, default_if: Optional[str], full: bool)
             addrs = await asyncio.to_thread(natpool.interface_addresses)
         except Exception:
             logger.exception("Interface addresses unavailable for the NAT check")
-    advanced = sorted((resp for r, resp in zip(rules, responses)
-                       if r.table_name == "nat" and r.chain == "POSTROUTING" and r.enabled),
-                      key=lambda x: x.order)
     for rule, resp in policies:
         out = rule.out_interface or default_if
         if not rule.out_interface:
             resp.nat_via = default_if
         if rule.to_source and addrs is not None and not natpool.nat_ip_is_local(rule.to_source, out, addrs):
             resp.nat_warning = "ip_not_local"
-        if not (full and rule.enabled):
-            continue
-        # the policy's traffic as POSTROUTING sees it
-        view = SimpleNamespace(**{**resp.model_dump(), "out_interface": out})
-        for adv in advanced:
-            if shadow.covers(adv, view):
-                if shadow.nat_decision(adv) != _policy_nat_decision(resp):
-                    resp.nat_overridden_by = adv.id
-                    resp.nat_overridden_by_seq = adv.seq
-                break
 
 
 @router.get("/rules", response_model=List[MachineFirewallRuleResponse])
@@ -963,9 +960,9 @@ async def list_rules(
     pools = {p.id: p for p in (await session.execute(select(NatPool))).scalars().all()}
     pool_names = {pid: p.name for pid, p in pools.items()}
     responses = [_rule_to_response(r, refs_map, dnat_obj_names, pool_names) for r in rules]
-    await _annotate_sequence_and_shadow(session, rules, responses)
+    await _annotate_sequence(session, rules, responses)
     default_if = await asyncio.to_thread(get_default_interface)
-    await _annotate_nat(rules, responses, default_if, full=chain is None)
+    await _annotate_nat(rules, responses, default_if)
     # Surface auto-generated DNAT forward companions on the FORWARD (filter) chain
     if chain in (None, "FORWARD"):
         dnat_rules = await firewall_orchestrator.get_enabled_dnat_rules(session)
@@ -985,7 +982,6 @@ async def list_rules(
             _auto_hairpin_forward_response(d, hairpin_fwd_targets.get(d.id)) for d in hairpin_fwd_rules
         )
         responses.append(_implicit_deny_response())
-        _annotate_blocked_forwards(responses)
     if chain in (None, "INPUT"):
         responses.append(_implicit_deny_response("INPUT"))
     for r, resp in zip(rules, responses):
@@ -1020,6 +1016,7 @@ async def list_rules(
             target = dnat_self_targets.get(r.id)
             fields = dnat_input_fields(r, target)
             responses.append(_auto_input_response(r, fields, f"→ DNAT self {target}"))
+    await _annotate_shadow(session, responses, full=chain is None)
     return responses
 
 

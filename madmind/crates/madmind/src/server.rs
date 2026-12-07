@@ -244,6 +244,10 @@ async fn handle(text: &str, greeted: &mut bool, uid: u32, firewall: &Firewall, s
                 Response::ok(request.id, &crate::eval::trace(&req.ruleset, &topo, &req.packet))
             }
         },
+        Call::FirewallShadow(req) => match req.ruleset.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e.to_string()),
+            Ok(()) => Response::ok(request.id, &crate::shadow::analyze(&req.ruleset)),
+        },
         Call::SessionsClose(req) => match sessions::close(req).await {
             Ok(reply) => Response::ok(request.id, &reply),
             Err(e) => sess_err(request.id, e),

@@ -188,6 +188,8 @@ Se una regola con NAT non indica l'interfaccia di uscita, il NAT si applica solo
 | *IP assente* | L'IP di uscita del NAT non è più configurato sull'interfaccia: le risposte non tornano |
 | *NAT sostituito (#n Advanced)* | Una regola NAT personalizzata di Avanzata, valutata prima, natta diversamente questo traffico |
 
+L'analisi è fatta da madmind sul ruleset completo, come lo valuta il kernel: anche tra gruppi diversi di Forward (es. una regola di *eth1 → qualsiasi* che copre una di *eth1 → eth0* più in basso) e tra le eccezioni gateway e le regole di Input. È prudente: gli oggetti si confrontano per nome (il contenuto di un FQDN o di una lista geo cambia da solo) e una regola con rate limit non copre mai le altre, quindi un badge mancante non garantisce che la regola sia raggiunta.
+
 Accanto a ogni regola sono mostrati il traffico totale e un grafico delle ultime 24 ore; passando sopra l'icona compaiono pacchetti e date di primo e ultimo utilizzo.
 
 In fondo all'elenco:

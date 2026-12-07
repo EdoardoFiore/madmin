@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod firewall;
 pub mod sessions;
+pub mod shadow;
 pub mod trace;
 
 /// Version of this protocol. A client speaking another one is refused at hello.
@@ -80,6 +81,8 @@ pub enum Call {
     SessionsClose(sessions::SessionsClose),
     /// Which rules a new connection meets in the given ruleset ([`trace`]).
     FirewallTrace(trace::FirewallTrace),
+    /// Rules of the given ruleset an earlier rule makes useless ([`shadow`]).
+    FirewallShadow(shadow::FirewallShadow),
     /// What is loaded, since when, how often it was put back.
     FirewallStatus,
 }
@@ -307,6 +310,7 @@ pub fn schema() -> serde_json::Value {
             "sessions_select": schemars::schema_for!(sessions::SessionsSelectReply),
             "sessions_close": schemars::schema_for!(sessions::SessionsCloseReply),
             "firewall_trace": schemars::schema_for!(trace::TraceReply),
+            "firewall_shadow": schemars::schema_for!(shadow::ShadowReply),
         },
     })
 }

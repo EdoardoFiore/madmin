@@ -8,6 +8,7 @@ mod eval;
 mod firewall;
 mod server;
 mod sessions;
+mod shadow;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
