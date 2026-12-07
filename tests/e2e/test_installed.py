@@ -615,6 +615,17 @@ def _swanctl_conns():
     return sh("swanctl", "--list-conns", check=False).stdout
 
 
+def _ipsec_start(base, tid, token):
+    """Start against a peer that never answers: charon either is still
+    negotiating when madmind stops waiting (initiated) or has already given
+    up on it ("No response from peer"); the tunnel stays enabled either way."""
+    status, out = request("POST", f"{base}/{tid}/start", token=token)
+    if status == 500:
+        assert out["detail"].startswith("No response from peer"), out
+    else:
+        assert status == 200 and out["status"] in ("initiated", "established"), out
+
+
 def test_ipsec_through_madmind(token):
     """A tunnel reaches charon over VICI through madmind (no swanctl file):
     loaded with its Child SA once it has one, its key with it (start against
@@ -636,8 +647,7 @@ def test_ipsec_through_madmind(token):
         assert "203.0.113.77" in conns, conns
         assert not sh("sh", "-c", "ls /etc/swanctl/conf.d/madmin_* 2>/dev/null", check=False).stdout.strip()
 
-        status, out = request("POST", f"{base}/{tid}/start", token=token)
-        assert status == 200 and out["status"] in ("initiated", "established"), out
+        _ipsec_start(base, tid, token)
         status, st = request("GET", f"{base}/{tid}/status", token=token)
         assert status == 200 and st["ike_state"] in ("CONNECTING", "DISCONNECTED", "ESTABLISHED"), st
 
@@ -645,8 +655,7 @@ def test_ipsec_through_madmind(token):
         assert status == 200, out
         assert "10.198.0.0/24" not in _swanctl_conns()
 
-        status, out = request("POST", f"{base}/{tid}/start", token=token)
-        assert status == 200, out
+        _ipsec_start(base, tid, token)
         sh("systemctl", "restart", "strongswan")
         wait_for(lambda: "10.198.0.0/24" in _swanctl_conns(), timeout=40,
                  what="connection loaded again after charon restarted")
