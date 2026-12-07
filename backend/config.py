@@ -107,6 +107,12 @@ class Settings(BaseSettings):
         default=120, ge=10, le=3600,
         description="Seconds to confirm a firewall change (FIREWALL_CONFIRM_TIMEOUT)",
     )
+    # Configuration versions kept (the oldest beyond are removed; one still
+    # to confirm and the last confirmed one, the rollback base, always stay)
+    config_versions_keep: int = Field(
+        default=100, ge=10, le=1000,
+        description="Configuration versions kept (CONFIG_VERSIONS_KEEP)",
+    )
 
     # Feature flags
     mock_iptables: bool = Field(

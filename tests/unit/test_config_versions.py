@@ -49,3 +49,14 @@ def test_summary_counts_and_names():
 
 def test_malformed_state_is_empty_not_an_error():
     assert diff({"firewall": "x"}, {"firewall": {"rules": "nope"}}) == {}
+
+
+def test_versions_kept_default_and_bounds():
+    import pytest
+    from pydantic import ValidationError
+
+    from config import Settings
+    from core.versions.service import keep
+    assert keep() == Settings().config_versions_keep == 100
+    with pytest.raises(ValidationError):
+        Settings(config_versions_keep=5)

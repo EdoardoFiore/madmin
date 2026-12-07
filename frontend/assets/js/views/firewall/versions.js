@@ -141,8 +141,14 @@ export function openVersions() {
             box.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
             try {
                 const v = await apiGet(`/config/versions/${number}`);
-                const parent = v.parent ? await apiGet(`/config/versions/${v.parent}`) : null;
-                box.innerHTML = diffHtml(parent?.state, v.state);
+                let parent = null;
+                if (v.parent) {
+                    // The previous version may be gone (only the latest are kept)
+                    parent = await apiGet(`/config/versions/${v.parent}`).catch(() => undefined);
+                }
+                box.innerHTML = parent === undefined
+                    ? `<div class="text-muted small">${escapeHtml(t('firewall.commit.parentPruned', { number: v.parent }))}</div>`
+                    : diffHtml(parent?.state, v.state);
             } catch (err) {
                 box.innerHTML = `<div class="text-danger small">${escapeHtml(err?.message || '')}</div>`;
             }

@@ -23,8 +23,15 @@ from core.versions.models import KINDS, STATUSES, ConfigVersion
 logger = logging.getLogger(__name__)
 
 STATE_SCHEMA = 1
-# Oldest versions beyond this are pruned (the latest is never removed)
-KEEP = 500
+
+
+def keep() -> int:
+    """Versions kept (CONFIG_VERSIONS_KEEP, default 100): the oldest beyond
+    are removed at the next record. Pending versions and the last confirmed
+    one (what a rollback goes back to) always stay."""
+    from config import get_settings
+    return get_settings().config_versions_keep
+
 # pg_advisory_xact_lock key: numbering is serialized across sessions until
 # the recording transaction ends
 _LOCK_KEY = 0x6D61646D696E5631  # "madminV1"
@@ -252,11 +259,15 @@ async def restore_state(session: AsyncSession, state: dict) -> list:
 
 
 async def _prune(session: AsyncSession, newest: int) -> None:
-    cutoff = newest - KEEP
-    if cutoff > 0:
-        await session.execute(
-            ConfigVersion.__table__.delete().where(ConfigVersion.number <= cutoff)
-        )
+    cutoff = newest - keep()
+    if cutoff <= 0:
+        return
+    base = await last_confirmed(session)
+    q = ConfigVersion.__table__.delete().where(
+        ConfigVersion.number <= cutoff, ConfigVersion.status != "pending")
+    if base is not None:
+        q = q.where(ConfigVersion.number != base.number)
+    await session.execute(q)
 
 
 async def count(session: AsyncSession) -> int:
@@ -306,7 +317,7 @@ async def import_history(session: AsyncSession, rows: Any) -> tuple[int, list]:
     imported = 0
     rows = sorted((r for r in rows if isinstance(r, dict) and isinstance(r.get("number"), int)),
                   key=lambda r: r["number"])
-    for row in rows[-KEEP:]:
+    for row in rows[-keep():]:
         try:
             number = row["number"]
             state = row["state"]
