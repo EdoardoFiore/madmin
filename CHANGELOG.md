@@ -8,6 +8,11 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.15.2] - 2026-12-07
+
+### Fixed
+- madmind: on an instance updated to 2.15, the confirmed ruleset's IR (`firewall.json`, what sessions are judged by) was written only at the next real change; a restart of madmind before it left the sessions without a judge. An unchanged apply now saves it when missing.
+
 ## [2.15.1] - 2026-12-07
 
 ### Fixed
