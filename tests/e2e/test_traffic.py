@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from madmin_client import login, request, sh, wait_healthy
+from madmin_client import login, request, restart_madmin, sh, wait_for, wait_healthy
 
 LAN, WAN = "10.77.1.1", "10.77.2.1"
 LAN_HOST, WAN_HOST = "10.77.1.2", "10.77.2.2"
@@ -267,3 +267,150 @@ def test_flush_conntrack_of_a_drop(token):
         for p in procs:
             p.terminate()
         sh("pkill", "-f", "held.append|socket.create_connection", check=False)
+
+
+LAN_HOST2 = "10.77.1.3"   # a second client of lan (extra address of its eth0)
+ENV = "/opt/madmin/etc/madmin.env"
+
+HOLD_CLIENT_FROM = """
+import socket, sys, time
+c = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=3, source_address=(sys.argv[4], 0))
+print("up", flush=True)
+time.sleep(int(sys.argv[3]))
+"""
+
+
+def _object(token, name, value):
+    status, obj = request("POST", "/api/firewall/addresses", {"name": name, "type": "cidr", "value": f"{value}/32"},
+                          token=token)
+    assert status in (200, 201), obj
+    return obj
+
+
+def test_forward_drop_below_accept_spares_the_allowed_client(token):
+    """Two clients of lan browse wan. An ACCEPT for one, then a DROP for the
+    whole range placed below it: closing the DROP's sessions closes the other
+    client's only, as the chain order decides."""
+    port = 18086
+    sh("ip", "netns", "exec", "lan", "ip", "addr", "add", f"{LAN_HOST2}/24", "dev", "eth0", check=False)
+    procs = [subprocess.Popen(["sudo", "-n", "ip", "netns", "exec", "wan", "python3", "-c", HOLD_SERVER, WAN_HOST,
+                               str(port)])]
+    one = _object(token, "e2e-client-1", LAN_HOST)
+    status, lan_net = request("POST", "/api/firewall/addresses",
+                              {"name": "e2e-lan-net", "type": "cidr", "value": "10.77.1.0/24"}, token=token)
+    assert status in (200, 201), lan_net
+    common = {"table_name": "filter", "chain": "FORWARD", "protocol": "tcp", "port": str(port),
+              "in_interface": "e2elan", "out_interface": "e2ewan"}
+    # Everyone allowed first (policy NAT: wan has no route back), then the narrowing
+    allow_all = add_rule(token, action="ACCEPT", policy_nat=True, source_refs=[{"object_id": lan_net["id"]}],
+                         **common)
+    rules = [allow_all]
+    try:
+        time.sleep(1)
+        for src in (LAN_HOST, LAN_HOST2):
+            p = subprocess.Popen(["sudo", "-n", "ip", "netns", "exec", "lan", "python3", "-c", HOLD_CLIENT_FROM,
+                                  WAN_HOST, str(port), "120", src], stdout=subprocess.PIPE, text=True)
+            procs.append(p)
+            assert p.stdout.readline().strip() == "up"
+        delete_rule(token, allow_all)
+        rules = []
+        # client 1 allowed, then the range dropped below it
+        allow_one = add_rule(token, action="ACCEPT", policy_nat=True, source_refs=[{"object_id": one["id"]}],
+                             **common)
+        rules.append(allow_one)
+        drop = add_rule(token, action="DROP", source_refs=[{"object_id": lan_net["id"]}], **common)
+        rules.append(drop)
+        status, order = request("GET", "/api/firewall/rules?chain=FORWARD", token=token)
+        ids = [r["id"] for r in order]
+        assert ids.index(allow_one["id"]) < ids.index(drop["id"]), ids
+
+        status, out = request("GET", "/api/firewall/sessions", token=token)
+        verdicts = {s["orig"]["src"]: s["verdict"] for s in out["sessions"]
+                    if s["orig"].get("dport") == port and s["orig"]["dst"] == WAN_HOST}
+        assert verdicts[LAN_HOST]["decision"] == "allowed", verdicts
+        assert verdicts[LAN_HOST]["rule"] == f"ID_{allow_one['id']}", verdicts
+        assert verdicts[LAN_HOST2]["decision"] == "denied", verdicts
+        assert verdicts[LAN_HOST2]["rule"] == f"ID_{drop['id']}", verdicts
+
+        status, preview = request("POST", f"/api/firewall/rules/{drop['id']}/flush-conntrack", {"dry_run": True},
+                                  token=token)
+        assert status == 200 and preview["close"] == 1, preview
+        assert [x["src"] for x in preview["samples"]] == [LAN_HOST2], preview
+        status, done = request("POST", f"/api/firewall/rules/{drop['id']}/flush-conntrack", {"dry_run": False},
+                               token=token)
+        assert status == 200 and done["deleted"] == 1, done
+        status, out = request("GET", "/api/firewall/sessions", token=token)
+        left = sorted(s["orig"]["src"] for s in out["sessions"]
+                      if s["orig"].get("dport") == port and s["orig"]["dst"] == WAN_HOST)
+        assert left == [LAN_HOST], left
+    finally:
+        for r in rules:
+            delete_rule(token, r)
+        for o in (one, lan_net):
+            request("DELETE", f"/api/firewall/addresses/{o['id']}", token=token)
+        for p in procs:
+            p.terminate()
+        sh("pkill", "-f", "held.append|socket.create_connection", check=False)
+        sh("ip", "netns", "exec", "lan", "ip", "addr", "del", f"{LAN_HOST2}/24", "dev", "eth0", check=False)
+
+
+def _iperf(seconds=5):
+    res = sh("ip", "netns", "exec", "lan", "iperf3", "-c", WAN_HOST, "-t", str(seconds), "-J", check=False)
+    assert res.returncode == 0, res.stdout[-2000:] + res.stderr
+    import json
+    return json.loads(res.stdout)["end"]["sum_received"]["bits_per_second"]
+
+
+def _set_flowtable(on):
+    sh("sed", "-i", "/^FIREWALL_FLOWTABLE=/d", ENV)
+    if not on:
+        sh("sh", "-c", f"echo FIREWALL_FLOWTABLE=false >> {ENV}")
+    restart_madmin()
+    tok = login()
+    # the restart loads the boot copy (no fast path); the backend applies the full one
+    request("POST", "/api/firewall/apply", token=tok)
+    return tok
+
+
+def test_fast_path_offloads_and_benchmark(token):
+    """Forwarded connections move to the flowtable once established and
+    still go through policy NAT; the throughput with and without it is
+    printed (iperf3, lan -> wan through the machine)."""
+    srv = subprocess.Popen(["sudo", "-n", "ip", "netns", "exec", "wan", "iperf3", "-s", "-B", WAN_HOST])
+    rule = add_rule(token, table_name="filter", chain="FORWARD", action="ACCEPT", protocol="tcp", port="5201",
+                    in_interface="e2elan", out_interface="e2ewan", policy_nat=True)
+    try:
+        time.sleep(1)
+        status, ruleset = request("GET", "/api/firewall/preview/nft", token=token)
+        assert status == 200, ruleset
+        script = ruleset.get("script", "") if isinstance(ruleset, dict) else str(ruleset)
+        assert "flowtable fastpath" in script and '"e2elan"' in script and '"e2ewan"' in script, script[:2000]
+
+        long = subprocess.Popen(["sudo", "-n", "ip", "netns", "exec", "lan", "iperf3", "-c", WAN_HOST, "-t", "6"],
+                                stdout=subprocess.DEVNULL)
+
+        def offloaded():
+            _, out = request("GET", "/api/firewall/sessions", token=token)
+            return [s for s in out.get("sessions", [])
+                    if s["orig"].get("dport") == 5201 and s.get("offloaded")]
+        flows = wait_for(offloaded, timeout=5, interval=0.5, what="an offloaded iperf3 flow")
+        assert flows[0]["reply"]["dst"] == WAN, flows  # still masqueraded
+        long.wait(timeout=20)
+
+        with_fast = _iperf()
+        token2 = _set_flowtable(False)
+        try:
+            status, ruleset = request("GET", "/api/firewall/preview/nft", token=token2)
+            script = ruleset.get("script", "") if isinstance(ruleset, dict) else str(ruleset)
+            assert "flowtable" not in script, script[:2000]
+            without = _iperf()
+        finally:
+            _set_flowtable(True)
+        print(f"\nthroughput lan->wan: fast path {with_fast / 1e9:.2f} Gbit/s, "
+              f"chains only {without / 1e9:.2f} Gbit/s ({with_fast / max(without, 1):.2f}x)")
+        # CI machines are noisy: only a clear loss fails
+        assert with_fast > 0.7 * without, (with_fast, without)
+    finally:
+        delete_rule(token, rule)
+        srv.terminate()
+        sh("pkill", "-f", "iperf3", check=False)

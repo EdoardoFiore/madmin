@@ -31,6 +31,8 @@ pub const MAX_CHAINS: usize = 4096;
 pub const MAX_SETS: usize = 4096;
 pub const MAX_RULES: usize = 100_000;
 pub const MAX_ELEMENTS: usize = 1_000_000;
+/// Most devices of the flowtable.
+pub const MAX_FLOW_DEVICES: usize = 256;
 
 /// A string type checked when read. `$check` returns whether the value is
 /// acceptable; the error names the type and the value.
@@ -607,6 +609,18 @@ pub struct AddrSet {
     pub elements: Vec<AddrElem>,
 }
 
+/// The fast path: forwarded TCP and UDP connections between these devices,
+/// once established, are moved to an nft flowtable and their packets skip
+/// the chains (the decision was taken on their first packets). Connections
+/// that IPsec encrypts or decrypts stay on the normal path.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Flowtable {
+    /// Concrete device names (no `+` pattern); none: no fast path.
+    #[serde(default)]
+    pub devices: Vec<IfName>,
+}
+
 /// The whole MADMIN ruleset (table `inet madmin`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -615,6 +629,8 @@ pub struct Ruleset {
     pub sets: Vec<AddrSet>,
     #[serde(default)]
     pub chains: Vec<Chain>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flowtable: Option<Flowtable>,
 }
 
 /// Why a ruleset was refused.
@@ -643,6 +659,23 @@ impl Ruleset {
         }
         if self.sets.iter().map(|s| s.elements.len()).sum::<usize>() > MAX_ELEMENTS {
             return err("too many set elements".into());
+        }
+        if let Some(ft) = &self.flowtable {
+            if ft.devices.len() > MAX_FLOW_DEVICES {
+                return err("too many flowtable devices".into());
+            }
+            let mut seen = HashSet::new();
+            for dev in &ft.devices {
+                if dev.as_str().ends_with('+') {
+                    return err(format!("flowtable device {dev}: a pattern, not a device"));
+                }
+                if !seen.insert(dev.as_str()) {
+                    return err(format!("flowtable device {dev} twice"));
+                }
+            }
+            if !ft.devices.is_empty() && !self.chains.iter().any(|c| c.hook == Some(Hook::Forward)) {
+                return err("a flowtable needs a forward base chain".into());
+            }
         }
         let mut sets = HashSet::new();
         for set in &self.sets {
@@ -884,6 +917,8 @@ mod tests {
             {"name":"sub","rules":[{"action":{"type":"accept"}}]}]}"#,
         );
         assert_eq!(ok.check(), Ok(()));
+        let fast = ruleset(r#"{"chains":[{"name":"f","hook":"forward"}],"flowtable":{"devices":["eth0","eth1"]}}"#);
+        assert_eq!(fast.check(), Ok(()));
         for bad in [
             r#"{"chains":[{"name":"a","hook":"input"},{"name":"b","hook":"input"}]}"#,
             r#"{"chains":[{"name":"a","hook":"input","rules":[{"action":{"type":"jump","chain":"x"}}]}]}"#,
@@ -900,6 +935,9 @@ mod tests {
             r#"{"chains":[{"name":"a","hook":"postrouting","rules":[{"oif_not":true,"action":{"type":"masquerade"}}]}]}"#,
             r#"{"chains":[{"name":"a","hook":"forward","rules":[{"iif_not":true,"action":{"type":"accept"}}]}]}"#,
             r#"{"chains":[{"name":"a","hook":"input"},{"name":"lost","rules":[{"action":{"type":"masquerade"}}]}]}"#,
+            r#"{"chains":[{"name":"f","hook":"forward"}],"flowtable":{"devices":["eth+"]}}"#,
+            r#"{"chains":[{"name":"f","hook":"forward"}],"flowtable":{"devices":["eth0","eth0"]}}"#,
+            r#"{"chains":[{"name":"i","hook":"input"}],"flowtable":{"devices":["eth0"]}}"#,
         ] {
             assert!(ruleset(bad).check().is_err(), "{bad}");
         }

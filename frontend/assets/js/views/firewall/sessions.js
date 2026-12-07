@@ -156,7 +156,8 @@ export function openSessions() {
             <tr data-idx="${idx}">
                 <td>${escapeHtml(PROTO[s.proto] || String(s.proto))}</td>
                 <td><code>${escapeHtml(connText(s))}</code>${mine(s) ? ` <span class="badge bg-blue-lt">${escapeHtml(t('firewall.sessions.yours'))}</span>` : ''}${traffic}</td>
-                <td class="small">${escapeHtml(s.tcp_state || (s.assured ? 'assured' : ''))}</td>
+                <td class="small">${escapeHtml(s.tcp_state || (s.assured ? 'assured' : ''))}${s.offloaded
+                    ? ` <span class="badge bg-purple-lt" title="${escapeHtml(t('firewall.sessions.fastPathHint'))}"><i class="ti ti-bolt"></i> ${escapeHtml(t('firewall.sessions.fastPath'))}</span>` : ''}</td>
                 <td><span class="badge ${BADGE[v.key] || 'bg-secondary-lt'}">${escapeHtml(v.label)}</span>
                     <div class="text-muted small text-truncate" style="max-width: 22rem">${ruleRows(s.verdict?.rule).length
                         ? `<a href="#" class="ses-goto" title="${escapeHtml(t('firewall.sessions.gotoRule'))}"><i class="ti ti-arrow-right me-1"></i>${escapeHtml(ruleText(s.verdict))}</a>`

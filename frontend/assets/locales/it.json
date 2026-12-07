@@ -599,7 +599,9 @@
             "showLocal": "Mostra traffico locale",
             "localHidden": "{n} locali (127.0.0.1) nascoste",
             "gotoRule": "Vai alla regola",
-            "ruleNotShown": "La regola non è visibile nella pagina del firewall (tabella NAT o regola di un modulo)."
+            "ruleNotShown": "La regola non è visibile nella pagina del firewall (tabella NAT o regola di un modulo).",
+            "fastPath": "fast path",
+            "fastPathHint": "Connessione sul percorso veloce (flowtable): i suoi pacchetti non attraversano più le catene."
         },
         "terminateSessionsTitle": "Termina connessioni esistenti",
         "terminateSessionsDesc": "Verranno terminate immediatamente tutte le sessioni attive che corrispondono a questa regola {action}. Questa operazione è utile principalmente per regole appena create o riposizionate, per forzare il re-evaluation del traffico già stabilito.",

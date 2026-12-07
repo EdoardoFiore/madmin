@@ -224,7 +224,17 @@ Le connessioni stabilite continuano anche dopo una modifica delle regole. Dopo i
 
 Prima di chiudere viene mostrata un'anteprima. Ogni connessione aperta è giudicata dalle regole caricate come se iniziasse ora, comprese quelle dei moduli (VPN, DNS). Restano sempre aperte le connessioni del proprio browser, quelle accettate da un'altra regola e quelle dal verdetto incerto (regola con limite di frequenza, interfaccia non determinabile). La stessa proposta compare dopo **Conferma** di una modifica in prova.
 
-**Sessioni attive** (menu **⋮** accanto a **Oggetti**) elenca le connessioni aperte (IPv4) con protocollo, origine, destinazione (e indirizzo reale se c'è un port forward), stato, traffico e verdetto: *Consentita* (con la regola che la consente: un clic porta alla regola nella pagina del firewall, passando ad Avanzata se serve), *Non consentita* (prosegue solo perché già stabilita), *Incerta*, *In uscita* (aperta dalla macchina stessa). Si filtrano per indirizzo o porta e per verdetto. Il traffico locale (127.0.0.1 → 127.0.0.1: nginx verso il backend, una connessione per richiesta, PostgreSQL) è nascosto di default: **Mostra traffico locale** lo include. Con `firewall.manage` si chiude una connessione o, con anteprima, tutte quelle non consentite; le connessioni del proprio browser non si chiudono.
+**Sessioni attive** (menu **⋮** accanto a **Oggetti**) elenca le connessioni aperte (IPv4) con protocollo, origine, destinazione (e indirizzo reale se c'è un port forward), stato, traffico e verdetto: *Consentita* (con la regola che la consente: un clic porta alla regola nella pagina del firewall, passando ad Avanzata se serve), *Non consentita* (prosegue solo perché già stabilita), *Incerta*, *In uscita* (aperta dalla macchina stessa). Si filtrano per indirizzo o porta e per verdetto. Le connessioni con il badge **fast path** viaggiano sul percorso veloce (vedi sotto). Il traffico locale (127.0.0.1 → 127.0.0.1: nginx verso il backend, una connessione per richiesta, PostgreSQL) è nascosto di default: **Mostra traffico locale** lo include. Con `firewall.manage` si chiude una connessione o, con anteprima, tutte quelle non consentite; le connessioni del proprio browser non si chiudono.
+
+#### Percorso veloce (fast path)
+
+Le connessioni TCP e UDP che attraversano la macchina (forward, NAT compreso), una volta stabilite, passano su un percorso veloce del kernel (flowtable nftables): i loro pacchetti non attraversano più le regole, che hanno già deciso sui primi pacchetti. Aumenta il traffico che la macchina riesce a instradare e riduce il carico della CPU. Riguarda le interfacce fisiche, le VLAN e i bond; restano sul percorso normale le VPN (WireGuard, OpenVPN), il traffico cifrato da IPsec, i bridge e il traffico verso la macchina stessa.
+
+Effetti da sapere:
+- i contatori delle regole forward contano solo i primi pacchetti di ogni connessione (i byte totali di una connessione si vedono in **Sessioni attive**);
+- chiudere una sessione la toglie anche dal percorso veloce;
+- una nuova interfaccia entra nel percorso veloce entro un minuto;
+- si disattiva con `FIREWALL_FLOWTABLE=false` in `/opt/madmin/etc/madmin.env` (poi riavvio di MADMIN).
 
 ### Vista Avanzata
 

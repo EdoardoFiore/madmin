@@ -18,6 +18,11 @@ table inet madmin {
 		auto-merge
 		elements = { 198.51.100.0/24, 203.0.113.9 }
 	}
+	flowtable fastpath {
+		hook ingress priority filter;
+		devices = { "lo" };
+		counter;
+	}
 	chain input {
 		type filter hook input priority filter; policy accept;
 		meta nfproto ipv6 accept comment "MADMIN_IPV6_UNMANAGED"
@@ -32,6 +37,7 @@ table inet madmin {
 	chain forward {
 		type filter hook forward priority filter; policy accept;
 		meta nfproto ipv6 accept comment "MADMIN_IPV6_UNMANAGED"
+		meta l4proto { tcp, udp } ct state established meta ipsec missing rt ipsec missing flow add @fastpath comment "MADMIN_FASTPATH"
 		iifname "ens19" oifname "wg0" ip saddr @rs_0b5c1d2e0000 ip daddr @ag_5e6f7a8b jump mfwd_ens19_wg0
 		ct state invalid drop
 		iifname != "wg*" oifname "wg0" drop

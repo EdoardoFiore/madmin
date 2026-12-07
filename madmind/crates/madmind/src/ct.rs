@@ -60,6 +60,8 @@ const CTA_COUNTERS_BYTES: u16 = 2;
 // enum ip_conntrack_status
 const IPS_SEEN_REPLY: u32 = 1 << 1;
 const IPS_ASSURED: u32 = 1 << 2;
+const IPS_OFFLOAD: u32 = 1 << 14;
+const IPS_HW_OFFLOAD: u32 = 1 << 15;
 
 #[cfg(test)]
 const PROTO_TCP: u8 = 6;
@@ -288,6 +290,7 @@ pub fn parse_session(data: &[u8]) -> Option<Session> {
         },
         tcp_state: None,
         assured: false,
+        offloaded: false,
         seen_reply: false,
         mark: 0,
         zone: 0,
@@ -305,6 +308,7 @@ pub fn parse_session(data: &[u8]) -> Option<Session> {
                 let status = be32(payload).unwrap_or(0);
                 s.assured = status & IPS_ASSURED != 0;
                 s.seen_reply = status & IPS_SEEN_REPLY != 0;
+                s.offloaded = status & (IPS_OFFLOAD | IPS_HW_OFFLOAD) != 0;
             }
             CTA_PROTOINFO => {
                 for (k, v) in attrs(payload) {
@@ -459,7 +463,7 @@ mod tests {
         let mut m = Msg::new(0, 0x2, 7);
         put_tuple(&mut m, CTA_TUPLE_ORIG, PROTO_TCP, orig);
         put_tuple(&mut m, CTA_TUPLE_REPLY, PROTO_TCP, reply);
-        m.attr(CTA_STATUS, &(IPS_ASSURED | IPS_SEEN_REPLY | (1 << 5)).to_be_bytes());
+        m.attr(CTA_STATUS, &(IPS_ASSURED | IPS_SEEN_REPLY | IPS_OFFLOAD | (1 << 5)).to_be_bytes());
         m.attr(CTA_TIMEOUT, &431_999u32.to_be_bytes());
         m.attr(CTA_MARK, &0x0001_0000u32.to_be_bytes());
         m.begin(CTA_PROTOINFO).begin(CTA_PROTOINFO_TCP).attr(CTA_PROTOINFO_TCP_STATE, &[3]).end().end();
@@ -493,7 +497,7 @@ mod tests {
         let s = &out[0];
         assert_eq!((s.proto, s.orig, s.reply), (PROTO_TCP, orig, reply));
         assert_eq!(s.id, 0xdead_beef);
-        assert!(s.assured && s.seen_reply);
+        assert!(s.assured && s.seen_reply && s.offloaded);
         assert_eq!(s.tcp_state, Some(TcpState::Established));
         assert_eq!((s.timeout, s.mark), (431_999, 0x0001_0000));
         assert_eq!((s.packets, s.bytes), (Some(9), Some(3400)));

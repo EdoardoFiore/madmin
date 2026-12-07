@@ -48,6 +48,10 @@ pub enum FwError {
 struct Inner {
     /// The script loaded by the last apply (or found in the boot copy).
     script: Option<String>,
+    /// The same ruleset without the fast path: what the boot copy gets
+    /// (at boot a device of the flowtable may not exist yet, and one missing
+    /// device fails the whole load).
+    boot_script: Option<String>,
     /// `nft -s list table inet madmin` right after loading it.
     baseline: Option<String>,
     applied_at: Option<u64>,
@@ -156,7 +160,8 @@ impl Firewall {
     }
 
     async fn apply_with(&self, ruleset: &Ruleset, timeout: Option<u32>) -> Result<FirewallApplyReply, FwError> {
-        let script = madmind_nft::compile(ruleset).map_err(|e| FwError::Invalid(e.to_string()))?;
+        let script = compile_present(ruleset)?;
+        let boot_script = compile_boot(ruleset)?;
         let mut reply = FirewallApplyReply {
             changed: true,
             chains: ruleset.chains.len(),
@@ -198,9 +203,10 @@ impl Firewall {
             (Some(t), _) if can_pend => self.set_pending(&mut inner, now() + u64::from(t)).await,
             // Loaded while pending: still to be confirmed, boot copy kept
             (None, Some(_)) => {}
-            _ => self.save_boot_copy(&mut inner, &script).await,
+            _ => self.save_boot_copy(&mut inner, &boot_script).await,
         }
         inner.script = Some(script);
+        inner.boot_script = Some(boot_script);
         reply.pending_until = inner.pending_until;
         info!(
             chains = reply.chains,
@@ -261,7 +267,7 @@ impl Firewall {
         if inner.pending_until.is_none() {
             return Ok(false);
         }
-        let Some(script) = inner.script.clone() else { return Ok(false) };
+        let Some(script) = inner.boot_script.clone().or_else(|| inner.script.clone()) else { return Ok(false) };
         write_state(&self.state, &script).await.map_err(|e| FwError::Failed(format!("boot copy not saved: {e}")))?;
         self.save_ir(&mut inner).await;
         self.clear_pending(&mut inner, CommitOutcome::Confirmed, CommitReason::Request).await;
@@ -286,7 +292,8 @@ impl Firewall {
         inner.baseline = self.listing().await.ok();
         inner.applied_at = Some(now());
         inner.last_error = None;
-        inner.script = Some(confirmed);
+        inner.script = Some(confirmed.clone());
+        inner.boot_script = Some(confirmed);
         inner.ruleset = inner.confirmed.clone();
         self.clear_pending(&mut inner, CommitOutcome::RolledBack, reason).await;
         warn!(?reason, "firewall: rolled back to the confirmed ruleset");
@@ -358,8 +365,15 @@ impl Firewall {
             return;
         }
         warn!(missing = listing.is_none(), "firewall: table inet madmin changed outside madmind, loading it again");
+        // A device of the flowtable may be gone (the kernel drops it from
+        // the table): compiled again for the devices there now
+        let script = match inner.ruleset.as_ref().map(compile_present) {
+            Some(Ok(s)) => s,
+            _ => script,
+        };
         match self.load(&script).await {
             Ok(()) => {
+                inner.script = Some(script);
                 inner.baseline = self.listing().await.ok();
                 inner.repairs += 1;
                 inner.last_error = None;
@@ -382,6 +396,36 @@ impl Firewall {
     async fn run(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
         run_nft(&self.nft, args, stdin).await
     }
+}
+
+/// The script of `ruleset` with only the flowtable devices that exist now.
+fn compile_present(ruleset: &Ruleset) -> Result<String, FwError> {
+    let mut present;
+    let ruleset = match &ruleset.flowtable {
+        Some(ft) if ft.devices.iter().any(|d| !device_exists(d.as_str())) => {
+            present = ruleset.clone();
+            if let Some(ft) = present.flowtable.as_mut() {
+                ft.devices.retain(|d| device_exists(d.as_str()));
+            }
+            &present
+        }
+        _ => ruleset,
+    };
+    madmind_nft::compile(ruleset).map_err(|e| FwError::Invalid(e.to_string()))
+}
+
+/// The script of `ruleset` without the fast path (boot copy).
+fn compile_boot(ruleset: &Ruleset) -> Result<String, FwError> {
+    if ruleset.flowtable.is_none() {
+        return madmind_nft::compile(ruleset).map_err(|e| FwError::Invalid(e.to_string()));
+    }
+    let mut plain = ruleset.clone();
+    plain.flowtable = None;
+    madmind_nft::compile(&plain).map_err(|e| FwError::Invalid(e.to_string()))
+}
+
+fn device_exists(name: &str) -> bool {
+    Path::new("/sys/class/net").join(name).exists()
 }
 
 async fn run_nft(nft: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, String> {

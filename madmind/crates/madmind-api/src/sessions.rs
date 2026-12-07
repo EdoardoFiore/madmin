@@ -119,6 +119,9 @@ pub struct Session {
     pub tcp_state: Option<TcpState>,
     pub assured: bool,
     pub seen_reply: bool,
+    /// On the fast path (flowtable): its packets skip the chains.
+    #[serde(default)]
+    pub offloaded: bool,
     pub mark: u32,
     pub zone: u16,
     /// Seconds before the kernel forgets it.

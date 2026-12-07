@@ -179,6 +179,7 @@ mod tests {
             reply: r,
             tcp_state: None,
             assured: true,
+            offloaded: false,
             seen_reply: true,
             mark: 0,
             zone: 0,

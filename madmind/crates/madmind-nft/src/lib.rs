@@ -19,6 +19,12 @@ pub const TABLE: &str = "madmin";
 /// Comment of the first rule of every base chain.
 pub const IPV6_COMMENT: &str = "MADMIN_IPV6_UNMANAGED";
 
+/// Comment of the forward rule that moves established flows to the fast path.
+pub const FASTPATH_COMMENT: &str = "MADMIN_FASTPATH";
+
+/// Name of the flowtable.
+pub const FLOWTABLE: &str = "fastpath";
+
 /// Comment of the fail-closed rules ([`fail_closed`]).
 pub const FAIL_CLOSED_COMMENT: &str = "MADMIN_FAIL_CLOSED";
 
@@ -69,13 +75,22 @@ fn write_script(out: &mut String, ruleset: &Ruleset) -> std::fmt::Result {
         }
         writeln!(out, "\t}}")?;
     }
+    let fastpath = ruleset.flowtable.as_ref().is_some_and(|f| !f.devices.is_empty());
+    if let Some(ft) = ruleset.flowtable.as_ref().filter(|_| fastpath) {
+        let devices: Vec<String> = ft.devices.iter().map(|d| format!("\"{d}\"")).collect();
+        writeln!(out, "\tflowtable {FLOWTABLE} {{")?;
+        writeln!(out, "\t\thook ingress priority filter;")?;
+        writeln!(out, "\t\tdevices = {{ {} }};", devices.join(", "))?;
+        writeln!(out, "\t\tcounter;")?;
+        writeln!(out, "\t}}")?;
+    }
     for chain in &ruleset.chains {
-        write_chain(out, chain)?;
+        write_chain(out, chain, fastpath)?;
     }
     writeln!(out, "}}")
 }
 
-fn write_chain(out: &mut String, chain: &Chain) -> std::fmt::Result {
+fn write_chain(out: &mut String, chain: &Chain, fastpath: bool) -> std::fmt::Result {
     writeln!(out, "\tchain {} {{", chain.name)?;
     if let Some(hook) = chain.hook {
         let (kind, name, priority) = match hook {
@@ -86,6 +101,14 @@ fn write_chain(out: &mut String, chain: &Chain) -> std::fmt::Result {
         };
         writeln!(out, "\t\ttype {kind} hook {name} priority {priority}; policy accept;")?;
         writeln!(out, "\t\tmeta nfproto ipv6 accept comment \"{IPV6_COMMENT}\"")?;
+        if fastpath && hook == Hook::Forward {
+            // Established only: the chains below decided on the first packets
+            writeln!(
+                out,
+                "\t\tmeta l4proto {{ tcp, udp }} ct state established meta ipsec missing rt ipsec missing \
+                 flow add @{FLOWTABLE} comment \"{FASTPATH_COMMENT}\""
+            )?;
+        }
     }
     for rule in &chain.rules {
         writeln!(out, "\t\t{}", rule_text(rule))?;

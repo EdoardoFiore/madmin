@@ -4,6 +4,7 @@
     {"name": "ag_5e6f7a8b", "elements": []},
     {"name": "rs_0b5c1d2e0000", "elements": ["198.51.100.0/24", "203.0.113.9"]}
   ],
+  "flowtable": {"devices": ["lo"]},
   "chains": [
     {"name": "input", "hook": "input", "rules": [
       {"iif": "eth+", "saddr": {"set": "ao_1a2b3c4d"}, "proto": "tcp", "dport": ["22", "80", "1000-2000"], "ct_state": ["new"], "limit": {"rate": 10, "per": "minute", "burst": 5}, "counter": true, "action": {"type": "accept"}},

@@ -599,7 +599,9 @@
             "showLocal": "Show local traffic",
             "localHidden": "{n} local (127.0.0.1) hidden",
             "gotoRule": "Go to the rule",
-            "ruleNotShown": "The rule is not shown on the firewall page (NAT table or a module's rule)."
+            "ruleNotShown": "The rule is not shown on the firewall page (NAT table or a module's rule).",
+            "fastPath": "fast path",
+            "fastPathHint": "Connection on the fast path (flowtable): its packets no longer go through the chains."
         },
         "terminateSessionsTitle": "Terminate existing connections",
         "terminateSessionsDesc": "All active sessions matching this {action} rule will be immediately terminated. This is useful mainly for newly created or repositioned rules, to force re-evaluation of already established traffic.",

@@ -611,7 +611,7 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
             by_ident[set_ident(name)] = name
     sets += await _sets(plan, {by_ident[s] for s in used if s in by_ident})
 
-    return {
+    out = {
         "sets": sets,
         "chains": [
             {"name": "input", "hook": "input", "rules": input_rules},
@@ -624,3 +624,10 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
             *module_chains,
         ],
     }
+    from config import get_settings
+    if get_settings().firewall_flowtable:
+        from . import fastpath
+        devs = await asyncio.to_thread(fastpath.devices)
+        if devs:
+            out["flowtable"] = {"devices": devs}
+    return out
