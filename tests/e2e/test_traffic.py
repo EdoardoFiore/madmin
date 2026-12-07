@@ -244,7 +244,7 @@ def test_flush_conntrack_of_a_drop(token):
         procs.append(p)
         assert p.stdout.readline().strip() == "up"
         drop = add_rule(token, table_name="filter", chain="INPUT", action="DROP", protocol="tcp", port=str(port),
-                        source=LAN_HOST)
+                        in_interface="e2elan")
         # the DROP goes last: the ACCEPT above still decides, nothing to close
         status, out = request("POST", f"/api/firewall/rules/{drop['id']}/flush-conntrack", {"dry_run": True},
                               token=token)
