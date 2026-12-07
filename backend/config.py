@@ -12,7 +12,7 @@ from typing import List
 from functools import lru_cache
 
 # Versione MADMIN (usata per export/import config cross-versione)
-MADMIN_VERSION = "2.16.0"
+MADMIN_VERSION = "2.17.0"
 # Oldest installed version a release can update in place (release manifest
 # min_from): older instances are reinstalled
 MIN_UPGRADE_FROM = "2.0.0"
@@ -103,6 +103,9 @@ class Settings(BaseSettings):
     
     # Commit-confirm: seconds a change to how the machine is reached waits
     # for its confirmation before madmind puts the previous ruleset back
+    # Fast path (nft flowtable): established forwarded TCP/UDP connections
+    # skip the chains (FIREWALL_FLOWTABLE=false turns it off)
+    firewall_flowtable: bool = Field(default=True, description="Forwarding fast path (FIREWALL_FLOWTABLE)")
     firewall_confirm_timeout: int = Field(
         default=120, ge=10, le=3600,
         description="Seconds to confirm a firewall change (FIREWALL_CONFIRM_TIMEOUT)",

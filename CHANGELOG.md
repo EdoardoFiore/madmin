@@ -8,6 +8,16 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.17.0] - 2026-12-07
+
+### Added
+- Forwarding fast path (nftables flowtable): forwarded TCP and UDP connections, once established, are moved to `flowtable fastpath` and their packets skip the chains (the decision was taken on their first packets). Devices: physical NICs, VLANs, bonds, veth; left out: VPN devices (WireGuard, OpenVPN), tunnels, bridges, loopback; connections IPsec encrypts or decrypts stay on the normal path. NAT is kept. `FIREWALL_FLOWTABLE=false` turns it off. A new interface joins within a minute (the IR carries the device list).
+- madmind: the flowtable in the IR (`flowtable.devices`, concrete names, a forward base chain required), only devices present at load (one missing would fail the whole transaction, also on drift repair); the boot copy is compiled without it, since at boot a VLAN or renamed device may not exist yet. Sessions report `offloaded`; the Active sessions panel shows a **fast path** badge.
+- e2e: two lan clients behind an ACCEPT for one and a DROP for the range placed below it: closing the DROP's sessions closes only the other client's (chain order respected); an iperf3 flow offloaded and still masqueraded; throughput lan→wan with and without the fast path printed in the log.
+
+### Changed
+- Forward rule counters count only the first packets of each fast-path connection; total bytes are in Active sessions.
+
 ## [2.16.0] - 2026-12-07
 
 ### Added
