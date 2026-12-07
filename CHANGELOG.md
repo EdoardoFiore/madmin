@@ -8,6 +8,23 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.24.0] - 2026-12-07
+
+### Changed
+- DHCP (module 1.3.0) runs on Kea DHCPv4 through madmind; isc-dhcp-server, deprecated in Ubuntu 26.04, is no longer used. madmind gets the desired configuration (`dhcp_apply`: subnets with pool, gateway, DNS, domain, lease times, options and reservations; global options), writes `/etc/kea/kea-dhcp4.conf` as serialized JSON, has the running Kea test it on its control socket before replacing the file, then reloads it, or starts or stops `kea-dhcp4-server`. When Kea refuses it the previous file is put back. The backend no longer writes DHCP files nor runs dhcpd or systemctl for it.
+- Every change to subnets, reservations and options is applied at once: a running Kea reloads without dropping leases (before, changes waited for "Apply configuration", which restarted the server). `/status` reports why Kea refused the last configuration (`error`).
+- DHCP options use Kea's names, and each value is checked against the type Kea gives the option (an address option takes addresses only): one bad value can no longer stop the whole configuration. Values in the dhcpd form (quoted text, space-separated lists) are converted; options Kea does not know are left out and logged.
+- A max lease time below the lease time is raised to it (Kea requires it).
+- Interfaces not present (a VLAN not up yet) are left out of Kea's configuration and added as soon as they appear; madmind checks every 15 s and starts Kea again if it stopped.
+- A started server comes back at boot from madmind's own copy (`/var/lib/madmind/dhcp.json`), without the backend; Kea's own start at boot is disabled.
+- Leases and state come from Kea's control socket through madmind (`dhcp_leases`, `dhcp_status`); `/config/preview` shows Kea's configuration.
+- Restore: the restored rows are the desired state (checked again in Python and in madmind); the module now has a `post_restore` hook.
+- First start after the upgrade: isc-dhcp-server is stopped and disabled, Kea takes over; clients renewing keep their address when it is free in the pool. Kea is installed by the update (`kea-dhcp4-server`); the pip package `jinja2` is no longer needed by the module.
+- madmind unit: `ReadWritePaths=-/etc/kea` and `CAP_DAC_OVERRIDE` (`/etc/kea` and `/run/kea` belong to `_kea`).
+
+### Tests
+- madmind: Kea's configuration, interfaces not present left out, Kea following the configuration (start stopping isc-dhcp-server, no-op, test + reload, refused by Kea with the file kept, restart, stop, refused at start), leases, the watcher reloading when an interface appears and starting a stopped Kea. Unit: option values against Kea's types and their conversion, stable subnet ids, subnets and reservations built from the rows, bad rows refused or left out, leases, mock round trip. e2e: a client in a namespace gets an address of the pool and its lease is listed, a reservation served after the reload, a bad option refused, Kea started again by madmind, stop.
+
 ## [2.23.1] - 2026-12-07
 
 ### Fixed
