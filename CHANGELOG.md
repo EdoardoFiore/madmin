@@ -8,6 +8,11 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.18.1] - 2026-12-07
+
+### Fixed
+- Frontend tests: one login for the whole run (the token placed in localStorage), one test for the login form. A login per test went past nginx's limit on `/api/auth/token` (10 a minute, burst 10) once the tracer test was added.
+
 ## [2.18.0] - 2026-12-07
 
 ### Changed
