@@ -8,6 +8,19 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.15.0] - 2026-12-07
+
+### Added
+- Sessions through madmind (ctnetlink, no `conntrack` CLI): madmind reads the IPv4 connection table and judges each connection against the ruleset it loaded, as if it started now: prerouting DNAT/redirect, the routing decision (main table), then input or forward, jumps followed, **module chains included** (VPN, DNS). A rate limit, an interface without a route or an unknown set make the verdict uncertain, never closed. Calls `sessions_list`, `sessions_select` (preview or close, by decision and by rule, client addresses protected), `sessions_close`. The confirmed IR is kept next to the boot copy (`/var/lib/madmind/firewall.json`), so the judge is right after a restart or a rollback.
+- Firewall ⋮ menu → **Active sessions**: the open connections with state, traffic and verdict (allowed with its rule, not allowed, uncertain, outbound), filter by address/port and verdict; with `firewall.manage`, close one or every one not allowed (preview first). The client's own connections cannot be closed.
+- After **Confirm** of a change on trial, the banner offers to close the connections the new rules no longer allow.
+- API: `GET /api/firewall/sessions`, `POST /api/firewall/sessions/close`.
+- Tests: Rust unit tests (netlink encoding/parsing, evaluator, selection), e2e with real held TCP connections in netns (verdict and rule, closed by hand, closed after the rule goes, flush of a DROP placed above the ACCEPT), frontend panel test.
+
+### Changed
+- `POST /rules/{id}/flush-conntrack` and `POST /sessions/revoked` use madmind instead of the Python chain simulation (`flowmatch.py`, now only the packet tracer): module chains count, and the DNAT target is known from the entry. `/sessions/revoked` no longer needs the rule as it was: it closes every connection the loaded rules deny (the old fields are accepted and ignored).
+- madmind: the boot copy's temporary file is named per file.
+
 ## [2.14.0] - 2026-12-07
 
 ### Changed
