@@ -3,7 +3,9 @@ OpenVPN Module - on_disable Hook
 
 Deactivating the module removes everything OpenVPN on this machine, as if
 the module had never been activated (by design: the module owns OpenVPN):
-1. Stop and disable every openvpn-server@, openvpn-client@ and openvpn@ unit
+1. An empty set to madmind (it stops MADMIN's instances and forgets them, so
+   it does not start them again at boot); then stop and disable every
+   openvpn-server@, openvpn-client@ and openvpn@ unit
 2. Empty /etc/openvpn/server and /etc/openvpn/client (configs, CCD, PKI,
    easy-rsa) and remove /etc/openvpn/*.conf
 3. Remove logs, status files and management sockets, and the sysctl file
@@ -27,7 +29,7 @@ logger = logging.getLogger(__name__)
 OPENVPN_DIR = Path("/etc/openvpn")
 EMPTIED_DIRS = [Path("/etc/openvpn/server"), Path("/etc/openvpn/client"), Path("/var/log/openvpn")]
 RUNTIME_GLOBS = [("/run/openvpn-server", "status-*"), ("/run/openvpn-client", "status-*"),
-                 ("/var/run/openvpn", "mgmt_*.sock")]
+                 ("/run/openvpn", "mgmt_*.sock")]
 SYSCTL_FILE = Path("/etc/sysctl.d/99-openvpn.conf")
 UNIT_PATTERNS = ["openvpn-server@*", "openvpn-client@*", "openvpn@*"]
 
@@ -36,6 +38,12 @@ async def run():
     """on_disable hook for OpenVPN module."""
     logger.info("Running OpenVPN on_disable hook")
 
+    try:
+        from core.madmind.client import get_client
+        await get_client().call("ovpn_apply", {"instances": []}, timeout=300.0)
+        logger.info("OpenVPN instances removed from madmind")
+    except Exception as e:
+        logger.warning(f"OpenVPN instances not removed from madmind: {e}")
     _disable_units()
     for d in EMPTIED_DIRS:
         _empty_dir(d)

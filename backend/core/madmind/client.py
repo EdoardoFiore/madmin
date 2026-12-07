@@ -116,6 +116,8 @@ class MockMadmindClient(MadmindClient):
         # IPsec: the connections of the last ipsec_apply, by name; initiated ones
         self.ipsec: dict[str, dict] = {}
         self.ipsec_up: set[str] = set()
+        # OpenVPN: the instances of the last ovpn_apply, by id
+        self.ovpn: dict[str, dict] = {}
 
     def _end(self, outcome: str, reason: str) -> None:
         import time
@@ -219,6 +221,24 @@ class MockMadmindClient(MadmindClient):
                                "bytes_out": 0, "packets_in": 0, "packets_out": 0}
                               for c in self.ipsec[n].get("children", [])]}
                 for i, n in enumerate(sorted(self.ipsec_up))]}
+        if method == "ovpn_apply":
+            import copy
+            # a copy, as the daemon would hold it: the caller's dicts may change
+            wanted = {i["id"]: copy.deepcopy(i) for i in (params or {}).get("instances", [])}
+            was = {k: v.get("running") for k, v in self.ovpn.items()}
+            reply = {"written": sorted(k for k in wanted if self.ovpn.get(k) != wanted[k]),
+                     "started": sorted(k for k, i in wanted.items() if i.get("running") and not was.get(k)),
+                     "restarted": [],
+                     "stopped": sorted(k for k, i in wanted.items() if not i.get("running") and was.get(k)),
+                     "removed": sorted(k for k in self.ovpn if k not in wanted), "errors": []}
+            self.ovpn = wanted
+            return reply
+        if method == "ovpn_status":
+            return {"instances": [{"id": k, "active": bool(i.get("running")), "connected": [],
+                                   "state": "CONNECTED" if i.get("client") and i.get("running") else "",
+                                   "bytes_in": 0, "bytes_out": 0} for k, i in self.ovpn.items()]}
+        if method == "ovpn_kill":
+            return {"killed": False}
         if method == "firewall_status":
             return {"loaded": False, "managed": False, "applied_at": None, "repairs": 0, "last_error": None,
                     "pending_until": self.pending_until, "last_commit": self.last_commit}

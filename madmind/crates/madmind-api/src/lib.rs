@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod firewall;
 pub mod ipsec;
+pub mod openvpn;
 pub mod sessions;
 pub mod shadow;
 pub mod trace;
@@ -97,6 +98,12 @@ pub enum Call {
     IpsecTerminate(ipsec::IpsecControl),
     /// The SAs of madmind's connections.
     IpsecStatus,
+    /// Bring madmind's OpenVPN instances to the given set ([`openvpn`]).
+    OvpnApply(openvpn::OvpnApply),
+    /// madmind's OpenVPN instances: unit state, connected clients, client state.
+    OvpnStatus,
+    /// Disconnect a client of an OpenVPN server.
+    OvpnKill(openvpn::OvpnKill),
     /// What is loaded, since when, how often it was put back.
     FirewallStatus,
 }
@@ -331,6 +338,9 @@ pub fn schema() -> serde_json::Value {
             "ipsec_initiate": schemars::schema_for!(ipsec::IpsecControlReply),
             "ipsec_terminate": schemars::schema_for!(ipsec::IpsecControlReply),
             "ipsec_status": schemars::schema_for!(ipsec::IpsecStatusReply),
+            "ovpn_apply": schemars::schema_for!(openvpn::OvpnApplyReply),
+            "ovpn_status": schemars::schema_for!(openvpn::OvpnStatusReply),
+            "ovpn_kill": schemars::schema_for!(openvpn::OvpnKillReply),
         },
     })
 }

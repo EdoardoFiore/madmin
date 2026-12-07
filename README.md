@@ -130,7 +130,7 @@ madmin/
 │   └── modules/
 │       ├── dhcp/               # ISC DHCP Server (multi-subnet, reservations, leases)
 │       ├── dns/                # BIND9 (zones, records, conditional forwarding)
-│       ├── openvpn/            # OpenVPN multi-instance, PKI, groups, split tunnel
+│       ├── openvpn/            # OpenVPN multi-instance, PKI, groups, split tunnel (via madmind)
 │       ├── reverseproxy/       # Nginx reverse proxy (SSL/TLS, Let's Encrypt, access lists)
 │       ├── strongswan/         # IPsec site-to-site (strongSwan, VICI via madmind)
 │       └── wireguard/          # WireGuard multi-instance, QR codes, groups, split tunnel

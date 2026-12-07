@@ -20,7 +20,8 @@ A comprehensive OpenVPN server management module with PKI, certificate renewal, 
 openvpn/
 ├── models.py            # Database models (OvpnInstance, OvpnClient, OvpnGroup, etc.)
 ├── router.py            # FastAPI routes (40+ endpoints)
-├── service.py           # Business logic, PKI
+├── service.py           # Business logic, PKI (easy-rsa), .ovpn import parser
+├── sync.py              # Desired instances → madmind (ovpn_apply/status/kill)
 ├── hooks/
 │   ├── post_install.py  # Setup firewall chains, enable IP forward
 │   ├── pre_uninstall.py # Cleanup chains and instances
@@ -183,6 +184,20 @@ openssl x509 -enddate -noout -in /etc/openvpn/server/instance/easy-rsa/pki/ca.cr
 2. Check client config has correct endpoint
 3. Verify NAT masquerade rule exists
 4. Client may need to re-download config after cert renewal
+
+## 🧩 Through madmind (2.22.0)
+
+The backend writes no OpenVPN configuration and runs no systemctl. `sync.py`
+builds every instance from the database (servers with their clients' CCD
+entries, imported client profiles) and sends the whole set to madmind
+(`ovpn_apply`). madmind writes `/etc/openvpn/server/<id>.conf` and its
+`ccd/`, or `/etc/openvpn/client/<id>.conf` and `client/<id>/`, from typed
+values, then starts, restarts (configuration changed) or stops the
+`openvpn-server@` / `openvpn-client@` unit, and removes instances no longer
+in the set. It keeps the last set (`/var/lib/madmind/openvpn.json`, 0600)
+and applies it again when it starts. Connected clients, upstream state and
+disconnection go through each instance's management socket
+(`/run/openvpn/mgmt_<id>.sock`). The PKI stays in the backend.
 
 ## 🔗 Core Integration
 

@@ -8,6 +8,7 @@ mod eval;
 mod firewall;
 mod ipsec;
 mod nl;
+mod ovpn;
 mod server;
 mod sessions;
 mod shadow;
@@ -165,7 +166,11 @@ async fn serve(args: Args) -> Result<()> {
             watcher.watch().await;
         }
     });
-    let server = server::Server::bind(&args.socket, args.access, fw.clone(), server::Vpn { wg, ipsec })?;
+    // OpenVPN: the last set of instances (configuration, units) again
+    let ovpn = Arc::new(ovpn::Ovpn::new(PathBuf::from(ovpn::STATE_PATH), ovpn::Paths::default()));
+    let boot = ovpn.clone();
+    tokio::spawn(async move { boot.start().await });
+    let server = server::Server::bind(&args.socket, args.access, fw.clone(), server::Vpn { wg, ipsec, ovpn })?;
     let repairs = fw.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(firewall::REPAIR_INTERVAL);

@@ -609,6 +609,212 @@ def _import(profile, token):
         return e.code, e.read().decode(errors="replace")
 
 
+# -- OpenVPN through madmind (2.22.0) -------------------------------------
+
+OVPN_HOST, OVPN_PEER = "10.191.0.1", "10.191.0.2"
+OVPN_PEER_CONF = "/etc/openvpn/e2e-peer.ovpn"
+OVPN_PEER_PID = "/run/e2e-ovpn-peer.pid"
+OVPN_UP_PID = "/run/e2e-ovpn-upstream.pid"
+
+
+def _ovpn_ns_cleanup():
+    for pid in (OVPN_PEER_PID, OVPN_UP_PID):
+        sh("sh", "-c", f"[ -f {pid} ] && kill $(cat {pid}); rm -f {pid}", check=False)
+    sh("ip", "netns", "del", "ovc", check=False)
+    sh("ip", "link", "del", "e2eovpn", check=False)
+    sh("rm", "-f", OVPN_PEER_CONF, "/var/log/openvpn/e2e-peer.log", check=False)
+
+
+@pytest.fixture
+def ovpn_ns():
+    """A namespace on a veth pair, where an OpenVPN client runs with a profile
+    downloaded from the API."""
+    _ovpn_ns_cleanup()
+    sh("ip", "netns", "add", "ovc")
+    sh("ip", "link", "add", "e2eovpn", "type", "veth", "peer", "name", "eth0", "netns", "ovc")
+    sh("ip", "addr", "add", f"{OVPN_HOST}/24", "dev", "e2eovpn")
+    sh("ip", "link", "set", "e2eovpn", "up")
+    for cmd in (["ip", "addr", "add", f"{OVPN_PEER}/24", "dev", "eth0"], ["ip", "link", "set", "eth0", "up"],
+                ["ip", "link", "set", "lo", "up"]):
+        sh("ip", "netns", "exec", "ovc", *cmd)
+    yield
+    _ovpn_ns_cleanup()
+
+
+def _ovpn_connected(base, iid, name, token):
+    status, clients = request("GET", f"{base}/{iid}/clients", token=token)
+    assert status == 200, clients
+    return any(c["name"] == name and c["is_connected"] for c in clients)
+
+
+def _unit_active(unit):
+    return sh("systemctl", "is-active", unit, check=False).stdout.strip() == "active"
+
+
+def test_openvpn_server_tunnel(token, ovpn_ns):
+    """A server instance runs from the configuration madmind writes; a client
+    in a namespace connects with its profile from the API and gets the address
+    of its CCD file (with the subnet's mask); a revoked client is disconnected
+    at once; madmind starts the unit again when it starts (boot); stop and
+    delete through madmind."""
+    base = "/api/modules/openvpn/instances"
+    status, inst = request("POST", base, {"name": "e2eovpn", "port": 51195, "subnet": "10.192.0.0/25",
+                                          "tunnel_mode": "split", "routes": [{"network": "192.168.76.0/24"}]},
+                           token=token, timeout=600)
+    assert status == 201, inst
+    iid = inst["id"]
+    unit = f"openvpn-server@{iid}"
+    conf = f"/etc/openvpn/server/{iid}.conf"
+    try:
+        status, out = request("PATCH", f"{base}/{iid}", {"endpoint": OVPN_HOST}, token=token)
+        assert status == 200, out
+        text = sh("cat", conf).stdout
+        assert "Written by madmind" in text and "server 10.192.0.0 255.255.255.128" in text, text
+        assert 'push "route 192.168.76.0 255.255.255.0"' in text, text
+        assert sh("stat", "-c", "%a", conf).stdout.strip() == "600"
+
+        status, out = request("POST", f"{base}/{iid}/start", token=token, timeout=180)
+        assert status == 200 and out["status"] == "running", out
+        assert _unit_active(unit)
+
+        status, client = request("POST", f"{base}/{iid}/clients", {"name": "peer1"}, token=token, timeout=300)
+        assert status == 201, client
+        ip = client["allocated_ip"].split("/")[0]
+        ccd = sh("cat", f"/etc/openvpn/server/{iid}/ccd/peer1").stdout
+        assert ccd.strip() == f"ifconfig-push {ip} 255.255.255.128", ccd
+        assert sh("stat", "-c", "%a", f"/etc/openvpn/server/{iid}/ccd").stdout.strip() == "755"
+
+        status, profile = request("GET", f"{base}/{iid}/clients/peer1/config", token=token)
+        assert status == 200 and isinstance(profile, str) and f"remote {OVPN_HOST}" in profile, profile
+        subprocess.run(["sudo", "-n", "tee", OVPN_PEER_CONF], input=profile, text=True, capture_output=True,
+                       check=True)
+        sh("chmod", "600", OVPN_PEER_CONF)
+        sh("ip", "netns", "exec", "ovc", "openvpn", "--config", OVPN_PEER_CONF, "--daemon", "e2e-peer",
+           "--writepid", OVPN_PEER_PID, "--log", "/var/log/openvpn/e2e-peer.log")
+
+        def connected():
+            return _ovpn_connected(base, iid, "peer1", token)
+        try:
+            wait_for(connected, timeout=60, what="peer1 connected")
+        except AssertionError:
+            print(sh("cat", "/var/log/openvpn/e2e-peer.log", check=False).stdout)
+            print(sh("journalctl", "-u", unit, "-n", "50", "--no-pager", check=False).stdout)
+            raise
+        addr = sh("ip", "netns", "exec", "ovc", "ip", "-4", "addr", "show").stdout
+        assert f"{ip}/25" in addr, addr
+        ping = sh("ip", "netns", "exec", "ovc", "ping", "-c2", "-W2", "10.192.0.1", check=False)
+        assert ping.returncode == 0, ping.stdout + ping.stderr
+
+        # a second client: its CCD file only, peer1 stays connected (no restart)
+        status, out = request("POST", f"{base}/{iid}/clients", {"name": "peer2"}, token=token, timeout=300)
+        assert status == 201, out
+        assert connected()
+
+        # revoked: disconnected now (management kill), the CRL refuses it after
+        status, out = request("DELETE", f"{base}/{iid}/clients/peer1", token=token, timeout=300)
+        assert status == 204, out
+        wait_for(lambda: not connected(), timeout=20, what="peer1 disconnected")
+        assert sh("test", "-e", f"/etc/openvpn/server/{iid}/ccd/peer1", check=False).returncode != 0
+        time.sleep(5)
+        assert not connected()
+
+        # madmind starts the instance again when it starts (boot)
+        sh("systemctl", "stop", unit)
+        sh("systemctl", "restart", "madmind")
+        wait_for(lambda: _unit_active(unit), timeout=60, what="unit started again by madmind")
+        state = sh("stat", "-c", "%a", "/var/lib/madmind/openvpn.json").stdout.strip()
+        assert state == "600", state
+        wait_healthy()
+
+        status, out = request("POST", f"{base}/{iid}/stop", token=token, timeout=180)
+        assert status == 200 and out["status"] == "stopped", out
+        assert not _unit_active(unit)
+    finally:
+        request("DELETE", f"{base}/{iid}", token=token, timeout=180)
+    assert sh("test", "-e", conf, check=False).returncode != 0
+    assert not _unit_active(unit)
+
+
+def _ovpn_import(profile, token):
+    """POST /instances/import (multipart: name, config)."""
+    import json as _json
+    import urllib.error
+    import urllib.request as _ur
+    from madmin_client import BASE, _CTX
+    boundary = "----madmin-e2e-ovpn"
+    parts = [
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\ne2eovup\r\n".encode(),
+        (f"--{boundary}\r\nContent-Disposition: form-data; name=\"config\"; filename=\"up.ovpn\"\r\n"
+         "Content-Type: application/octet-stream\r\n\r\n").encode() + profile.encode() + b"\r\n",
+        f"--{boundary}--\r\n".encode(),
+    ]
+    req = _ur.Request(BASE + "/api/modules/openvpn/instances/import", data=b"".join(parts), method="POST",
+                      headers={"Content-Type": f"multipart/form-data; boundary={boundary}",
+                               "Authorization": f"Bearer {token}"})
+    try:
+        with _ur.urlopen(req, context=_CTX, timeout=180) as resp:
+            return resp.status, _json.loads(resp.read() or b"null")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(errors="replace")
+
+
+def test_openvpn_client_instance(token, ovpn_ns):
+    """An imported profile (MADMIN as a client of an upstream server). The
+    upstream server runs in the namespace with the PKI of a MADMIN server
+    instance (never started), which also issues the profile. madmind writes
+    the profile files (key 0600, only the profile's remote, proto and blocks)
+    and runs openvpn-client@; the state comes from its management socket."""
+    base = "/api/modules/openvpn/instances"
+    status, inst = request("POST", base, {"name": "e2eupstream", "port": 51196, "subnet": "10.190.0.0/24",
+                                          "tunnel_mode": "split", "routes": [{"network": "192.168.75.0/24"}]},
+                           token=token, timeout=600)
+    assert status == 201, inst
+    sid = inst["id"]
+    pki = f"/etc/openvpn/server/{sid}"
+    cid = None
+    try:
+        status, out = request("PATCH", f"{base}/{sid}", {"endpoint": OVPN_PEER}, token=token)
+        assert status == 200, out
+        status, out = request("POST", f"{base}/{sid}/clients", {"name": "branch"}, token=token, timeout=300)
+        assert status == 201, out
+        status, profile = request("GET", f"{base}/{sid}/clients/branch/config", token=token)
+        assert status == 200 and f"remote {OVPN_PEER}" in profile, profile
+        sh("ip", "netns", "exec", "ovc", "openvpn", "--dev", "tun", "--proto", "udp", "--local", OVPN_PEER,
+           "--port", "51196", "--server", "10.189.0.0", "255.255.255.0", "--topology", "subnet",
+           "--ca", f"{pki}/ca.crt", "--cert", f"{pki}/server.crt", "--key", f"{pki}/server.key", "--dh", "none",
+           "--tls-crypt-v2", f"{pki}/tls-crypt-v2.key", "--keepalive", "10", "60",
+           "--daemon", "e2e-upstream", "--writepid", OVPN_UP_PID, "--log", "/var/log/openvpn/e2e-upstream.log")
+
+        status, out = _ovpn_import(profile + "\nscript-security 2\nup /bin/false\n", token)
+        assert status == 200 and out["status"] == "running", out
+        cid = out["id"]
+        conf = sh("cat", f"/etc/openvpn/client/{cid}.conf").stdout
+        assert f"remote {OVPN_PEER} 51196" in conf and "script-security" not in conf and "up /" not in conf, conf
+        assert sh("stat", "-c", "%a", f"/etc/openvpn/client/{cid}/client.key").stdout.strip() == "600"
+
+        def up():
+            status, st = request("GET", f"{base}/{cid}/upstream-status", token=token)
+            return status == 200 and st["connected"] and st
+        try:
+            st = wait_for(up, timeout=60, what="client instance connected upstream")
+        except AssertionError:
+            print(sh("cat", "/var/log/openvpn/e2e-upstream.log", check=False).stdout)
+            print(sh("journalctl", "-u", f"openvpn-client@{cid}", "-n", "50", "--no-pager", check=False).stdout)
+            raise
+        assert st["systemd_active"] and st["tunnel_ip"].startswith("10.189.0."), st
+        ping = sh("ping", "-c2", "-W2", "10.189.0.1", check=False)
+        assert ping.returncode == 0, ping.stdout + ping.stderr
+    finally:
+        if cid:
+            request("DELETE", f"{base}/{cid}", token=token, timeout=180)
+        sh("sh", "-c", f"[ -f {OVPN_UP_PID} ] && kill $(cat {OVPN_UP_PID}); rm -f {OVPN_UP_PID}", check=False)
+        request("DELETE", f"{base}/{sid}", token=token, timeout=180)
+        sh("rm", "-f", "/var/log/openvpn/e2e-upstream.log", check=False)
+    if cid:
+        assert sh("test", "-e", f"/etc/openvpn/client/{cid}", check=False).returncode != 0
+        assert not _unit_active(f"openvpn-client@{cid}")
+
+
 # -- strongSwan through madmind (2.21.0) -----------------------------------
 
 def _swanctl_conns():

@@ -470,6 +470,9 @@ OpenVPN è una VPN tradizionale basata su certificati, compatibile con un'ampia 
 
 Uguale a WireGuard: aggiunta client, download configurazione (file `.ovpn`), abilitazione/disabilitazione, eliminazione.
 
+- Un client revocato viene disconnesso subito; il nuovo certificato serve per ricollegarsi.
+- Un'istanza avviata riparte da sola dopo un riavvio della macchina. Se cambia il routing (modalità tunnel, rotte, DNS, site-to-site, LAN remote di un client) un'istanza attiva viene riavviata e i client si ricollegano da soli; aggiungere o revocare un client senza LAN remote non la riavvia.
+
 #### Firewall (tab "Firewall" nell'istanza)
 
 Il firewall di OpenVPN è strutturalmente identico a quello di WireGuard: stessa logica di gruppi, stessa policy predefinita per istanza, stesse opzioni di regola.

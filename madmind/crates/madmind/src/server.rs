@@ -15,6 +15,7 @@ use madmind_api::{
 
 use crate::firewall::{Firewall, FwError};
 use crate::ipsec::Ipsec;
+use crate::ovpn::Ovpn;
 use crate::sessions::{self, SessError};
 use crate::wg::Wg;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -45,6 +46,7 @@ impl Access {
 pub struct Vpn {
     pub wg: Arc<Wg>,
     pub ipsec: Arc<Ipsec>,
+    pub ovpn: Arc<Ovpn>,
 }
 
 pub struct Server {
@@ -295,6 +297,21 @@ async fn handle(
         Call::IpsecInitiate(ctl) => ipsec_control(&vpn.ipsec, request.id, "initiate", ctl).await,
         Call::IpsecTerminate(ctl) => ipsec_control(&vpn.ipsec, request.id, "terminate", ctl).await,
         Call::IpsecStatus => Response::ok(request.id, &vpn.ipsec.status().await),
+        Call::OvpnApply(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => match vpn.ovpn.apply(req).await {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+            },
+        },
+        Call::OvpnStatus => Response::ok(request.id, &vpn.ovpn.status().await),
+        Call::OvpnKill(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => match vpn.ovpn.kill(req).await {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+            },
+        },
         Call::SessionsClose(req) => match sessions::close(req).await {
             Ok(reply) => Response::ok(request.id, &reply),
             Err(e) => sess_err(request.id, e),
@@ -356,6 +373,15 @@ mod tests {
         let vpn = Vpn {
             wg: Arc::new(Wg::new(dir.path().join("wireguard.json"))),
             ipsec: Arc::new(Ipsec::new(dir.path().join("ipsec.json"), dir.path().join("charon.vici"))),
+            ovpn: Arc::new(Ovpn::new(
+                dir.path().join("openvpn.json"),
+                crate::ovpn::Paths {
+                    etc: dir.path().join("etc"),
+                    run: dir.path().join("run"),
+                    log: dir.path().join("log"),
+                    systemctl: dir.path().join("no-systemctl"),
+                },
+            )),
         };
         let server = Server::bind(&path, access, firewall, vpn).unwrap_or_else(|e| panic!("bind: {e}"));
         let (tx, rx) = watch::channel(false);

@@ -1,19 +1,19 @@
 """
 OpenVPN Module - Service Layer
 
-Business logic for OpenVPN operations: PKI management, config generation,
-interface control, IP allocation, CCD management, and firewall rules.
+Business logic for OpenVPN operations: PKI management (easy-rsa), client
+profiles, the .ovpn import parser and IP allocation. The configurations and
+the units are madmind's (sync.py, since 2.22.0).
 """
-import asyncio
 import subprocess
 import logging
 import re
 import shutil
 import urllib.request
 from pathlib import Path
-from typing import List, Dict, Optional, Tuple
+from typing import Dict, Optional, Tuple
 from datetime import datetime, timedelta, timezone
-from ipaddress import IPv4Address, IPv4Network
+from ipaddress import IPv4Network
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -21,7 +21,6 @@ from .models import OvpnInstance, OvpnClient
 from core.validation import check_client_name, check_endpoint
 from core.network.utils import get_public_ip, get_default_interface
 from core.firewall import naming
-from core.fsutil import atomic_write
 from core.timeutil import as_utc, utcnow
 
 logger = logging.getLogger(__name__)
@@ -264,11 +263,8 @@ class OpenVPNService:
                 capture_output=True, timeout=120
             )
             
-            # Regenerate CRL
+            # Regenerate CRL (the router then disconnects the client through madmind)
             OpenVPNService.regenerate_crl(instance_id)
-            
-            # Immediately disconnect the client
-            OpenVPNService.kill_client(instance_id, client_name)
             
             # Remove cert files
             for ext in [".crt", ".key", ".req"]:
@@ -348,11 +344,11 @@ class OpenVPNService:
 
     @staticmethod
     def renew_crl_if_needed(instance_id: str, threshold_days: int = None) -> bool:
-        """Regenerate the CRL if missing or close to expiry, then reload it.
+        """Regenerate the CRL if missing or close to expiry.
 
-        Returns True if the CRL was regenerated. OpenVPN reads `crl-verify <file>`
-        once at startup, so a running instance is restarted to pick up the new CRL
-        (renewal is proactive — long before expiry — so this is a rare event).
+        Returns True if the CRL was regenerated. OpenVPN reloads the
+        `crl-verify` file when it changes (at the next TLS handshake): no
+        restart.
         """
         if threshold_days is None:
             threshold_days = OpenVPNService.CRL_RENEW_THRESHOLD_DAYS
@@ -365,20 +361,7 @@ class OpenVPNService:
             f"CRL for {instance_id} needs renewal "
             f"(days remaining: {days}, threshold: {threshold_days})"
         )
-        if not OpenVPNService.regenerate_crl(instance_id):
-            return False
-
-        # Reload the daemon so the fresh CRL takes effect (file-mode crl-verify).
-        if OpenVPNService.get_instance_status(instance_id):
-            try:
-                subprocess.run(
-                    ["systemctl", "restart", f"openvpn-server@{instance_id}"],
-                    check=True, capture_output=True, timeout=60
-                )
-                logger.info(f"Restarted openvpn-server@{instance_id} to load renewed CRL")
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-                logger.error(f"Failed to restart instance {instance_id} after CRL renewal: {e}")
-        return True
+        return OpenVPNService.regenerate_crl(instance_id)
 
     @staticmethod
     def renew_server_cert(instance_id: str, days: int = 3650) -> Dict:
@@ -479,164 +462,10 @@ class OpenVPNService:
         return max(0, delta.days)
     
     # =========================================================================
-    # CCD (Client-Config-Dir) MANAGEMENT
+    # CLIENT PROFILE (the server configuration and its CCD files are
+    # written by madmind from sync.server_spec since 2.22.0)
     # =========================================================================
-    
-    @staticmethod
-    def create_ccd_file(instance_id: str, client_name: str, static_ip: str,
-                        remote_lans: list = None) -> bool:
-        """Create CCD file for static IP assignment and optional site-to-site iroutes."""
-        ccd_dir = OpenVPNService.get_ccd_dir(instance_id)
 
-        try:
-            # The name is the file name, the IP a directive: both checked,
-            # also for rows that come from a restored archive
-            ccd_file = ccd_dir / check_client_name(client_name)
-            ip_only = str(IPv4Address(static_ip.split('/')[0]))
-            lines = [f"ifconfig-push {ip_only} 255.255.255.0\n"]
-
-            # iroute tells the OpenVPN daemon to route these subnets through
-            # this specific client's tunnel (required for server-side s2s routing).
-            for lan in (remote_lans or []):
-                try:
-                    net = IPv4Network(lan, strict=False)
-                    lines.append(f"iroute {net.network_address} {net.netmask}\n")
-                except Exception:
-                    logger.warning(f"Skipping invalid remote_lan in CCD: {lan}")
-
-            atomic_write(ccd_file, "".join(lines), mode=0o644)
-
-            logger.info(f"CCD file created: {client_name} -> {ip_only}, iroutes: {remote_lans or []}")
-            return True
-        except Exception as e:
-            logger.error(f"Failed to create CCD file: {e}")
-            return False
-    
-    @staticmethod
-    def delete_ccd_file(instance_id: str, client_name: str) -> bool:
-        """Delete CCD file for a client."""
-        try:
-            ccd_file = OpenVPNService.get_ccd_dir(instance_id) / check_client_name(client_name)
-            if ccd_file.exists():
-                ccd_file.unlink()
-                logger.info(f"CCD file deleted: {client_name}")
-            return True
-        except Exception as e:
-            logger.error(f"Failed to delete CCD file: {e}")
-            return False
-    
-    # =========================================================================
-    # CONFIG GENERATION
-    # =========================================================================
-    
-    @staticmethod
-    def create_server_config(instance: OvpnInstance, remote_routes: list = None) -> str:
-        """Generate server configuration file.
-
-        remote_routes: aggregated list of remote LAN CIDRs from all clients with
-        remote_lans set. Each CIDR emits a ``route`` directive so the OS on MADMIN
-        routes traffic for that subnet through the tun interface. Pairing with the
-        per-client ``iroute`` in the CCD file lets OpenVPN dispatch packets to the
-        correct tunnel peer.
-        """
-        instance_dir = OpenVPNService.get_instance_dir(instance.id)
-        
-        _check_directive_values(instance)
-        # Parse subnet
-        network = IPv4Network(instance.subnet, strict=False)
-        
-        config_lines = [
-            f"# OpenVPN Server Config - {instance.name}",
-            f"# Generated by MADMIN",
-            "",
-            f"port {instance.port}",
-            f"proto {instance.protocol}",
-            f"dev {instance.interface}",
-            "dev-type tun",
-            "",
-            f"ca {instance_dir}/ca.crt",
-            f"cert {instance_dir}/server.crt",
-            f"key {instance_dir}/server.key",
-            f"crl-verify {instance_dir}/crl.pem",
-            f"tls-crypt-v2 {instance_dir}/tls-crypt-v2.key",
-            "dh none",  # Use ECDH instead of DH parameters
-            "",
-            f"server {network.network_address} {network.netmask}",
-            f"topology subnet",
-            "",
-            f"client-config-dir {instance_dir}/ccd",
-            "",
-            "keepalive 10 120",
-            "",
-            f"cipher {instance.cipher}",
-            f"auth {instance.auth}",
-            f"tls-version-min {instance.tls_version_min}",
-            "",
-            "user nobody",
-            "group nogroup",
-            "",
-            "persist-key",
-            "persist-tun",
-            "",
-            # Explicit interval + version: the defaults (60s, version 1) meant a
-            # disconnected client lingered in the file for up to a minute, and
-            # version 1 carries no machine-readable connect timestamp.
-            f"status /var/log/openvpn/status_{instance.id}.log 10",
-            "status-version 2",
-            f"log-append /var/log/openvpn/{instance.id}.log",
-            "verb 3",
-            "",
-            "# Management interface",
-            f"management {OpenVPNService.get_management_socket(instance.id)} unix",
-        ]
-        
-        # DNS servers
-        dns_servers = instance.dns_servers if instance.dns_servers else ["8.8.8.8", "1.1.1.1"]
-        for dns in dns_servers:
-            config_lines.append(f'push "dhcp-option DNS {dns}"')
-        
-        # Routing
-        if instance.tunnel_mode == "full":
-            config_lines.append('push "redirect-gateway def1 bypass-dhcp"')
-        else:
-            # Split tunnel - push specific routes
-            for route in instance.routes:
-                network_str = route.get('network', '')
-                if network_str:
-                    try:
-                        net = IPv4Network(network_str, strict=False)
-                        config_lines.append(f'push "route {net.network_address} {net.netmask}"')
-                    except ValueError:
-                        pass
-
-        # Site-to-site: push each MADMIN-side LAN to connecting clients.
-        # Deduplicate against split-tunnel routes already pushed above.
-        if getattr(instance, "site_to_site", False) and getattr(instance, "site_to_site_lans", None):
-            already_pushed = {
-                str(IPv4Network(r.get('network', r) if isinstance(r, dict) else r, strict=False).network_address)
-                for r in (instance.routes or [])
-                if (r.get('network', r) if isinstance(r, dict) else r)
-            }
-            for lan in instance.site_to_site_lans:
-                try:
-                    net = IPv4Network(lan, strict=False)
-                except Exception:
-                    continue
-                if str(net.network_address) not in already_pushed:
-                    config_lines.append(f'push "route {net.network_address} {net.netmask}"')
-
-        # Remote-side client LANs: emit a kernel `route` for each so the OS on
-        # MADMIN knows to forward traffic destined for those networks through the
-        # tun interface. The OpenVPN daemon then dispatches via the CCD iroute.
-        for cidr in (remote_routes or []):
-            try:
-                net = IPv4Network(cidr, strict=False)
-                config_lines.append(f"route {net.network_address} {net.netmask}")
-            except Exception:
-                pass
-
-        return "\n".join(config_lines)
-    
     @staticmethod
     def generate_client_config(instance: OvpnInstance, client: OvpnClient, endpoint: str) -> str:
         """Generate unified client .ovpn configuration."""
@@ -747,105 +576,9 @@ class OpenVPNService:
         return "\n".join(config_lines)
     
     # =========================================================================
-    # INTERFACE CONTROL
+    # CLIENT MODE — the imported .ovpn (written and run by madmind from
+    # sync.client_spec since 2.22.0)
     # =========================================================================
-    
-    @classmethod
-    async def bring_instance_up(cls, instance, db) -> bool:
-        """
-        Start an instance (server or client). Shared by the /start endpoint
-        and the on_startup restore hook. Its firewall is built from the
-        database (hooks/firewall_ir.py) once the caller commits the status.
-        """
-        start = cls.start_client_instance if instance.direction == "client" else cls.start_instance
-        return await asyncio.to_thread(start, instance.id)
-
-    @classmethod
-    async def bring_instance_down(cls, instance, db) -> bool:
-        """Stop an instance (server or client); its firewall goes with the status."""
-        stop = cls.stop_client_instance if instance.direction == "client" else cls.stop_instance
-        return await asyncio.to_thread(stop, instance.id)
-
-    @staticmethod
-    def start_instance(instance_id: str) -> bool:
-        """Start OpenVPN instance."""
-        try:
-            subprocess.run(
-                ["systemctl", "start", f"openvpn-server@{instance_id}"],
-                check=True,
-                capture_output=True, timeout=60
-            )
-            logger.info(f"Started OpenVPN instance: {instance_id}")
-            return True
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-            logger.error(f"Failed to start instance: {e}")
-            return False
-            
-    @staticmethod
-    def get_management_socket(instance_id: str) -> Path:
-        """Get management socket path."""
-        return Path(f"/var/run/openvpn/mgmt_{instance_id}.sock")
-            
-    @staticmethod
-    def send_management_command(instance_id: str, command: str) -> str:
-        """Send command to OpenVPN management interface."""
-        import socket
-        
-        sock_path = OpenVPNService.get_management_socket(instance_id)
-        if not sock_path.exists():
-            return ""
-            
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-                s.settimeout(5.0)  # 5 second timeout
-                s.connect(str(sock_path))
-                
-                # Use file object for easier line reading
-                f = s.makefile('r', encoding='utf-8')
-                
-                # Consume banner (wait for it to stop sending or just read first lines?)
-                # Banner usually starts immediately. We can just ignore it or read until we can send.
-                # Actually, standard OpenVPN management does not send a prompt by default unless 'state on' etc.
-                # We can just send the command. But we might have pending banner data in buffer.
-                # It's safer to just send.
-                
-                s.sendall(f"{command}\n".encode())
-                
-                response = ""
-                while True:
-                    line = f.readline()
-                    if not line:
-                        break
-                    
-                    response += line
-                    
-                    # Check for termination conditions
-                    if line.strip() == "END":
-                        break
-                    if line.startswith("SUCCESS:") or line.startswith("ERROR:"):
-                        # Single line commands like 'kill' return immediate status
-                        break
-                
-                s.sendall(b"quit\n")
-                return response
-        except Exception as e:
-            logger.error(f"Management command failed: {e}")
-            return ""
-            
-    @staticmethod
-    def kill_client(instance_id: str, client_name: str) -> bool:
-        """Disconnect a connected client immediately."""
-        logger.info(f"Killing client {client_name} on instance {instance_id}")
-        response = OpenVPNService.send_management_command(instance_id, f"kill {client_name}")
-        return "SUCCESS" in response
-
-    # =========================================================================
-    # CLIENT MODE — import, materialize, start/stop, upstream status
-    # =========================================================================
-
-    @staticmethod
-    def get_client_dir(instance_id: str) -> Path:
-        return OPENVPN_CLIENT_DIR / check_instance_id(instance_id)
 
     @staticmethod
     def parse_imported_ovpn(text: str) -> dict:
@@ -926,181 +659,8 @@ class OpenVPNService:
         return result
 
     @staticmethod
-    def materialize_client_instance(instance, parsed: dict) -> bool:
-        """Write all client config files and /etc/openvpn/client/{id}.conf."""
-        client_dir = OpenVPNService.get_client_dir(instance.id)
-        client_dir.mkdir(parents=True, exist_ok=True)
-
-        if parsed.get("ca"):
-            atomic_write(client_dir / "ca.crt", parsed["ca"])
-        if parsed.get("cert"):
-            atomic_write(client_dir / "client.crt", parsed["cert"])
-        if parsed.get("key"):
-            key_path = client_dir / "client.key"
-            atomic_write(key_path, parsed["key"], mode=0o600)
-
-        tls_directive = None
-        if parsed.get("tls_crypt_v2"):
-            tls_path = client_dir / "tls.key"
-            atomic_write(tls_path, parsed["tls_crypt_v2"], mode=0o600)
-            tls_directive = f"tls-crypt-v2 {tls_path}"
-        elif parsed.get("tls_crypt"):
-            tls_path = client_dir / "tls.key"
-            atomic_write(tls_path, parsed["tls_crypt"], mode=0o600)
-            tls_directive = f"tls-crypt {tls_path}"
-        elif parsed.get("tls_auth"):
-            tls_path = client_dir / "tls.key"
-            atomic_write(tls_path, parsed["tls_auth"], mode=0o600)
-            direction = parsed.get("tls_auth_direction") or "1"
-            tls_directive = f"tls-auth {tls_path} {direction}"
-
-        auth_line = None
-        if instance.auth_username and instance.auth_password:
-            # auth.txt is one value per line
-            for v in (instance.auth_username, instance.auth_password):
-                if any(ord(c) < 32 or ord(c) == 127 for c in v):
-                    raise ValueError("Invalid character in OpenVPN credentials")
-            auth_txt = client_dir / "auth.txt"
-            atomic_write(auth_txt, f"{instance.auth_username}\n{instance.auth_password}\n", mode=0o600)
-            auth_line = f"auth-user-pass {auth_txt}"
-
-        # Named tun interface: strip 'cli_' prefix, truncate to fit IFNAMSIZ (max 15)
-        short = re.sub(r'[^a-zA-Z0-9]', '', instance.id)[:11]
-        tun_iface = f"tcli{short}"[:15]
-
-        sock_path = OpenVPNService.get_management_socket(instance.id)
-
-        lines = [
-            "client",
-            f"dev {tun_iface}",
-            "dev-type tun",
-            f"proto {parsed.get('proto', 'udp')}",
-            f"remote {parsed['remote_host']} {parsed.get('remote_port', 1194)}",
-            "resolv-retry infinite",
-            "nobind",
-            "persist-key",
-            "persist-tun",
-            "remote-cert-tls server",
-            "verb 3",
-            f"management {sock_path} unix",
-            "",
-            f"ca {client_dir}/ca.crt",
-        ]
-        if parsed.get("cert"):
-            lines.append(f"cert {client_dir}/client.crt")
-        if parsed.get("key"):
-            lines.append(f"key {client_dir}/client.key")
-        if tls_directive:
-            lines.append(tls_directive)
-        if auth_line:
-            lines.append(auth_line)
-
-        conf_path = OPENVPN_CLIENT_DIR / f"{instance.id}.conf"
-        atomic_write(conf_path, "\n".join(lines) + "\n", mode=0o600)
-
-        logger.info(f"Materialized OVPN client instance {instance.id} at {conf_path}")
-        return True
-
-    @staticmethod
-    def start_client_instance(instance_id: str) -> bool:
-        try:
-            subprocess.run(
-                ["systemctl", "start", f"openvpn-client@{instance_id}"],
-                check=True, capture_output=True, timeout=60
-            )
-            logger.info(f"Started OVPN client instance: {instance_id}")
-            return True
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-            logger.error(f"Failed to start client instance {instance_id}: {e.stderr}")
-            return False
-
-    @staticmethod
-    def stop_client_instance(instance_id: str) -> bool:
-        try:
-            subprocess.run(
-                ["systemctl", "stop", f"openvpn-client@{instance_id}"],
-                check=True, capture_output=True, timeout=60
-            )
-            return True
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            return False
-
-    @staticmethod
-    def get_client_instance_status(instance_id: str) -> bool:
-        try:
-            result = subprocess.run(
-                ["systemctl", "is-active", f"openvpn-client@{instance_id}"],
-                capture_output=True, text=True, timeout=30
-            )
-            return result.stdout.strip() == "active"
-        except Exception:
-            return False
-
-    @staticmethod
-    def get_client_upstream_status(instance_id: str) -> dict:
-        """Query management socket for VPN client connection state."""
-        state_resp = OpenVPNService.send_management_command(instance_id, "state")
-        stats_resp = OpenVPNService.send_management_command(instance_id, "load-stats")
-
-        status = {
-            "state": "unknown",
-            "connected": False,
-            "tunnel_ip": None,
-            "bytes_in": 0,
-            "bytes_out": 0,
-        }
-
-        for line in state_resp.splitlines():
-            # Format: timestamp,STATE,desc,local_ip,...
-            line = line.lstrip(">STATE:").strip()
-            if "," in line:
-                parts = line.split(",")
-                if len(parts) >= 2:
-                    state_name = parts[1].upper()
-                    status["state"] = state_name
-                    status["connected"] = (state_name == "CONNECTED")
-                    if len(parts) >= 4 and parts[3]:
-                        status["tunnel_ip"] = parts[3]
-                break
-
-        m = re.search(r'bytesin=(\d+),bytesout=(\d+)', stats_resp)
-        if m:
-            status["bytes_in"] = int(m.group(1))
-            status["bytes_out"] = int(m.group(2))
-
-        return status
-
-    @staticmethod
-    def stop_instance(instance_id: str) -> bool:
-        """Stop OpenVPN instance."""
-        try:
-            subprocess.run(
-                ["systemctl", "stop", f"openvpn-server@{instance_id}"],
-                check=True,
-                capture_output=True, timeout=60
-            )
-            logger.info(f"Stopped OpenVPN instance: {instance_id}")
-            return True
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-            logger.error(f"Failed to stop instance: {e}")
-            return False
-    
-    @staticmethod
-    def get_instance_status(instance_id: str) -> bool:
-        """Check if instance is running."""
-        try:
-            result = subprocess.run(
-                ["systemctl", "is-active", f"openvpn-server@{instance_id}"],
-                capture_output=True,
-                text=True, timeout=30
-            )
-            return result.stdout.strip() == "active"
-        except (OSError, subprocess.SubprocessError):
-            return False
-    
-    @staticmethod
     def parse_connected_since(conn_info: Dict) -> Optional[datetime]:
-        """Connect time of a status-file entry, or None if unparseable.
+        """Connect time of a connected client (sync.connected_clients), or None.
 
         Prefers the epoch field, which only status-version 2+ provides. The
         human-readable fallback differs across versions — v1 emits ctime
@@ -1120,77 +680,6 @@ class OpenVPNService:
                 continue
         return None
 
-    @staticmethod
-    def get_connected_clients(instance_id: str) -> List[Dict]:
-        """Get list of connected clients via status file."""
-        # Check standard systemd path first, then config path
-        possible_paths = [
-            Path(f"/run/openvpn-server/status-{instance_id}.log"),
-            Path(f"/var/log/openvpn/status_{instance_id}.log")
-        ]
-        
-        status_file = None
-        for p in possible_paths:
-            if p.exists():
-                status_file = p
-                break
-        
-        connected = []
-        if not status_file:
-            return connected
-        
-        try:
-            content = status_file.read_text()
-            
-            # Detect version 2 (starts with TITLE, has HEADER)
-            is_v2 = "CLIENT_LIST" in content
-            
-            for line in content.split('\n'):
-                line = line.strip()
-                if not line:
-                    continue
-                    
-                if is_v2:
-                    if line.startswith('CLIENT_LIST'):
-                        # TIME,HEADER fields show:
-                        # CLIENT_LIST,CommonName,RealAddress,VirtualAddress,VirtualIPv6,BytesReceived,BytesSent,ConnectedSince,ConnectedSince(time_t),...
-                        parts = line.split(',')
-                        if len(parts) >= 8:
-                            connected.append({
-                                'common_name': parts[1],
-                                'real_address': parts[2],
-                                'virtual_address': parts[3],
-                                'bytes_received': int(parts[5]) if parts[5].isdigit() else 0,
-                                'bytes_sent': int(parts[6]) if parts[6].isdigit() else 0,
-                                'connected_since': parts[7],
-                                # Unambiguous epoch, unlike the human-readable
-                                # field whose format varies across versions.
-                                'connected_since_epoch': (
-                                    int(parts[8]) if len(parts) > 8 and parts[8].isdigit() else None
-                                ),
-                            })
-                else:
-                    # Version 1 parsing
-                    if line.startswith('ROUTING TABLE'):
-                        break
-                    # V1 client list section typically starts after "Common Name,..." header
-                    # But reliable way involves skipping headers
-                    if ',' in line and not line.startswith('Updated') and not line.startswith('Common Name'):
-                        parts = line.split(',')
-                        if len(parts) >= 5:
-                            connected.append({
-                                'common_name': parts[0],
-                                'real_address': parts[1],
-                                # V1 doesn't always show VIP in client list, but in routing table
-                                'bytes_received': int(parts[2]) if parts[2].isdigit() else 0,
-                                'bytes_sent': int(parts[3]) if parts[3].isdigit() else 0,
-                                'connected_since': parts[4],
-                            })
-                            
-        except Exception as e:
-            logger.error(f"Failed to parse status file {status_file}: {e}")
-        
-        return connected
     
     # =========================================================================
     # IP ALLOCATION
