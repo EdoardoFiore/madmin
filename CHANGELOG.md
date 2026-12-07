@@ -8,6 +8,14 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.23.1] - 2026-12-07
+
+### Fixed
+- IPsec: starting a tunnel whose peer is unreachable showed charon's last log line ("establishing IKE_SA '...' failed") when charon gave up before logging a retransmit; it now says the peer does not answer, as for a silent peer.
+
+### Tests
+- Unit: the cause of a failed start read from charon's log.
+
 ## [2.23.0] - 2026-12-07
 
 ### Changed
