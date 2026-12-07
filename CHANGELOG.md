@@ -8,6 +8,13 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.14.0] - 2026-12-07
+
+### Changed
+- Firewall UI: fewer buttons. The hub toolbar keeps the Standard/Advanced switch and Objects; packet tracer, traffic capture, ruleset preview and versions are in a ⋮ menu. Advanced: New rule stays, gateway access, export and import go to a ⋮ menu; each rule keeps Edit, the rest (terminate sessions, capture, duplicate, delete) is in its ⋮ menu, as in Standard.
+- Configuration versions kept: 100 instead of 500, configurable with `CONFIG_VERSIONS_KEEP` (10..1000). Pruning never removes a version on trial or the last confirmed one (the rollback base). The archive keeps the same number. Measured on the test VM: about 1 kB per version with a few rules (PostgreSQL compresses the state), a few tens of kB with hundreds.
+- Versions panel: a version whose previous one was pruned says so instead of failing.
+
 ## [2.13.0] - 2026-12-07
 
 ### Changed
