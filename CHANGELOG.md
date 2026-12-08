@@ -8,6 +8,22 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.27.0] - 2026-12-08
+
+### Security
+- The OpenVPN PKI is kept by madmind. madmind creates the CA (ECDSA P-256), signs server and client certificates, signs the CRL and generates the tls-crypt-v2 server key (`pki_create_ca`, `pki_issue`, `pki_crl`, `pki_tls_server`). The database keeps certificates and CRL as PEM and every private key only sealed (`ovpn_ca_key`, `ovpn_server_key`, `ovpn_client_key`, `ovpn_tls_server`); the CA key never leaves madmind open. No easy-rsa, no openssl and no key file in the backend any more.
+- A client's `.ovpn` profile is composed by madmind (`ovpn_profile`), with a tls-crypt-v2 client key generated for it: the only place a key leaves open, and only the client's own (a server key cannot be rendered into a profile).
+- madmind writes the server's PKI files from the spec (`ovpn_apply`): keys 0600, certificates and CRL 0644, folder 0755. A new CRL (revoked client) is read by OpenVPN at the next connection, without a restart; a renewed server certificate restarts the server.
+
+### Changed
+- New server keys are ECDSA P-256; CAs taken over from easy-rsa (RSA) keep signing, and their CRL carries the CA's own key identifier.
+- Instances from before this version are taken over once at startup and after a restore (`pki.migrate_from_files`): CA, server certificate and key, the clients' certificates and keys, revoked serials from `index.txt` and the tls-crypt-v2 key go into the database, keys sealed. The easy-rsa folders stay on disk for a rollback (removed in a later version) and archives from before this version still restore them (manifest `config_export.legacy_files`).
+- OpenVPN module 1.9.0: step `0002` adds the PKI columns (`ca_cert`, `ca_key`, `server_cert`, `server_key`, `server_serial`, `tls_server_key`, `crl`, `crl_next_update`, `crl_number`, `revoked_serials`; clients `cert`, `key`, `cert_serial`); the `easy-rsa` package is no longer a dependency; new archives carry the PKI in the module's rows and no files.
+- madmind: `rcgen` and `x509-parser` for X.509; the ISC license is allowed (`ring`, `untrusted`).
+
+### Tests
+- madmind: new CA, server and client certificates verified with `openssl verify`, CRL with revoked serials (`-crl_check`), an easy-rsa style RSA CA signing and listing in its CRL, refused requests, scratch folder private and removed, PKI file modes, CRL change without restart. Unit: PKI flow through the mock (create, issue, revoke, CRL number, renewal, profile), a server key refused in a profile, easy-rsa parsing (text dump, `index.txt`), specs with a sealed PKI and refusing a missing or plain one. e2e: PKI sealed in the database, file modes, `openssl verify` of the server certificate against the CRL, a real client connected with the madmind profile, revoked client in the CRL and refused without a restart.
+
 ## [2.26.0] - 2026-12-08
 
 ### Security
