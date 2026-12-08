@@ -141,6 +141,10 @@ class LoginRateLimiter:
                         f"Rate limit: {key} blocked for {duration}s "
                         f"(block #{rec.block_count}, {rec.attempts} total attempts)"
                     )
+                    from core.events import service as events
+                    events.user("auth.locked_out", f"logins from {key} blocked for {duration}s", level="warning",
+                                obj=key, data={"seconds": duration, "block": rec.block_count,
+                                               "attempts": rec.attempts})
 
     @staticmethod
     def _should_block(rec: _Record) -> bool:

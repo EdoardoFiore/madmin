@@ -88,6 +88,9 @@ async def stream_capture(
         raise HTTPException(status_code=429, detail=str(e))
     except capture.CaptureError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    from core.events import service as events
+    events.user("firewall.capture_started", f"traffic capture started on {spec.interface}",
+                obj=spec.interface, data={"filter": expr or ""})
 
     async def body():
         async for ev in capture.events(sess):

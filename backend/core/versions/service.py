@@ -181,7 +181,15 @@ async def record_quietly(session: AsyncSession, kind: str, **kwargs) -> Optional
             # A failing read must not leave the caller's transaction aborted
             async with session.begin_nested():
                 kwargs["state"] = await snapshot(session)
-        return await record(session, kind, **kwargs)
+        v = await record(session, kind, **kwargs)
+        if v is not None:
+            from core.events import service as events
+            author = v.author or "system"
+            events.emit("system" if author == "system" else "user", "firewall.version",
+                        f"configuration version {v.number} ({v.kind}){': ' + v.message if v.message else ''}",
+                        actor=None if author == "system" else author,
+                        data={"number": v.number, "kind": v.kind, "status": v.status})
+        return v
     except Exception as e:
         logger.error(f"Configuration version not recorded ({kind}): {e}", exc_info=True)
         return None

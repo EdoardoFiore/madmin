@@ -41,6 +41,7 @@ from .dependencies import (
     oauth2_scheme
 )
 from .rate_limiter import login_rate_limiter, user_key
+from core.events import service as events
 from core.timeutil import utcnow
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
@@ -208,6 +209,8 @@ async def logout(
     session: AsyncSession = Depends(get_session)
 ):
     """End every session of the current user (all browsers and devices)."""
+    from core.events import service as events
+    events.user("auth.logout", f"{current_user.username} logged out", actor=current_user.username)
     service.revoke_sessions(current_user)
     session.add(current_user)
     await session.commit()
@@ -277,6 +280,10 @@ async def login(
 
     # Inactive: same error, so the account status is not revealed
     if not user or not user.is_active:
+        from core.events import service as events
+        events.user("auth.login_failed", f"login refused for {form_data.username[:100]}", level="warning",
+                    actor=form_data.username[:100], client_ip=client_ip,
+                    data={"reason": "inactive" if user else "credentials"})
         await login_rate_limiter.record_failure(session, *limit_keys)
         # Committed here: the exception below makes get_session roll back,
         # which used to discard every recorded failure
@@ -316,7 +323,7 @@ async def login(
         return {"access_token": temp_token, "token_type": "password_change_required"}
 
     # Update last login
-    await service.update_last_login(session, user)
+    await service.update_last_login(session, user, client_ip)
     await session.commit()
 
     # Create token
@@ -360,7 +367,7 @@ async def manager_ticket_login(
             detail="Ticket non valido o scaduto",
         )
     await login_rate_limiter.record_success(session, client_ip)
-    await service.update_last_login(session, user)
+    await service.update_last_login(session, user, client_ip, how="manager_ticket")
     await session.commit()
 
     access_token = service.create_access_token(
@@ -426,8 +433,13 @@ async def verify_2fa_login(
             attempts = _2fa_attempts.get(user_id_str, 0) + 1
             _2fa_attempts[user_id_str] = attempts
 
+            from core.events import service as events
+            events.user("auth.2fa_failed", f"wrong 2FA code for {user.username}", level="warning",
+                        actor=user.username, client_ip=client_ip, data={"attempts": attempts})
             if attempts >= _2FA_MAX_ATTEMPTS:
                 # Lock the user's 2FA — superuser must reset it
+                events.user("auth.2fa_locked", f"2FA of {user.username} locked after {attempts} wrong codes",
+                            level="error", actor=user.username, client_ip=client_ip)
                 user.totp_locked = True
                 session.add(user)
                 # Also revoke the temporary token and every session
@@ -465,7 +477,7 @@ async def verify_2fa_login(
         return {"access_token": temp_token, "token_type": "password_change_required"}
 
     # Update last login
-    await service.update_last_login(session, user)
+    await service.update_last_login(session, user, client_ip, how="2fa")
     await session.commit()
 
     # Create final access token
@@ -668,6 +680,7 @@ async def create_user(
     try:
         user = await service.create_user(session, user_data)
         await session.commit()
+        events.user("users.created", f"user {user.username} created", obj=user.username)
         # Re-fetch to get eagerly-loaded permissions (commit expires all relationships)
         user = await service.get_user_by_username(session, user.username)
         return _user_response(user)
@@ -731,6 +744,8 @@ async def update_user(
         if user_data.is_active is False or user_data.password is not None:
             service.revoke_sessions(updated_user)
         await session.commit()
+        changed = sorted(user_data.model_dump(exclude_unset=True).keys())
+        events.user("users.updated", f"user {username} changed", obj=username, data={"fields": ",".join(changed)})
 
         # Re-fetch to get eagerly-loaded permissions (commit expires all relationships)
         updated_user = await service.get_user_by_username(session, username)
@@ -769,6 +784,7 @@ async def delete_user(
 
     await service.delete_user(session, user.id)
     await session.commit()
+    events.user("users.deleted", f"user {username} deleted", obj=username, level="warning")
 
 
 # --- Permission Management ---
@@ -835,6 +851,7 @@ async def disable_user_2fa(
     service.revoke_sessions(user)
 
     await session.commit()
+    events.user("auth.2fa_reset", f"2FA of {username} reset", obj=username, level="warning")
 
 
 @router.put("/users/{username}/permissions", response_model=UserResponse)
@@ -886,6 +903,8 @@ async def set_user_permissions(
     try:
         await service.set_user_permissions(session, user.id, permission_slugs)
         await session.commit()
+        events.user("users.permissions_changed", f"permissions of {username} changed", obj=username,
+                    data={"permissions": ",".join(sorted(permission_slugs))[:300]})
         # Re-fetch to get eagerly-loaded permissions (commit expires all relationships)
         updated_user = await service.get_user_by_username(session, username)
         return _user_response(updated_user)
@@ -920,6 +939,8 @@ async def change_own_password(
     service.revoke_sessions(current_user)
 
     await session.commit()
+    events.user("auth.password_changed", f"{current_user.username} changed their password",
+                obj=current_user.username)
 
     return {"message": "Password updated successfully. Please log in again."}
 
@@ -1014,6 +1035,7 @@ async def enable_2fa(
     current_user.totp_enabled = True
     session.add(current_user)
     await session.commit()
+    events.user("auth.2fa_enabled", f"{current_user.username} enabled 2FA", obj=current_user.username)
 
     return {"message": "2FA activated successfully"}
 
@@ -1054,6 +1076,8 @@ async def disable_2fa(
     current_user.backup_codes = None
     session.add(current_user)
     await session.commit()
+    events.user("auth.2fa_disabled", f"{current_user.username} disabled 2FA", obj=current_user.username,
+                level="warning")
 
     return {"message": "2FA disabled"}
 

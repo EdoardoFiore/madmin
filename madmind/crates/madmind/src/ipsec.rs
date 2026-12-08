@@ -368,6 +368,18 @@ impl Ipsec {
                 warn!(connection = %e.connection, "ipsec: {}", e.error);
             }
             info!(connections = loaded.digests.len(), "ipsec: connections loaded into charon (started {since})");
+            // the first answer after madmind started is not news
+            if known.is_some() {
+                let n = loaded.digests.len().to_string();
+                crate::events::module(
+                    "strongswan",
+                    crate::events::Level::Warning,
+                    "ipsec.charon_restarted",
+                    None,
+                    format!("charon restarted: {n} connection(s) loaded again"),
+                    crate::events::data([("connections", &n)]),
+                );
+            }
             inner.since = loaded.since;
             inner.digests = loaded.digests;
         }

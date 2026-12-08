@@ -145,7 +145,8 @@ async def activate_module(
         
         if not result.get("success"):
             raise HTTPException(status_code=400, detail=result.get("error", "Attivazione fallita"))
-        
+        from core.events import service as events
+        events.user("modules.activated", f"module {module_id} activated", obj=module_id, module=module_id)
         return result
     except HTTPException:
         raise
@@ -186,7 +187,9 @@ async def deactivate_module(
         
         if not result.get("success"):
             raise HTTPException(status_code=400, detail=result.get("error", "Disattivazione fallita"))
-        
+        from core.events import service as events
+        events.user("modules.deactivated", f"module {module_id} deactivated", obj=module_id, module=module_id,
+                    level="warning")
         return result
     except HTTPException:
         raise

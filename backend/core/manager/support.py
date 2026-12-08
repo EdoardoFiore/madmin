@@ -101,6 +101,10 @@ async def _ui_open(args: UiOpenArgs, ctx: CommandContext) -> dict:
             await session.commit()
             await session.refresh(user)
         ticket = _new_ticket(user.id)
+        from core.events import service as events
+        events.user("manager.support_ui", f"manager support access to the panel for {ctx.operator}",
+                    level="warning", actor=f"manager:{ctx.operator}", obj=user.username,
+                    data={"until": user.expires_at.isoformat()})
         return {
             "username": user.username,
             "ticket": ticket,
@@ -187,6 +191,9 @@ async def _ssh_grant(args: SshGrantArgs, ctx: CommandContext) -> dict:
         expires_at = await asyncio.to_thread(_grant, manager_agent.identity.instance_id, args.minutes)
     except RuntimeError as e:
         raise CommandError(str(e))
+    from core.events import service as events
+    events.user("manager.support_ssh", f"manager support SSH access for {ctx.operator}", level="warning",
+                actor=f"manager:{ctx.operator}", data={"until": expires_at.isoformat()})
     return {
         "user": sshd.SUPPORT_USER,
         "principal": sshd.principal(manager_agent.identity.instance_id),
@@ -237,11 +244,15 @@ async def sweep_once() -> None:
     expired = await _delete_support_users(only_expired=True)
     if expired:
         logger.info("Manager support accounts expired: %s", ", ".join(expired))
+        from core.events import service as events
+        events.system("manager.support_expired", f"manager support access expired: {', '.join(expired)}")
         manager_agent.send_event(protocol.EVENT_SUPPORT_EXPIRED, {"ui": expired})
     exp = await asyncio.to_thread(_grant_state)
     if exp is not None and exp <= datetime.now(timezone.utc):
         await asyncio.to_thread(_revoke_grant)
         logger.info("Manager support SSH grant expired")
+        from core.events import service as events
+        events.system("manager.support_expired", "manager support SSH access expired")
         manager_agent.send_event(protocol.EVENT_SUPPORT_EXPIRED, {"ssh": True})
 
 

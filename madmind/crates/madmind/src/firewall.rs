@@ -118,6 +118,13 @@ impl Firewall {
             warn!("firewall: an unconfirmed ruleset was pending, loading the confirmed one");
             self.inner.lock().await.last_commit =
                 Some(CommitEvent { outcome: CommitOutcome::RolledBack, reason: CommitReason::Restart, at: now() });
+            crate::events::system(
+                crate::events::Level::Warning,
+                "firewall.rolled_back",
+                None,
+                "unconfirmed ruleset rolled back (restart)".into(),
+                crate::events::data([("reason", "restart")]),
+            );
         }
         let script = match tokio::fs::read_to_string(&self.state).await {
             Ok(s) => s,
@@ -297,6 +304,17 @@ impl Firewall {
         inner.ruleset = inner.confirmed.clone();
         self.clear_pending(&mut inner, CommitOutcome::RolledBack, reason).await;
         warn!(?reason, "firewall: rolled back to the confirmed ruleset");
+        if reason != CommitReason::Request {
+            // asked for: the backend records it; on its own: an event
+            let why = if reason == CommitReason::Timeout { "timeout" } else { "restart" };
+            crate::events::system(
+                crate::events::Level::Warning,
+                "firewall.rolled_back",
+                None,
+                format!("unconfirmed ruleset rolled back ({why})"),
+                crate::events::data([("reason", why)]),
+            );
+        }
         Ok(true)
     }
 
@@ -377,10 +395,25 @@ impl Firewall {
                 inner.baseline = self.listing().await.ok();
                 inner.repairs += 1;
                 inner.last_error = None;
+                let what = if listing.is_none() { "missing" } else { "changed" };
+                crate::events::system(
+                    crate::events::Level::Warning,
+                    "firewall.repaired",
+                    None,
+                    format!("table inet madmin {what} outside madmind, loaded again"),
+                    crate::events::data([("cause", what)]),
+                );
             }
             Err(e) => {
                 error!("firewall: repair failed: {e}");
                 inner.last_error = Some(format!("repair failed: {e}"));
+                crate::events::system(
+                    crate::events::Level::Error,
+                    "firewall.repair_failed",
+                    None,
+                    format!("table inet madmin not loaded again: {e}"),
+                    crate::events::data([("error", &e)]),
+                );
             }
         }
     }

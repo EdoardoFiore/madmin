@@ -85,6 +85,9 @@ async def pending_started(until: datetime) -> None:
     global _awaiting
     from core.versions import service as versions
     _awaiting = True
+    from core.events import service as events
+    events.user("firewall.pending", f"firewall change loaded on trial until {until:%H:%M:%S} UTC",
+                level="warning", data={"until": until.isoformat()})
     try:
         await versions.set_pending_deadline(until)
     except Exception as e:
@@ -166,6 +169,10 @@ async def _restore_confirmed(session, reason: str) -> None:
     await versions.resolve_pending("rolled_back")
     logger.warning(f"Firewall change rolled back ({reason}), database restored to version "
                    f"{base.number if base else '-'}")
+    from core.events import service as events
+    events.emit("user" if reason == "request" else "system", "firewall.rolled_back",
+                f"firewall change rolled back ({reason}), back to version {base.number if base else '-'}",
+                level="warning", data={"reason": reason, "version": base.number if base else None})
 
 
 async def recover(session) -> Optional[str]:
@@ -189,6 +196,9 @@ async def confirm() -> dict:
         if reply.get("confirmed"):
             _awaiting = False
             count = await versions.resolve_pending("confirmed")
+            from core.events import service as events
+            events.user("firewall.confirmed", f"firewall change confirmed ({count} version(s))",
+                        data={"versions": count})
             return {"outcome": "confirmed", "versions": count}
         # Nothing pending in madmind any more: settle with what happened
         async with async_session_maker() as session:

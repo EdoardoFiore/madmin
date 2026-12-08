@@ -106,6 +106,7 @@ class MadmindClient:
 # --- Sealed secrets in the mock (the format of madmind's, no encryption) ------------
 
 MOCK_KEY_ID = "6d6f636b6d6f636b"
+MOCK_BOOT = "6d6f636b"
 # The fields of each call that carry a sealed secret (madmind-api SECRET_FIELDS)
 SECRET_FIELDS = (
     ("wg_apply", ("interfaces", "*", "private_key"), "wg_private"),
@@ -211,6 +212,15 @@ class MockMadmindClient(MadmindClient):
         # Reverse proxy: the last proxy_apply, nginx-revproxy running or not
         self.proxy: Optional[dict] = None
         self.proxy_up = False
+        # Events madmind would have recorded (events_read)
+        self.events: list[dict] = []
+
+    def mock_event(self, kind: str, message: str, *, category: str = "system", level: str = "info",
+                   module: Optional[str] = None, obj: Optional[str] = None, data: Optional[dict] = None) -> None:
+        import time
+        self.events.append({"seq": len(self.events) + 1, "ts": int(time.time() * 1000), "category": category,
+                            "module": module, "level": level, "kind": kind, "object": obj, "message": message,
+                            "data": dict(data or {})})
 
     def _end(self, outcome: str, reason: str) -> None:
         import time
@@ -232,6 +242,13 @@ class MockMadmindClient(MadmindClient):
             for m, path, kind in SECRET_FIELDS:
                 if m == method:
                     _open_at(params, path, kind)
+        if method == "events_read":
+            # events recorded by tests (mock_events), numbered from 1
+            p = params or {}
+            after = int(p.get("after") or 0) if p.get("boot") == MOCK_BOOT else 0
+            new = [e for e in self.events if e["seq"] > after][:int(p.get("max") or 1000)]
+            return {"boot": MOCK_BOOT, "events": new, "next": new[-1]["seq"] if new else min(after, len(self.events)),
+                    "lost": 0}
         if method == "secret_info":
             return {"key_id": MOCK_KEY_ID}
         if method == "secret_export_key":

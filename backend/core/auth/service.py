@@ -360,10 +360,14 @@ async def delete_user(session: AsyncSession, user_id: uuid.UUID) -> bool:
     return True
 
 
-async def update_last_login(session: AsyncSession, user: User) -> None:
-    """Update user's last login timestamp."""
+async def update_last_login(session: AsyncSession, user: User, client_ip: Optional[str] = None,
+                            how: str = "password") -> None:
+    """Update user's last login timestamp (a login completed: an event too)."""
     user.last_login = utcnow()
     session.add(user)
+    from core.events import service as events
+    events.user("auth.login", f"{user.username} logged in", actor=user.username, client_ip=client_ip,
+                data={"method": how})
 
 
 # --- Permission Management ---

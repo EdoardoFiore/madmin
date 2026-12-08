@@ -426,6 +426,14 @@ impl Dhcp {
         .ok()
         .flatten();
         if let Some(spec) = needed {
+            crate::events::module(
+                "dhcp",
+                crate::events::Level::Warning,
+                "dhcp.reapplied",
+                None,
+                "Kea brought back in line (interface changed or Kea stopped)".into(),
+                crate::events::data([]),
+            );
             self.reapply(spec).await;
         }
     }

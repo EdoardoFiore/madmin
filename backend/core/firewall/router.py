@@ -1738,6 +1738,9 @@ async def flush_rule_conntrack(
     if not dry_run:
         logger.info(f"Closed {result['deleted']} sessions for rule {rule.id} "
                     f"({result['uncertain']} uncertain, {result['protected']} of the client kept)")
+        from core.events import service as events
+        events.user("firewall.sessions_closed", f"{result['deleted']} session(s) of rule {rule.id} closed",
+                    obj=f"rule {rule.id}", data={"closed": result["deleted"], "rule": rule.id})
     return result
 
 
@@ -1765,6 +1768,9 @@ async def close_revoked_sessions(
     if not dry_run:
         logger.info(f"Closed {result['deleted']} sessions no longer accepted "
                     f"({result['uncertain']} uncertain, {result['protected']} of the client kept)")
+        from core.events import service as events
+        events.user("firewall.sessions_closed", f"{result['deleted']} session(s) no longer accepted closed",
+                    data={"closed": result["deleted"]})
     return result
 
 
@@ -1808,6 +1814,9 @@ async def close_sessions(
         raise HTTPException(status_code=400, detail="Non è possibile chiudere le sessioni del proprio client")
     reply = await _madmind_sessions("sessions_close", {"sessions": keys})
     logger.info(f"Closed {reply.get('closed', 0)} sessions by hand ({reply.get('gone', 0)} already gone)")
+    from core.events import service as events
+    events.user("firewall.sessions_closed", f"{reply.get('closed', 0)} session(s) closed by hand",
+                data={"closed": reply.get("closed", 0)})
     return reply
 
 

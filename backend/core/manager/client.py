@@ -386,6 +386,9 @@ class ManagerAgent:
         self.connected = True
         await asyncio.to_thread(self._write_status)
         logger.info("Manager: connected to %s as %s", identity.manager_url, identity.instance_id)
+        from core.events import service as events
+        events.system("manager.connected", f"connected to the manager {identity.manager_url}",
+                      data={"url": identity.manager_url})
         await self._report_ca()
         manager_host = urlsplit(identity.manager_url).hostname or ""
         tasks = [
@@ -400,6 +403,8 @@ class ManagerAgent:
         finally:
             self.connected = False
             self._outbox = None
+            from core.events import service as events
+            events.system("manager.disconnected", "connection to the manager closed", level="warning")
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)

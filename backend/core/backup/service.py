@@ -387,9 +387,18 @@ async def import_config(session: AsyncSession, archive_path: str, passphrase: Op
     """Restore an archive, decrypting it first when it is encrypted (see _import_plain_archive)."""
     if not os.path.exists(archive_path):
         return {"success": False, "errors": ["File non trovato"]}
+    from core.events import service as events
     try:
         with _readable_archive(archive_path, passphrase) as plain_path:
-            return await _import_plain_archive(session, plain_path)
+            result = await _import_plain_archive(session, plain_path)
+        name = os.path.basename(archive_path)
+        if result.get("success"):
+            events.user("backup.restored", f"configuration restored from {name}", obj=name, level="warning",
+                        data={"warnings": len(result.get("warnings") or [])})
+        else:
+            events.user("backup.restore_failed", f"restore from {name} failed", obj=name, level="error",
+                        data={"errors": "; ".join(map(str, result.get("errors") or []))})
+        return result
     except (PassphraseRequired, WrongPassphrase, UnknownArchiveFormat) as e:
         err = _archive_error(e)
         return {"success": False, "errors": [err["error"]], "passphrase_required": err["passphrase_required"]}

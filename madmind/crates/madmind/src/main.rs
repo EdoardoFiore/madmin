@@ -7,8 +7,10 @@ mod ct;
 mod dhcp;
 mod dns;
 mod eval;
+mod events;
 mod firewall;
 mod ipsec;
+mod monitor;
 mod nl;
 mod ovpn;
 mod pki;
@@ -200,6 +202,8 @@ async fn serve(args: Args) -> Result<()> {
     let boot = proxy.clone();
     tokio::spawn(async move { boot.start().await });
     let services = server::Services { wg, ipsec, ovpn, dns, dhcp, proxy };
+    let monitor = Arc::new(monitor::Monitor { net: PathBuf::from("/sys/class/net"), svc: services.clone() });
+    tokio::spawn(monitor.run());
     let server = server::Server::bind(&args.socket, args.access, fw.clone(), services)?;
     let repairs = fw.clone();
     tokio::spawn(async move {
@@ -220,6 +224,13 @@ async fn serve(args: Args) -> Result<()> {
         }
     });
     info!(socket = %server.path().display(), protocol = PROTOCOL_VERSION, "madmind {} ready", env!("CARGO_PKG_VERSION"));
+    events::system(
+        events::Level::Info,
+        "madmind.started",
+        None,
+        format!("madmind {} started", env!("CARGO_PKG_VERSION")),
+        events::data([("version", env!("CARGO_PKG_VERSION"))]),
+    );
     let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
 
     let (tx, rx) = watch::channel(false);

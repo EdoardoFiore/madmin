@@ -85,6 +85,12 @@ Gli aggiornamenti automatici dei dati (set FQDN/geo) sono operazioni sui dati. N
   - apt, needrestart, reboot e update tramite unit transitorie;
   - CA e principals di sshd;
   - file `irrecoverable_files` presi da un'allowlist dei manifest.
+- **Eventi** (2.28.0, prima parte della coda Log):
+  - madmind registra quello che fa da solo e quello che vede cambiare in un buffer circolare in memoria (`events.rs`, 5000 eventi numerati da 1 a ogni avvio, `boot` = id dell'avvio): avvio, firewall ricaricato perché cambiato da fuori o non ricaricato, modifica non confermata annullata (scadenza, riavvio), charon riavviato, Kea riallineato; e da `monitor.rs` (ogni 10 s, il primo giro fa solo la fotografia) interfacce su/giù, peer WireGuard con o senza handshake recente (180 s), client OpenVPN connessi/disconnessi e istanze client collegate o no, SA IKE stabilite/chiuse/rinnovate, lease DHCP nuovi/rinnovati/terminati (ogni 30 s). Ogni evento va anche nel journal.
+  - Il backend li legge con un cursore (`events_read`: `boot` + ultimo `seq`; un altro `boot` riparte dal primo tenuto, `lost` conta quelli persi) ogni 3 s e li salva nella tabella `event_log` insieme al cursore (`event_cursor`) in una sola transazione: un riavvio di una delle due parti non li perde né li ripete. madmind non tocca il DB.
+  - Il backend scrive i suoi (`core/events`, coda come l'audit): accessi, accessi rifiutati, blocchi, 2FA, utenti e permessi, versioni del firewall, prova/conferma/annullamento, sessioni chiuse, cattura avviata, moduli attivati/disattivati, backup e ripristini, avvio/arresto e aggiornamento di MADMIN, manager collegato e accessi di supporto, disco/RAM oltre il 90% (e rientro sotto l'85%), certificati e CRL a meno di 30 giorni dalla scadenza (hook `hooks/expiring.py` dei moduli, una volta al giorno).
+  - Categorie `user`, `system`, `module`; livelli info/avviso/errore; un hook `hooks/describe_event.py` del modulo aggiunge i nomi (client WireGuard dalla chiave, istanza OpenVPN, tunnel IPsec). Conservazione per categoria (default 365/180/30 giorni) e categorie inoltrate a syslog (`MSGID EVENT`) in `event_settings`.
+  - Vista Log: scheda Eventi (filtri per categoria, livello, modulo, testo; export CSV; impostazioni), poi Audit e System log. I prossimi blocchi aggiungono i pacchetti bloccati (NFLOG) e il traffico (conntrack), in tabelle PostgreSQL partizionate per giorno con lo stesso schema di lettura a cursore.
 
 ## Moduli
 

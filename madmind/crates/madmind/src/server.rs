@@ -48,6 +48,7 @@ impl Access {
 }
 
 /// The subsystems that run a service from a desired set (VPNs, DNS).
+#[derive(Clone)]
 pub struct Services {
     pub wg: Arc<Wg>,
     pub ipsec: Arc<Ipsec>,
@@ -275,6 +276,10 @@ async fn handle(
             Err(e) => fw_err(request.id, e),
         },
         Call::FirewallStatus => Response::ok(request.id, &firewall.status().await),
+        Call::EventsRead(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => Response::ok(request.id, &crate::events::read(&req)),
+        },
         Call::SessionsList(req) => match sessions::list(req, firewall.loaded().await).await {
             Ok(reply) => Response::ok(request.id, &reply),
             Err(e) => sess_err(request.id, e),

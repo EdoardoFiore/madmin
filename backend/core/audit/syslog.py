@@ -99,6 +99,36 @@ def format_rfc5424(
     return frame.encode("utf-8")
 
 
+_EVENT_SEVERITY = {"error": 3, "warning": 4, "info": 6}
+
+
+def format_event_rfc5424(
+    *,
+    facility: int,
+    app_name: str,
+    hostname: str,
+    timestamp: datetime,
+    category: str,
+    level: str,
+    kind: str,
+    module: Optional[str],
+    obj: Optional[str],
+    actor: Optional[str],
+    client_ip: Optional[str],
+    message: str,
+) -> bytes:
+    """An event (core.events) as an RFC 5424 frame; MSGID is 'EVENT'."""
+    pri = facility * 8 + _EVENT_SEVERITY.get(level, 6)
+    ts = timestamp.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    host = (hostname or "-").replace(" ", "_")[:255] or "-"
+    app = (app_name or "madmin").replace(" ", "_")[:48] or "madmin"
+    params = [("cat", category), ("level", level), ("kind", kind), ("module", module), ("object", obj),
+              ("user", actor), ("ip", client_ip)]
+    sd = f"[{SD_ID} " + " ".join(f'{k}="{_sd_escape(v)}"' for k, v in params if v) + "]"
+    frame = f"<{pri}>1 {ts} {host} {app} - EVENT {sd} {_printable(message)}"
+    return frame.encode("utf-8")
+
+
 # Connect and write timeout for TCP/TLS delivery (seconds)
 _IO_TIMEOUT = 10
 
@@ -126,6 +156,8 @@ class SyslogForwarder:
             "enabled": False, "host": "", "port": 514, "protocol": "udp",
             "facility": 16, "app_name": "madmin", "forward_reads": False,
             "min_status": 0, "tls_ca_cert": None, "tls_verify": True,
+            # core.events categories sent (event_settings)
+            "event_categories": ["user", "system", "module"],
         }
 
     # --- Config -----------------------------------------------------------
@@ -152,6 +184,10 @@ class SyslogForwarder:
                     }
                 else:
                     self._cfg = self._defaults()
+                from core.events.models import EventSettings
+                ev = (await session.execute(select(EventSettings).where(EventSettings.id == 1))).scalar_one_or_none()
+                if ev is not None:
+                    self._cfg["event_categories"] = list(ev.syslog_categories or [])
         except Exception as e:
             logger.error(f"Syslog load_config failed: {e}")
             self._cfg = self._defaults()
@@ -200,6 +236,19 @@ class SyslogForwarder:
             if self._dropped % 100 == 1:
                 logger.debug(f"Syslog queue full, dropped {self._dropped} entries")
 
+    def submit_event(self, *, timestamp: datetime, category: str, level: str, kind: str, module: Optional[str],
+                     obj: Optional[str], actor: Optional[str], client_ip: Optional[str], message: str) -> None:
+        """An event (core.events), when its category is forwarded. Non-blocking."""
+        cfg = self._cfg
+        if not cfg.get("enabled") or not cfg.get("host") or category not in (cfg.get("event_categories") or []):
+            return
+        item = {"type": "event", "timestamp": timestamp, "category": category, "level": level, "kind": kind,
+                "module": module, "obj": obj, "actor": actor, "client_ip": client_ip, "message": message}
+        try:
+            self._queue.put_nowait(item)
+        except asyncio.QueueFull:
+            self._dropped += 1
+
     # --- Delivery ---------------------------------------------------------
 
     def _build_ssl_context(self) -> ssl.SSLContext:
@@ -213,6 +262,11 @@ class SyslogForwarder:
         return ctx
 
     def _format(self, item: dict) -> bytes:
+        if item.get("type") == "event":
+            fields = {k: v for k, v in item.items() if k != "type"}
+            return format_event_rfc5424(facility=int(self._cfg.get("facility", 16)),
+                                        app_name=self._cfg.get("app_name", "madmin"),
+                                        hostname=self._hostname, **fields)
         return format_rfc5424(
             facility=int(self._cfg.get("facility", 16)),
             app_name=self._cfg.get("app_name", "madmin"),

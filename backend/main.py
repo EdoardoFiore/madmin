@@ -239,6 +239,9 @@ async def lifespan(app: FastAPI):
                             disk_used=stats["disk"]["used"],
                             disk_total=stats["disk"]["total"]
                         )
+                        from core.events import service as events
+                        events.check_usage("disk", stats["disk"]["percent"])
+                        events.check_usage("ram", stats["memory"]["percent"])
                     
                     # Collect network traffic
                     await save_network_traffic(session)
@@ -292,10 +295,16 @@ async def lifespan(app: FastAPI):
                         session.add(settings)
                         await session.commit()
 
+                        from core.events import service as events
                         if backup_result.get("success"):
                             logger.info(f"Scheduled backup completed: {backup_result.get('archive')}")
+                            events.system("backup.scheduled_done", "scheduled backup completed",
+                                          data={"archive": backup_result.get("archive")})
                         else:
                             logger.error(f"Scheduled backup failed: {backup_result.get('errors')}")
+                            events.system("backup.scheduled_failed", "scheduled backup failed", level="error",
+                                          data={"status": settings.last_run_status,
+                                                "errors": "; ".join(map(str, backup_result.get("errors") or []))})
 
             except Exception:
                 logger.exception("Scheduled backup task error")
@@ -325,6 +334,9 @@ async def lifespan(app: FastAPI):
                 async with async_session_maker() as session:
                     await cleanup_old_logs(session)
                     await login_rate_limiter.cleanup_stale(session)
+                async with async_session_maker() as session:
+                    await events_service.cleanup(session)
+                    await events_service.check_expiring(session)
             except asyncio.CancelledError:
                 break
             except Exception:
@@ -332,6 +344,17 @@ async def lifespan(app: FastAPI):
     
     audit_task = asyncio.create_task(audit_cleanup_task())
     logger.info("Audit log cleanup task started (every 24h)")
+
+    # Events (2.28.0): madmind's read every few seconds; MADMIN's start
+    # recorded, with the version change when there was one (update, rollback)
+    from core.events import service as events_service
+    events_running = True
+    events_task = asyncio.create_task(events_service.ingest_loop(lambda: not events_running), name="events-ingest")
+    try:
+        async with async_session_maker() as session:
+            await events_service.record_start(session, MADMIN_VERSION)
+    except Exception:
+        logger.exception("Start event not recorded")
 
     # Start address-object dynamic refresh task (daily at midnight): re-resolve
     # fqdn objects and re-download geo country lists, then reload the ruleset.
@@ -386,6 +409,9 @@ async def lifespan(app: FastAPI):
                         await session.commit()
                     nft_engine.request_reconcile()
                     logger.info(f"Address: refreshed {len(objs)} dynamic objects (fqdn/geo)")
+                    from core.events import service as events
+                    events.system("firewall.addresses_refreshed", f"{len(objs)} fqdn/geo address object(s) refreshed",
+                                  data={"objects": len(objs), "changed": len(fresh or {})})
             except asyncio.CancelledError:
                 break
             except Exception:
@@ -454,6 +480,14 @@ async def lifespan(app: FastAPI):
     
     # Shutdown
     logger.info("MADMIN shutting down...")
+    events_running = False
+    events_service.system("madmin.stopping", f"MADMIN {MADMIN_VERSION} stopping", data={"version": MADMIN_VERSION})
+    try:
+        from core.audit.writer import event_writer
+        await asyncio.wait_for(event_writer.stop(), timeout=5)
+    except Exception:
+        pass
+    events_task.cancel()
     sdnotify.notify("STOPPING=1")
     watchdog_task.cancel()
     stats_task_running = False
@@ -575,6 +609,7 @@ def create_app() -> FastAPI:
     from core.network.router import router as network_router
     from core.cron.router import router as cron_router
     from core.audit.router import router as audit_router
+    from core.events.router import router as events_router
     from core.provisioning.router import router as provisioning_router
     
     app.include_router(auth_router)
@@ -590,6 +625,7 @@ def create_app() -> FastAPI:
     app.include_router(network_router)
     app.include_router(cron_router)
     app.include_router(audit_router)
+    app.include_router(events_router)
     app.include_router(provisioning_router)
     
     # UI Router for frontend

@@ -18,7 +18,10 @@ BATCH_SIZE = 200
 
 
 class AuditWriter:
-    def __init__(self):
+    """Also the writer of events (core.events), with name="event"."""
+
+    def __init__(self, name: str = "audit"):
+        self.name = name
         self._queue: Optional[asyncio.Queue] = None
         self._task: Optional[asyncio.Task] = None
         self.dropped = 0
@@ -27,7 +30,7 @@ class AuditWriter:
         # Lazy: the queue and the task must belong to the running event loop
         if self._task is None or self._task.done():
             self._queue = asyncio.Queue(maxsize=QUEUE_SIZE)
-            self._task = asyncio.create_task(self._run(), name="audit-writer")
+            self._task = asyncio.create_task(self._run(), name=f"{self.name}-writer")
 
     def submit(self, entry) -> None:
         """Queue an AuditLog entry. Never blocks, never raises."""
@@ -37,9 +40,9 @@ class AuditWriter:
         except asyncio.QueueFull:
             self.dropped += 1
             if self.dropped % 100 == 1:
-                logger.warning(f"Audit queue full: {self.dropped} entries dropped so far")
+                logger.warning(f"{self.name} queue full: {self.dropped} entries dropped so far")
         except Exception as e:
-            logger.error(f"Audit entry not queued: {e}")
+            logger.error(f"{self.name} entry not queued: {e}")
 
     async def _run(self) -> None:
         while True:
@@ -50,8 +53,7 @@ class AuditWriter:
             for _ in batch:
                 self._queue.task_done()
 
-    @staticmethod
-    async def _write(batch: List) -> None:
+    async def _write(self, batch: List) -> None:
         from core.database import async_session_maker
         try:
             async with async_session_maker() as session:
@@ -60,7 +62,7 @@ class AuditWriter:
             return
         except Exception as e:
             # Never let audit logging take anything else down
-            logger.error(f"Failed to persist {len(batch)} audit entries: {e}")
+            logger.error(f"Failed to persist {len(batch)} {self.name} entries: {e}")
         if len(batch) == 1:
             return
         # One bad entry must not take the others with it: retry one by one,
@@ -73,9 +75,10 @@ class AuditWriter:
                     await session.commit()
             except Exception as e:
                 lost += 1
-                logger.error(f"Audit entry not persisted ({entry.method} {entry.path[:100]}): {e}")
+                what = getattr(entry, "path", None) or getattr(entry, "kind", "")
+                logger.error(f"{self.name} entry not persisted ({str(what)[:100]}): {e}")
         if lost < len(batch):
-            logger.info(f"Audit batch retried one by one: {len(batch) - lost} saved, {lost} lost")
+            logger.info(f"{self.name} batch retried one by one: {len(batch) - lost} saved, {lost} lost")
 
     async def flush(self) -> None:
         """Wait until every queued entry is written (shutdown, tests)."""
@@ -94,3 +97,4 @@ class AuditWriter:
 
 
 audit_writer = AuditWriter()
+event_writer = AuditWriter("event")

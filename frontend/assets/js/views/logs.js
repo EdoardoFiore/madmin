@@ -1,7 +1,8 @@
 /**
  * MADMIN - Logs View
  *
- * Two-tab log viewer:
+ * Log viewer:
+ * - Events: user actions, system and module events (logs-events.js)
  * - Audit Log: structured API call log from DB (with user info)
  * - System Log: raw journalctl output
  */
@@ -10,9 +11,10 @@ import { apiGet } from '../api.js';
 import { showToast, escapeHtml, escapeAttr } from '../utils.js';
 import { t, getLang } from '../i18n.js';
 import { actionAttrs, registerActions } from '../utils.js';
+import { renderEventsTab } from './logs-events.js';
 
 // State
-let currentTab = 'audit';
+let currentTab = 'events';
 let auditPage = 1;
 let auditFilters = { category: 'write', user: '', method: '', search: '', from_date: '', to_date: '' };
 let auditUsers = [];
@@ -28,7 +30,12 @@ export async function render(container) {
                     <div class="card-header">
                         <ul class="nav nav-tabs card-header-tabs" id="logs-tabs">
                             <li class="nav-item">
-                                <a class="nav-link active" href="#" data-tab="audit">
+                                <a class="nav-link active" href="#" data-tab="events">
+                                    <i class="ti ti-bell me-1"></i>${t('logs.events.tab')}
+                                </a>
+                            </li>
+                            <li class="nav-item">
+                                <a class="nav-link" href="#" data-tab="audit">
                                     <i class="ti ti-list-search me-1"></i>${t('logs.auditLog')}
                                 </a>
                             </li>
@@ -55,7 +62,7 @@ export async function render(container) {
         auditUsers = [];
     }
 
-    renderAuditTab();
+    renderEventsTab(document.getElementById('logs-tab-content'));
 }
 
 /**
@@ -109,7 +116,9 @@ function setupTabListeners() {
         tab.classList.add('active');
 
         currentTab = tab.dataset.tab;
-        if (currentTab === 'audit') {
+        if (currentTab === 'events') {
+            renderEventsTab(document.getElementById('logs-tab-content'));
+        } else if (currentTab === 'audit') {
             renderAuditTab();
         } else {
             renderSystemTab();

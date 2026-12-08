@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod dhcp;
 pub mod dns;
+pub mod events;
 pub mod firewall;
 pub mod ipsec;
 pub mod openvpn;
@@ -153,6 +154,8 @@ pub enum Call {
     OvpnProfile(pki::OvpnProfile),
     /// What is loaded, since when, how often it was put back.
     FirewallStatus,
+    /// The events recorded after a cursor.
+    EventsRead(events::EventsRead),
 }
 
 /// Shortest and longest confirmation window, in seconds.
@@ -406,6 +409,7 @@ pub fn schema() -> serde_json::Value {
         ("pki_crl", schemars::schema_for!(pki::PkiCrlReply)),
         ("pki_tls_server", schemars::schema_for!(secrets::SecretReply)),
         ("ovpn_profile", schemars::schema_for!(pki::OvpnProfileReply)),
+        ("events_read", schemars::schema_for!(events::EventsReadReply)),
     ];
     let replies: serde_json::Map<String, serde_json::Value> =
         replies.into_iter().map(|(k, v)| (k.to_string(), v.to_value())).collect();

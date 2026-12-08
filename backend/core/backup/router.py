@@ -302,6 +302,12 @@ async def trigger_backup(
     backup_result = await run_backup(session=session, retention_days=bk_settings.retention_days or 30)
 
     await update_backup_status(session, backup_result["success"], backup_result["errors"])
+    from core.events import service as events
+    if backup_result["success"]:
+        events.user("backup.done", "backup completed", data={"archive": backup_result.get("archive")})
+    else:
+        events.user("backup.failed", "backup failed", level="error",
+                    data={"errors": "; ".join(map(str, backup_result.get("errors") or []))})
 
     return BackupResult(**backup_result)
 
