@@ -280,6 +280,10 @@ async fn handle(
             Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
             Ok(()) => Response::ok(request.id, &crate::events::read(&req)),
         },
+        Call::BlockedRead(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => Response::ok(request.id, &crate::nflog::read(&req)),
+        },
         Call::SessionsList(req) => match sessions::list(req, firewall.loaded().await).await {
             Ok(reply) => Response::ok(request.id, &reply),
             Err(e) => sess_err(request.id, e),

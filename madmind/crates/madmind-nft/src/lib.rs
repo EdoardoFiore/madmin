@@ -211,13 +211,16 @@ fn action_text(action: &Action) -> String {
             format!("reject with icmp type {kind}")
         }
         Action::Jump { chain } => format!("jump {chain}"),
-        Action::Log { prefix, level } => {
+        Action::Log { prefix, level, group } => {
             let mut text = String::from("log");
             if let Some(prefix) = prefix {
                 let _ = write!(text, " prefix \"{prefix}\"");
             }
             if let Some(level) = level {
                 let _ = write!(text, " level {level}");
+            }
+            if let Some(group) = group {
+                let _ = write!(text, " group {group}");
             }
             text
         }

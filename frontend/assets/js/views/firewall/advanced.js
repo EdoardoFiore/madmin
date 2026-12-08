@@ -308,6 +308,13 @@ export async function render(container) {
                                         <option value="tcp-reset">tcp-reset</option>
                                     </select>
                                 </div>
+                                <div class="col-md-6 field-blocking" style="display:none">
+                                    <label class="form-label">${t('firewall.editor.logBlocked')}</label>
+                                    <label class="form-check form-switch">
+                                        <input class="form-check-input" type="checkbox" id="rule-log-blocked">
+                                        <span class="form-check-label">${t('firewall.editor.logBlockedHint')}</span>
+                                    </label>
+                                </div>
                                 <div class="col-md-6">
                                     <label class="form-label">${t('firewall.connectionState')}</label>
                                     <select class="form-select" id="rule-state">
@@ -756,7 +763,7 @@ function setupEventListeners() {
     // Update preview on any field change
     ['rule-chain', 'rule-action', 'rule-protocol', 'rule-port', 'rule-in-interface', 'rule-out-interface', 'rule-state',
         'rule-limit-rate', 'rule-limit-burst', 'rule-to-destination', 'rule-to-source',
-        'rule-to-ports', 'rule-log-prefix', 'rule-log-level', 'rule-reject-with']
+        'rule-to-ports', 'rule-log-prefix', 'rule-log-level', 'rule-reject-with', 'rule-log-blocked']
         .forEach(id => {
             document.getElementById(id)?.addEventListener('change', updateRulePreview);
             document.getElementById(id)?.addEventListener('input', updateRulePreview);
@@ -960,6 +967,10 @@ function toggleActionFields() {
     document.querySelectorAll('.field-drop-info').forEach(el => {
         el.style.display = isBlocking ? 'block' : 'none';
     });
+    const table = document.getElementById('rule-table')?.value || 'filter';
+    document.querySelectorAll('.field-blocking').forEach(el => {
+        el.style.display = isBlocking && table === 'filter' ? 'block' : 'none';
+    });
 }
 
 /**
@@ -1001,6 +1012,11 @@ function updateRulePreview() {
         if (limitBurst) cmd += ` burst ${limitBurst} packets`;
     }
 
+    // Blocked packets logged: a rate-limited NFLOG copy of the match goes first
+    const logLine = ['DROP', 'REJECT'].includes(action) && table === 'filter'
+        && document.getElementById('rule-log-blocked')?.checked
+        ? `${cmd.replace(/ limit rate .*$/, '')} limit rate <n>/second log prefix "MB ID_<regola> " group 1\n` : '';
+
     if (action === 'DNAT') {
         const objId = document.getElementById('rule-to-destination-object')?.value;
         const obj = objId ? addressObjects.find(o => o.id === objId) : null;
@@ -1036,7 +1052,7 @@ function updateRulePreview() {
             + previewNatTarget(policyNatPayload());
     }
 
-    preview.textContent = cmd;
+    preview.textContent = logLine + cmd;
 }
 
 /**
@@ -1592,6 +1608,7 @@ function openRuleModal(rule = null, isDuplicate = false) {
     document.getElementById('rule-log-prefix').value = rule?.log_prefix || '';
     setSelectValue('rule-log-level', rule?.log_level || '');
     setSelectValue('rule-reject-with', rule?.reject_with || '');
+    document.getElementById('rule-log-blocked').checked = !!rule?.log_blocked;
 
     // Trigger visibility update (handles action-specific fields and drop info banner)
     toggleActionFields();
@@ -1658,6 +1675,8 @@ async function handleRuleSubmit(e) {
         log_prefix: document.getElementById('rule-log-prefix').value || null,
         log_level: document.getElementById('rule-log-level').value || null,
         reject_with: document.getElementById('rule-reject-with').value || null,
+        log_blocked: ['DROP', 'REJECT'].includes(action) && table_name === 'filter'
+            && document.getElementById('rule-log-blocked').checked,
     };
 
     const constraintError = validateRuleConstraints(data);

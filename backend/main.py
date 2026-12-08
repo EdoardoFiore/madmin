@@ -337,6 +337,8 @@ async def lifespan(app: FastAPI):
                 async with async_session_maker() as session:
                     await events_service.cleanup(session)
                     await events_service.check_expiring(session)
+                async with async_session_maker() as session:
+                    await blocked_service.cleanup(session)
             except asyncio.CancelledError:
                 break
             except Exception:
@@ -347,9 +349,13 @@ async def lifespan(app: FastAPI):
 
     # Events (2.28.0): madmind's read every few seconds; MADMIN's start
     # recorded, with the version change when there was one (update, rollback)
+    from core.blocked import service as blocked_service
     from core.events import service as events_service
     events_running = True
     events_task = asyncio.create_task(events_service.ingest_loop(lambda: not events_running), name="events-ingest")
+    # Blocked packets (2.29.0): madmind's NFLOG reader, read the same way
+    blocked_task = asyncio.create_task(blocked_service.ingest_loop(lambda: not events_running),
+                                       name="blocked-ingest")
     try:
         async with async_session_maker() as session:
             await events_service.record_start(session, MADMIN_VERSION)
@@ -488,6 +494,7 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
     events_task.cancel()
+    blocked_task.cancel()
     sdnotify.notify("STOPPING=1")
     watchdog_task.cancel()
     stats_task_running = False
@@ -610,6 +617,7 @@ def create_app() -> FastAPI:
     from core.cron.router import router as cron_router
     from core.audit.router import router as audit_router
     from core.events.router import router as events_router
+    from core.blocked.router import router as blocked_router
     from core.provisioning.router import router as provisioning_router
     
     app.include_router(auth_router)
@@ -626,6 +634,7 @@ def create_app() -> FastAPI:
     app.include_router(cron_router)
     app.include_router(audit_router)
     app.include_router(events_router)
+    app.include_router(blocked_router)
     app.include_router(provisioning_router)
     
     # UI Router for frontend

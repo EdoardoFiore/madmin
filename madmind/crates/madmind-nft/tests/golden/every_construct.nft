@@ -33,6 +33,7 @@ table inet madmin {
 		udp dport 25 reject with icmp type host-prohibited
 		ip saddr != 203.0.113.0/24 reject
 		log prefix "[FW] DROP " level warn
+		meta l4proto tcp limit rate 20/second burst 50 packets log prefix "MB ID_7 " group 1
 	}
 	chain forward {
 		type filter hook forward priority filter; policy accept;

@@ -438,3 +438,67 @@ def test_fast_path_offloads_and_benchmark(token):
         delete_rule(token, rule)
         srv.terminate()
         sh("pkill", "-f", "iperf3", check=False)
+
+
+def _blocked(token, **filters):
+    q = "&".join(f"{k}={v}" for k, v in filters.items())
+    status, out = request("GET", f"/api/logs/blocked?per_page=200&{q}", token=token)
+    assert status == 200, out
+    return out["items"]
+
+
+def test_blocked_packets_logged(token):
+    """2.29.0: a DROP with logging gets an NFLOG copy before it; madmind
+    reads the group, the backend stores the packet in the day's partition."""
+    status, out = request("POST", "/api/firewall/rules", {"table_name": "filter", "chain": "INPUT", "action": "ACCEPT",
+                                                          "protocol": "tcp", "port": "18090", "log_blocked": True},
+                          token=token)
+    assert status == 400, "logging on an ACCEPT refused"
+    rule = add_rule(token, table_name="filter", chain="INPUT", action="DROP", protocol="tcp", port="18090",
+                    in_interface="e2elan", log_blocked=True)
+    try:
+        assert rule["log_blocked"] is True
+        ruleset = sh("nft", "list", "table", "inet", "madmin").stdout
+        assert f'log prefix "MB ID_{rule["id"]} " group 1' in ruleset, ruleset
+        assert fetch("lan", f"http://{LAN}:18090/") is None
+        # the tracer passes over the log rule and stops at the drop
+        tr = trace(token, LAN_HOST, LAN, 18090)
+        assert tr["decision"]["rule_id"] == rule["id"] and tr["decision"]["action"] == "DROP", tr
+        found = wait_for(lambda: _blocked(token, rule=f"ID_{rule['id']}", src=LAN_HOST), timeout=30,
+                         what="blocked packet stored")
+        p = found[0]
+        assert (p["chain"], p["action"], p["proto"], p["dst"], p["dport"], p["iif"]) == \
+            ("INPUT", "DROP", 6, LAN, 18090, "e2elan"), p
+        assert "S" in (p["tcp_flags"] or "") and p["rule_label"] == "e2e-traffic" and p["length"] > 0, p
+        status, stats = request("GET", f"/api/logs/blocked/stats?src={LAN_HOST}", token=token)
+        assert status == 200 and stats["total"] >= 1 and stats["sources"][0]["key"] == LAN_HOST, stats
+        status, csv = request("GET", f"/api/logs/blocked/export?rule=ID_{rule['id']}", token=token)
+        assert status == 200 and LAN_HOST in csv, csv
+        # the day's partition holds it
+        parts = sh("runuser", "-u", "postgres", "--", "psql", "-tAd", "madmin", "-c",
+                   "SELECT relname FROM pg_class WHERE relname LIKE 'fw_blocked_log_2%'").stdout
+        assert "fw_blocked_log_" in parts, parts
+    finally:
+        delete_rule(token, rule)
+    assert f'MB ID_{rule["id"]}' not in sh("nft", "list", "table", "inet", "madmin").stdout
+
+
+def test_implicit_forward_drop_logged(token):
+    status, s = request("GET", "/api/logs/blocked/settings", token=token)
+    assert status == 200 and s["log_forward_deny"] is False and s["error"] is None, s
+    status, s = request("PATCH", "/api/logs/blocked/settings", {"log_forward_deny": True, "rate": 50}, token=token)
+    assert status == 200 and s["log_forward_deny"] and s["rate"] == 50, s
+    try:
+        assert 'log prefix "MB forward " group 1' in sh("nft", "list", "table", "inet", "madmin").stdout
+        assert fetch("lan", f"http://{WAN_HOST}:18081/") is None
+        found = wait_for(lambda: [p for p in _blocked(token, rule="forward", src=LAN_HOST) if p["dport"] == 18081],
+                         timeout=30, what="implicit forward drop stored")
+        assert (found[0]["chain"], found[0]["iif"], found[0]["oif"]) == ("FORWARD", "e2elan", "e2ewan"), found[0]
+    finally:
+        status, s = request("PATCH", "/api/logs/blocked/settings", {"log_forward_deny": False, "rate": 10},
+                            token=token)
+        assert status == 200, s
+    assert "MB forward" not in sh("nft", "list", "table", "inet", "madmin").stdout
+    status, _ = request("PATCH", "/api/logs/blocked/settings", {"retention_days": 0}, token=token)
+    assert status == 422
+    assert request("GET", "/api/logs/blocked")[0] == 401

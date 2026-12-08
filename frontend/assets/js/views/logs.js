@@ -3,6 +3,7 @@
  *
  * Log viewer:
  * - Events: user actions, system and module events (logs-events.js)
+ * - Blocked: packets the firewall dropped, when logged (logs-blocked.js)
  * - Audit Log: structured API call log from DB (with user info)
  * - System Log: raw journalctl output
  */
@@ -12,6 +13,7 @@ import { showToast, escapeHtml, escapeAttr } from '../utils.js';
 import { t, getLang } from '../i18n.js';
 import { actionAttrs, registerActions } from '../utils.js';
 import { renderEventsTab } from './logs-events.js';
+import { renderBlockedTab } from './logs-blocked.js';
 
 // State
 let currentTab = 'events';
@@ -32,6 +34,11 @@ export async function render(container) {
                             <li class="nav-item">
                                 <a class="nav-link active" href="#" data-tab="events">
                                     <i class="ti ti-bell me-1"></i>${t('logs.events.tab')}
+                                </a>
+                            </li>
+                            <li class="nav-item">
+                                <a class="nav-link" href="#" data-tab="blocked">
+                                    <i class="ti ti-shield-x me-1"></i>${t('logs.blocked.tab')}
                                 </a>
                             </li>
                             <li class="nav-item">
@@ -118,6 +125,8 @@ function setupTabListeners() {
         currentTab = tab.dataset.tab;
         if (currentTab === 'events') {
             renderEventsTab(document.getElementById('logs-tab-content'));
+        } else if (currentTab === 'blocked') {
+            renderBlockedTab(document.getElementById('logs-tab-content'));
         } else if (currentTab === 'audit') {
             renderAuditTab();
         } else {

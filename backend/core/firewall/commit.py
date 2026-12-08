@@ -48,7 +48,12 @@ _worker: Optional[asyncio.Task] = None
 def management_view(ruleset: Optional[dict]) -> str:
     if ruleset is None:
         return ""
-    chains = {c.get("name"): c for c in ruleset.get("chains") or [] if c.get("name") in MANAGEMENT_CHAINS}
+    # a log rule never decides a packet: turning logging on or off needs no confirmation
+    chains = {
+        c.get("name"): {**c, "rules": [r for r in c.get("rules") or []
+                                       if (r.get("action") or {}).get("type") != "log"]}
+        for c in ruleset.get("chains") or [] if c.get("name") in MANAGEMENT_CHAINS
+    }
     view = {"chains": chains, "sets": ruleset.get("sets") or []}
     return json.dumps(view, sort_keys=True, separators=(",", ":"))
 

@@ -11,6 +11,7 @@ mod events;
 mod firewall;
 mod ipsec;
 mod monitor;
+mod nflog;
 mod nl;
 mod ovpn;
 mod pki;
@@ -204,6 +205,8 @@ async fn serve(args: Args) -> Result<()> {
     let services = server::Services { wg, ipsec, ovpn, dns, dhcp, proxy };
     let monitor = Arc::new(monitor::Monitor { net: PathBuf::from("/sys/class/net"), svc: services.clone() });
     tokio::spawn(monitor.run());
+    // Blocked packets: the firewall's NFLOG group
+    nflog::spawn();
     let server = server::Server::bind(&args.socket, args.access, fw.clone(), services)?;
     let repairs = fw.clone();
     tokio::spawn(async move {

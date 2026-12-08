@@ -33,6 +33,8 @@ pub const MAX_RULES: usize = 100_000;
 pub const MAX_ELEMENTS: usize = 1_000_000;
 /// Most devices of the flowtable.
 pub const MAX_FLOW_DEVICES: usize = 256;
+/// NFLOG group of the blocked packets log, read by madmind (`nflog`).
+pub const NFLOG_GROUP: u16 = 1;
 
 /// A string type checked when read. `$check` returns whether the value is
 /// acceptable; the error names the type and the value.
@@ -489,12 +491,16 @@ pub enum Action {
     Jump {
         chain: Ident,
     },
-    /// Not terminal: the packet goes on to the next rule.
+    /// Not terminal: the packet goes on to the next rule. With `group`
+    /// the packet goes to that NFLOG group (madmind reads group
+    /// `NFLOG_GROUP`: the blocked packets log) instead of the kernel log.
     Log {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prefix: Option<LogPrefix>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         level: Option<LogLevel>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<u16>,
     },
     /// Destination NAT to `addr` (and `port`, which needs a tcp/udp match).
     Dnat {
@@ -820,6 +826,9 @@ fn check_rule(rule: &Rule, hook: Hook, sets: &HashSet<&str>) -> Result<(), Strin
         }
         Action::Netmap { net: AddrElem::Host(_) | AddrElem::Range(..) } => {
             return Err("netmap needs a network".into());
+        }
+        Action::Log { level: Some(_), group: Some(_), .. } => {
+            return Err("log: a level or a group, not both".into());
         }
         _ => {}
     }

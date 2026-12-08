@@ -579,6 +579,7 @@ class FirewallOrchestrator:
             # DNAT created via POST /firewall/rules silently persisted as
             # hairpin=False regardless of what the client sent.
             hairpin=rule_data.get("hairpin", False),
+            log_blocked=bool(rule_data.get("log_blocked", False)),
         )
         
         session.add(rule)

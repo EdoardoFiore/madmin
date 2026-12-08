@@ -1067,6 +1067,7 @@ async def _export_firewall_rules(session: AsyncSession) -> List[dict]:
             "enabled": r.enabled,
             "policy_nat": r.policy_nat,
             "hairpin": r.hairpin,
+            "log_blocked": r.log_blocked,
             "source_refs": refs_by.get((r.id, "source"), []),
             "destination_refs": refs_by.get((r.id, "destination"), []),
         }

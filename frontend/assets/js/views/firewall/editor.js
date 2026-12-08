@@ -292,6 +292,13 @@ function formFields(rule) {
                     <label class="btn btn-outline-danger" for="ed-act-deny"><i class="ti ti-ban me-1"></i>${t('firewall.editor.deny')}</label>
                 </div>
             </div>
+            <div class="col-md-6 ${deny ? '' : 'd-none'}" id="ed-log-wrap">
+                <label class="form-label d-block">${t('firewall.editor.logBlocked')}</label>
+                <label class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="ed-log-blocked" ${rule?.log_blocked ? 'checked' : ''}>
+                    <span class="form-check-label">${t('firewall.editor.logBlockedHint')}</span>
+                </label>
+            </div>
             <div class="col-md-6 ${deny ? 'd-none' : ''}" id="ed-nat-wrap">
                 <label class="form-label d-block">${t('firewall.std.colNat')}</label>
                 <label class="form-check form-switch">
@@ -380,6 +387,7 @@ function updateNatVisibility() {
     const accept = (c.querySelector('input[name="ed-action"]:checked')?.value || 'ACCEPT') === 'ACCEPT';
     const on = c.querySelector('#ed-nat')?.checked;
     c.querySelector('#ed-nat-wrap')?.classList.toggle('d-none', !accept);
+    c.querySelector('#ed-log-wrap')?.classList.toggle('d-none', accept);
     c.querySelector('#ed-natsrc-wrap')?.classList.toggle('d-none', !(accept && on));
 }
 
@@ -548,6 +556,7 @@ async function save() {
             // any other protocol is dead data (see backend port/protocol guard).
             port: (proto === 'tcp' || proto === 'udp') ? (container.querySelector('#ed-port').value || null) : null,
             policy_nat: natOn,
+            log_blocked: action !== 'ACCEPT' && !!container.querySelector('#ed-log-blocked')?.checked,
             // '' = the outgoing interface's address (MASQUERADE), 'ip:x' = SNAT
             // to x, 'pool:id' = an IP pool
             ...natSourcePayload(natOn ? natSrc : ''),

@@ -68,7 +68,7 @@ const PROTO_TCP: u8 = 6;
 #[cfg(test)]
 const PROTO_UDP: u8 = 17;
 
-const fn align4(n: usize) -> usize {
+pub(crate) const fn align4(n: usize) -> usize {
     (n + 3) & !3
 }
 
@@ -167,7 +167,7 @@ pub fn delete_request(seq: u32, key: &SessionKey) -> Vec<u8> {
 // --- Decoding ------------------------------------------------------------------
 
 /// The attributes in `data`: (type without flags, payload).
-fn attrs(mut data: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
+pub(crate) fn attrs(mut data: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
     std::iter::from_fn(move || {
         if data.len() < 4 {
             return None;
@@ -183,15 +183,15 @@ fn attrs(mut data: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
     })
 }
 
-fn be16(d: &[u8]) -> Option<u16> {
+pub(crate) fn be16(d: &[u8]) -> Option<u16> {
     Some(u16::from_be_bytes(d.get(..2)?.try_into().ok()?))
 }
 
-fn be32(d: &[u8]) -> Option<u32> {
+pub(crate) fn be32(d: &[u8]) -> Option<u32> {
     Some(u32::from_be_bytes(d.get(..4)?.try_into().ok()?))
 }
 
-fn be64(d: &[u8]) -> Option<u64> {
+pub(crate) fn be64(d: &[u8]) -> Option<u64> {
     Some(u64::from_be_bytes(d.get(..8)?.try_into().ok()?))
 }
 

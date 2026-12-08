@@ -451,6 +451,15 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
             logger.error(f"Firewall rule {r.id} skipped (nftables): {e}")
     rules = [r for r in rows if r.id in converted]
 
+    # Blocked packets: a rate-limited NFLOG copy before each logged DROP/REJECT
+    from core.blocked import service as blocked
+    blocked_settings = await blocked.get_settings(session)
+
+    def logged(r) -> List[dict]:
+        if not blocked.applies(r):
+            return [converted[r.id]]
+        return [blocked.log_rule(f"ID_{r.id}", converted[r.id], blocked_settings), converted[r.id]]
+
     def of(table: str, chain: str):
         return [r for r in rules if r.table_name == table and r.chain == chain]
 
@@ -504,9 +513,11 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
             fields["source"] = eff[0]
         input_rules += safe(lambda: rule(action={"type": "accept"}, comment=f"MADMIN_AUTO_RDR_{r.id}", **fields),
                             f"INPUT companion of {r.id}")
-    input_rules += [converted[r.id] for r in of("filter", "INPUT")]
+    input_rules += [x for r in of("filter", "INPUT") for x in logged(r)]
+    if blocked_settings.log_input_deny:
+        input_rules.append(blocked.log_rule("input", None, blocked_settings))
     input_rules.append(rule(action={"type": "drop"}, comment=surface.INPUT_DENY_COMMENT))
-    gw_excepts = [converted[r.id] for r in of("filter", "GW_EXCEPTIONS")]
+    gw_excepts = [x for r in of("filter", "GW_EXCEPTIONS") for x in logged(r)]
 
     # --- FORWARD: one subchain per interface pair, in section order ---
     forward_rows = of("filter", "FORWARD")
@@ -538,7 +549,7 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
                     destination=eff[1] if eff[1] is not None else r.destination, port=r.port,
                     in_interface=r.in_interface, out_interface=r.out_interface, state=r.state,
                     counter=False, comment=f"MADMIN_NATMARK_{r.id}"), f"NAT mark of {r.id}")
-            body.append(converted[r.id])
+            body += logged(r)
         subchains.append({"name": name, "rules": body})
 
     for r in rules:
@@ -593,6 +604,8 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
     prerouting += hairpin_pre
     postrouting += hairpin_post
     forward_rules += hairpin_fwd
+    if blocked_settings.log_forward_deny:
+        forward_rules.append(blocked.log_rule("forward", None, blocked_settings))
     forward_rules.append(rule(action={"type": "drop"}, comment=IMPLICIT_DENY_COMMENT))
 
     # --- Address sets referenced by any rule ---

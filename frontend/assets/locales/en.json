@@ -424,7 +424,9 @@
             "pfScopeHint": "Traffic arriving on this interface is forwarded. Without an interface the external IP is required.",
             "pfScopeRequired": "Set the incoming interface or the external IP: without them the port forward would also intercept the LAN clients' traffic to the Internet on that port.",
             "extPortRequired": "Set the external port.",
-            "invalidAddr": "Invalid address: {value}. Use an IPv4 address, a CIDR subnet or a range (e.g. 10.0.0.1-10.0.0.20)."
+            "invalidAddr": "Invalid address: {value}. Use an IPv4 address, a CIDR subnet or a range (e.g. 10.0.0.1-10.0.0.20).",
+            "logBlocked": "Log",
+            "logBlockedHint": "Log blocked packets (Logs › Blocked)"
         },
         "entries": {
             "title": "Select Entries",
@@ -1096,8 +1098,49 @@
                 "dhcp.lease_expired": "Lease {ip} of {hw_address} ended",
                 "dhcp.reapplied": "Kea brought back in line (interface changed or Kea stopped)",
                 "cert.expiring": "{object}: expires in {days} days",
-                "cert.expired": "{object}: expired"
+                "cert.expired": "{object}: expired",
+                "firewall.blocked_log_failed": "Blocked packets could not be read: {error}",
+                "firewall.blocked_log_settings": "Blocked packets settings changed"
             }
+        },
+        "blocked": {
+            "tab": "Blocked",
+            "none": "No blocked packets logged in this range",
+            "noneHint": "Packets are logged by DROP/REJECT rules with \"Log blocked packets\" on and, when turned on in the settings, by the implicit drops.",
+            "action": "Action",
+            "proto": "Protocol",
+            "source": "Source",
+            "destination": "Destination",
+            "port": "Dest. port",
+            "interfaces": "Interfaces",
+            "rule": "Rule",
+            "bytes": "Bytes",
+            "allProtos": "All protocols",
+            "range": {
+                "1h": "Last hour",
+                "24h": "Last 24 hours",
+                "7d": "Last 7 days"
+            },
+            "implicit": {
+                "input": "Implicit INPUT drop",
+                "forward": "Implicit FORWARD drop"
+            },
+            "deletedRule": "Deleted rule",
+            "icmpType": "type {type}/{code}",
+            "total": "{count} blocked packets in the range",
+            "topSources": "Most blocked sources",
+            "topPorts": "Most blocked ports",
+            "topRules": "Rules",
+            "settings": "Blocked packets settings",
+            "logInputDeny": "Log the implicit INPUT drop (traffic to the firewall)",
+            "logForwardDeny": "Log the implicit FORWARD drop (traffic through it)",
+            "rate": "Limit per rule",
+            "burst": "Burst",
+            "retention": "Keep",
+            "settingsHint": "The limit applies to each rule: above it packets are dropped but not logged.",
+            "saved": "Settings saved, firewall updated",
+            "readerError": "madmind cannot read the packets: {error}",
+            "lost": "{count} packets lost before they were read"
         }
     },
     "settings": {

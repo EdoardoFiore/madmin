@@ -96,6 +96,10 @@ class MachineFirewallRule(SQLModel, table=True):
     # WAN in_interface and won't match hairpin traffic).
     hairpin: bool = Field(default=False)
 
+    # Blocked packets log (2.29.0, DROP/REJECT in filter only): a rate-limited
+    # `log group` copy of the rule's match goes before it (core.firewall.blocked)
+    log_blocked: bool = Field(default=False)
+
     # Metadata
     comment: Optional[str] = Field(default=None, max_length=255)
     table_name: str = Field(default="filter", max_length=20)  # filter, nat, mangle, raw
@@ -470,6 +474,7 @@ class MachineFirewallRuleCreate(_FirewallRuleValidators):
     enabled: bool = True
     policy_nat: bool = False
     hairpin: bool = False
+    log_blocked: bool = False
     # Object/group references (multi-select, OR semantics). When non-empty for a
     # direction they take precedence over the literal source/destination field.
     source_refs: Optional[List[RuleAddressRef]] = None
@@ -503,6 +508,7 @@ class MachineFirewallRuleUpdate(_FirewallRuleValidators):
     enabled: Optional[bool] = None
     policy_nat: Optional[bool] = None
     hairpin: Optional[bool] = None
+    log_blocked: Optional[bool] = None
     source_refs: Optional[List[RuleAddressRef]] = None
     destination_refs: Optional[List[RuleAddressRef]] = None
 
@@ -551,6 +557,7 @@ class MachineFirewallRuleResponse(SQLModel):
     enabled: bool
     policy_nat: bool = False  # forward policy owns an outbound MASQUERADE companion
     hairpin: bool = False  # DNAT is reachable from the LAN via the WAN IP (NAT reflection)
+    log_blocked: bool = False  # DROP/REJECT: packets logged (Logs > Bloccati)
     auto_generated: bool = False  # synthetic read-only row (e.g. DNAT/NAT companion)
     # filter, nat/POSTROUTING and nat/PREROUTING rules: 1-based position in
     # evaluation order within the chain (FORWARD: groups in section order),

@@ -214,6 +214,8 @@ class MockMadmindClient(MadmindClient):
         self.proxy_up = False
         # Events madmind would have recorded (events_read)
         self.events: list[dict] = []
+        # Blocked packets madmind would have read from NFLOG (blocked_read)
+        self.blocked: list[dict] = []
 
     def mock_event(self, kind: str, message: str, *, category: str = "system", level: str = "info",
                    module: Optional[str] = None, obj: Optional[str] = None, data: Optional[dict] = None) -> None:
@@ -221,6 +223,17 @@ class MockMadmindClient(MadmindClient):
         self.events.append({"seq": len(self.events) + 1, "ts": int(time.time() * 1000), "category": category,
                             "module": module, "level": level, "kind": kind, "object": obj, "message": message,
                             "data": dict(data or {})})
+
+    def mock_blocked(self, rule: str, src: str, dst: str, *, proto: int = 6, sport: Optional[int] = None,
+                     dport: Optional[int] = None, iif: Optional[str] = None, oif: Optional[str] = None,
+                     tcp_flags: Optional[str] = None, length: int = 60) -> None:
+        import time
+        p = {"seq": len(self.blocked) + 1, "ts": int(time.time() * 1000), "rule": rule, "family": 4,
+             "proto": proto, "src": src, "dst": dst, "len": length}
+        for k, v in (("sport", sport), ("dport", dport), ("iif", iif), ("oif", oif), ("tcp_flags", tcp_flags)):
+            if v is not None:
+                p[k] = v
+        self.blocked.append(p)
 
     def _end(self, outcome: str, reason: str) -> None:
         import time
@@ -249,6 +262,12 @@ class MockMadmindClient(MadmindClient):
             new = [e for e in self.events if e["seq"] > after][:int(p.get("max") or 1000)]
             return {"boot": MOCK_BOOT, "events": new, "next": new[-1]["seq"] if new else min(after, len(self.events)),
                     "lost": 0}
+        if method == "blocked_read":
+            p = params or {}
+            after = int(p.get("after") or 0) if p.get("boot") == MOCK_BOOT else 0
+            new = [x for x in self.blocked if x["seq"] > after][:int(p.get("max") or 1000)]
+            return {"boot": MOCK_BOOT, "packets": new,
+                    "next": new[-1]["seq"] if new else min(after, len(self.blocked)), "lost": 0, "kernel_lost": 0}
         if method == "secret_info":
             return {"key_id": MOCK_KEY_ID}
         if method == "secret_export_key":

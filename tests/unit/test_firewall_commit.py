@@ -37,6 +37,14 @@ def test_input_change_needs_confirm():
     assert commit.needs_confirm(ruleset(), ruleset(input_port="2222"))
 
 
+def test_log_rule_needs_no_confirm():
+    # logging blocked packets on the input drop never changes how the machine is reached
+    after = ruleset()
+    after["chains"][0]["rules"].append({"limit": {"rate": 10, "per": "second", "burst": 20},
+                                        "action": {"type": "log", "prefix": "MB input ", "group": 1}})
+    assert not commit.needs_confirm(ruleset(), after)
+
+
 def test_set_change_needs_confirm():
     assert commit.needs_confirm(ruleset(), ruleset(lan="10.0.1.0/24"))
 

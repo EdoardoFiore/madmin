@@ -424,7 +424,9 @@
             "pfScopeHint": "Il traffico in arrivo da questa interfaccia viene inoltrato. Senza interfaccia serve l'IP esterno.",
             "pfScopeRequired": "Indicare l'interfaccia di ingresso o l'IP esterno: senza, il port forwarding intercetterebbe anche il traffico dei client LAN verso Internet su quella porta.",
             "extPortRequired": "Indicare la porta esterna.",
-            "invalidAddr": "Indirizzo non valido: {value}. Usare un IPv4, una subnet CIDR o un intervallo (es. 10.0.0.1-10.0.0.20)."
+            "invalidAddr": "Indirizzo non valido: {value}. Usare un IPv4, una subnet CIDR o un intervallo (es. 10.0.0.1-10.0.0.20).",
+            "logBlocked": "Log",
+            "logBlockedHint": "Registra pacchetti bloccati (Log › Bloccati)"
         },
         "entries": {
             "title": "Seleziona voci",
@@ -1096,8 +1098,49 @@
                 "dhcp.lease_expired": "Lease {ip} di {hw_address} terminato",
                 "dhcp.reapplied": "Kea riallineato (interfaccia cambiata o Kea fermo)",
                 "cert.expiring": "{object}: scade tra {days} giorni",
-                "cert.expired": "{object}: scaduto"
+                "cert.expired": "{object}: scaduto",
+                "firewall.blocked_log_failed": "Lettura dei pacchetti bloccati non riuscita: {error}",
+                "firewall.blocked_log_settings": "Impostazioni dei pacchetti bloccati modificate"
             }
+        },
+        "blocked": {
+            "tab": "Bloccati",
+            "none": "Nessun pacchetto bloccato registrato in questo intervallo",
+            "noneHint": "Si registrano i pacchetti delle regole DROP/REJECT con \"Registra pacchetti bloccati\" e, se attivati nelle impostazioni, dei blocchi impliciti.",
+            "action": "Azione",
+            "proto": "Protocollo",
+            "source": "Sorgente",
+            "destination": "Destinazione",
+            "port": "Porta dest.",
+            "interfaces": "Interfacce",
+            "rule": "Regola",
+            "bytes": "Byte",
+            "allProtos": "Tutti i protocolli",
+            "range": {
+                "1h": "Ultima ora",
+                "24h": "Ultime 24 ore",
+                "7d": "Ultimi 7 giorni"
+            },
+            "implicit": {
+                "input": "Blocco implicito INPUT",
+                "forward": "Blocco implicito FORWARD"
+            },
+            "deletedRule": "Regola eliminata",
+            "icmpType": "tipo {type}/{code}",
+            "total": "{count} pacchetti bloccati nell'intervallo",
+            "topSources": "Sorgenti più bloccate",
+            "topPorts": "Porte più bloccate",
+            "topRules": "Regole",
+            "settings": "Impostazioni pacchetti bloccati",
+            "logInputDeny": "Registra il blocco implicito di INPUT (traffico verso il firewall)",
+            "logForwardDeny": "Registra il blocco implicito di FORWARD (traffico in transito)",
+            "rate": "Limite per regola",
+            "burst": "Picco",
+            "retention": "Conserva",
+            "settingsHint": "Il limite vale per ogni regola: oltre, i pacchetti sono bloccati ma non registrati.",
+            "saved": "Impostazioni salvate, firewall aggiornato",
+            "readerError": "madmind non riesce a leggere i pacchetti: {error}",
+            "lost": "{count} pacchetti persi prima della lettura"
         }
     },
     "settings": {

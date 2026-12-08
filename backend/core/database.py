@@ -72,6 +72,7 @@ async def init_db() -> None:
         from core.settings.models import SystemSettings, SMTPSettings, BackupSettings, SyslogSettings
         from core.audit.models import AuditLog
         from core.events.models import EventLog, EventSettings, EventCursor
+        from core.blocked.models import BlockedPacket, BlockedSettings, BlockedCursor
         from core.provisioning.models import ManagedLanSettings
         from core.versions.models import ConfigVersion
         

@@ -44,7 +44,7 @@ impl Ring {
     }
 }
 
-fn boot_id() -> String {
+pub fn boot_id() -> String {
     use chacha20poly1305::aead::OsRng;
     use chacha20poly1305::aead::rand_core::RngCore as _;
     let mut b = [0u8; 8];
