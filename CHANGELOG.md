@@ -8,6 +8,21 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.29.0] - 2026-12-08
+
+### Added
+- Blocked packets log. A DROP or REJECT rule (filter INPUT, FORWARD policies, gateway exceptions) can log what it blocks: a new **Log** switch in the policy editor and in the Advanced editor (`log_blocked`). The implicit drops of INPUT and FORWARD can be logged too (settings of the new tab). Before each logged drop the firewall gets an NFLOG copy of its match, `log prefix "MB <rule> " group 1`, with its own rate limit (default 10/s, burst 20, per rule): over the limit packets are still dropped, only not logged. A log rule never needs a commit-confirm.
+- madmind reads NFLOG group 1 over netlink (`nflog.rs`, its own thread, bound again after an error): time, rule, interfaces in/out, IPv4/IPv6 addresses, protocol, ports, TCP flags, ICMP type/code, length. Packets are kept in a ring buffer (20000) read by the backend with a cursor (`blocked_read`), as the events are; packets lost by the ring or the kernel are counted, a reader that cannot bind is reported (`firewall.blocked_log_failed` event).
+- The backend stores them every 3 s in `fw_blocked_log`, a PostgreSQL table partitioned by day (`fw_blocked_log_YYYYMMDD`, made as packets arrive); retention (default 7 days) drops whole days, daily.
+- New **Blocked** tab in the Logs page: range (1 h, 24 h, 7 days), filters (source and destination address or /8-/16-/24 network, port, protocol, rule), most blocked sources, ports and rules, CSV export, settings (implicit drops, limit, burst, retention; `firewall.manage`).
+- API: `GET /api/logs/blocked` (pages without a total), `/api/logs/blocked/stats`, `/api/logs/blocked/export`, `GET/PATCH /api/logs/blocked/settings`.
+
+### Changed
+- Firewall IR: the `log` action takes an NFLOG `group` (a level or a group, not both). Core step `0004` adds `machine_firewall_rule.log_blocked` (off); the rules export and the backup carry it.
+
+### Tests
+- madmind: NFLOG packets read (IPv4 TCP, IPv6 ICMPv6 and extension headers, fragments, prefixes of others skipped), bind messages and acks, ring cursor; golden `log ... group 1`. Unit: log rule before a drop and its limit, rows checked and clipped, ingest once into the day partition, a log rule needs no confirmation. e2e: a logged DROP on INPUT with a real packet from the lan namespace stored with rule, interface and flags, the tracer passing over the log rule, stats and export, the day partition; the implicit FORWARD drop logged with both interfaces and turned off again.
+
 ## [2.28.0] - 2026-12-08
 
 ### Added
