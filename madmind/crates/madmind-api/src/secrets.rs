@@ -47,10 +47,18 @@ pub enum SecretKind {
     OvpnTls,
     /// Password of an imported OpenVPN profile.
     OvpnPassword,
+    /// Private key of an OpenVPN server's CA (never returned open).
+    OvpnCaKey,
+    /// Private key of an OpenVPN server's certificate.
+    OvpnServerKey,
+    /// Private key of a client certificate of an OpenVPN server (in its profile).
+    OvpnClientKey,
+    /// tls-crypt-v2 server key of an OpenVPN server.
+    OvpnTlsServer,
 }
 
 impl SecretKind {
-    pub const ALL: [SecretKind; 7] = [
+    pub const ALL: [SecretKind; 11] = [
         Self::WgPrivate,
         Self::WgClient,
         Self::WgPsk,
@@ -58,6 +66,10 @@ impl SecretKind {
         Self::OvpnKey,
         Self::OvpnTls,
         Self::OvpnPassword,
+        Self::OvpnCaKey,
+        Self::OvpnServerKey,
+        Self::OvpnClientKey,
+        Self::OvpnTlsServer,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -69,6 +81,10 @@ impl SecretKind {
             Self::OvpnKey => "ovpn_key",
             Self::OvpnTls => "ovpn_tls",
             Self::OvpnPassword => "ovpn_password",
+            Self::OvpnCaKey => "ovpn_ca_key",
+            Self::OvpnServerKey => "ovpn_server_key",
+            Self::OvpnClientKey => "ovpn_client_key",
+            Self::OvpnTlsServer => "ovpn_tls_server",
         }
     }
 
@@ -89,7 +105,7 @@ impl SecretKind {
         if self.is_wg() {
             return WgKey::try_from(v.to_string()).map(|_| ()).map_err(|e| format!("{}: {e}", self.as_str()));
         }
-        let multiline = matches!(self, Self::OvpnKey | Self::OvpnTls);
+        let multiline = !matches!(self, Self::IpsecPsk | Self::OvpnPassword);
         if v.chars().any(|c| c.is_control() && !(multiline && matches!(c, '\n' | '\r' | '\t'))) {
             return Err(format!("{}: control character", self.as_str()));
         }
@@ -122,6 +138,12 @@ pub const SECRET_FIELDS: &[(&str, FieldPath, SecretKind)] = &[
     ("ovpn_apply", &["instances", "*", "client", "credentials", "password"], SecretKind::OvpnPassword),
     ("wg_client_config", &["private_key"], SecretKind::WgClient),
     ("wg_client_config", &["preshared_key"], SecretKind::WgPsk),
+    ("ovpn_apply", &["instances", "*", "server", "pki", "key"], SecretKind::OvpnServerKey),
+    ("ovpn_apply", &["instances", "*", "server", "pki", "tls_crypt_v2"], SecretKind::OvpnTlsServer),
+    ("pki_issue", &["ca_key"], SecretKind::OvpnCaKey),
+    ("pki_crl", &["ca_key"], SecretKind::OvpnCaKey),
+    ("ovpn_profile", &["key"], SecretKind::OvpnClientKey),
+    ("ovpn_profile", &["tls_crypt_v2"], SecretKind::OvpnTlsServer),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

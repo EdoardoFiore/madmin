@@ -14,6 +14,8 @@ allow = [
     "Unicode-3.0",
     # x25519-dalek, curve25519-dalek (the WireGuard keys madmind generates)
     "BSD-3-Clause",
+    # ring, untrusted (rcgen: the OpenVPN PKI)
+    "ISC",
 ]
 confidence-threshold = 0.9
 # our own crates are unpublished (publish = false): not checked

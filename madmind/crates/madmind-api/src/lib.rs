@@ -24,6 +24,7 @@ pub mod dns;
 pub mod firewall;
 pub mod ipsec;
 pub mod openvpn;
+pub mod pki;
 pub mod revproxy;
 pub mod secrets;
 pub mod sessions;
@@ -140,6 +141,16 @@ pub enum Call {
     SecretReseal(secrets::SecretReseal),
     /// A WireGuard client's profile, its sealed keys opened.
     WgClientConfig(secrets::WgClientConfig),
+    /// A new CA for an OpenVPN server (key returned sealed).
+    PkiCreateCa(pki::PkiCreateCa),
+    /// A server or client certificate signed by a CA.
+    PkiIssue(pki::PkiIssue),
+    /// The revocation list of a CA.
+    PkiCrl(pki::PkiCrl),
+    /// A tls-crypt-v2 server key (returned sealed).
+    PkiTlsServer,
+    /// A client's .ovpn of a server instance.
+    OvpnProfile(pki::OvpnProfile),
     /// What is loaded, since when, how often it was put back.
     FirewallStatus,
 }
@@ -390,6 +401,11 @@ pub fn schema() -> serde_json::Value {
         ("secret_export_key", schemars::schema_for!(secrets::SecretKeyReply)),
         ("secret_reseal", schemars::schema_for!(secrets::SecretResealReply)),
         ("wg_client_config", schemars::schema_for!(secrets::WgClientConfigReply)),
+        ("pki_create_ca", schemars::schema_for!(pki::PkiCertReply)),
+        ("pki_issue", schemars::schema_for!(pki::PkiCertReply)),
+        ("pki_crl", schemars::schema_for!(pki::PkiCrlReply)),
+        ("pki_tls_server", schemars::schema_for!(secrets::SecretReply)),
+        ("ovpn_profile", schemars::schema_for!(pki::OvpnProfileReply)),
     ];
     let replies: serde_json::Map<String, serde_json::Value> =
         replies.into_iter().map(|(k, v)| (k.to_string(), v.to_value())).collect();

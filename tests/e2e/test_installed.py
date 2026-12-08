@@ -681,6 +681,21 @@ def test_openvpn_server_tunnel(token, ovpn_ns):
         assert "Written by madmind" in text and "server 10.192.0.0 255.255.255.128" in text, text
         assert 'push "route 192.168.76.0 255.255.255.0"' in text, text
         assert sh("stat", "-c", "%a", conf).stdout.strip() == "600"
+        # 2.27.0: the PKI is made by madmind and kept in the database, keys sealed
+        row = _db(f"SELECT ca_key || ' ' || server_key || ' ' || tls_server_key FROM ovpn_instance WHERE id = '{iid}'")
+        stored = "".join(row)
+        assert "PRIVATE KEY" not in stored and ".ovpn_ca_key." in stored and ".ovpn_server_key." in stored, stored[:200]
+        sdir = f"/etc/openvpn/server/{iid}"
+        modes = {n: sh("stat", "-c", "%a", f"{sdir}/{n}").stdout.strip()
+                 for n in ("ca.crt", "server.crt", "server.key", "tls-crypt-v2.key", "crl.pem")}
+        assert modes == {"ca.crt": "644", "server.crt": "644", "server.key": "600", "tls-crypt-v2.key": "600",
+                         "crl.pem": "644"}, modes
+        assert sh("stat", "-c", "%a", sdir).stdout.strip() == "755"
+        assert "PRIVATE KEY" in sh("cat", f"{sdir}/server.key").stdout
+        verify = sh("openssl", "verify", "-CAfile", f"{sdir}/ca.crt", "-crl_check", "-CRLfile", f"{sdir}/crl.pem",
+                    f"{sdir}/server.crt", check=False)
+        assert verify.returncode == 0, verify.stdout + verify.stderr
+        assert sh("test", "-e", f"{sdir}/easy-rsa", check=False).returncode != 0
 
         status, out = request("POST", f"{base}/{iid}/start", token=token, timeout=180)
         assert status == 200 and out["status"] == "running", out
@@ -719,13 +734,19 @@ def test_openvpn_server_tunnel(token, ovpn_ns):
         assert status == 201, out
         assert connected()
 
-        # revoked: disconnected now (management kill), the CRL refuses it after
+        # revoked: disconnected now (management kill), the CRL refuses it after;
+        # the new CRL is read at the next connection: no restart
+        serial = "".join(_db(f"SELECT cert_serial FROM ovpn_client WHERE instance_id = '{iid}' AND name = 'peer1'"))
+        pid = sh("systemctl", "show", "-p", "MainPID", "--value", unit).stdout.strip()
         status, out = request("DELETE", f"{base}/{iid}/clients/peer1", token=token, timeout=300)
         assert status == 204, out
         wait_for(lambda: not connected(), timeout=20, what="peer1 disconnected")
         assert sh("test", "-e", f"/etc/openvpn/server/{iid}/ccd/peer1", check=False).returncode != 0
+        crl = sh("openssl", "crl", "-in", f"{sdir}/crl.pem", "-noout", "-text").stdout
+        assert serial and serial.strip().upper().lstrip("0") in crl.replace(":", "").upper(), crl
         time.sleep(5)
         assert not connected()
+        assert sh("systemctl", "show", "-p", "MainPID", "--value", unit).stdout.strip() == pid
 
         # madmind starts the instance again when it starts (boot)
         sh("systemctl", "stop", unit)

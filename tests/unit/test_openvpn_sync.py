@@ -19,9 +19,15 @@ def _server(**kw):
                 direction="server", tunnel_mode="split", routes=[{"network": "192.168.10.0/24"}],
                 dns_servers=["10.8.0.1"], cipher="AES-256-GCM", auth="SHA256", tls_version_min="1.2",
                 site_to_site=False, site_to_site_lans=[], enabled=True,
-                server_cert_expiry=datetime(2036, 1, 1, tzinfo=timezone.utc))
+                server_cert_expiry=datetime(2036, 1, 1, tzinfo=timezone.utc),
+                ca_cert=CA, server_cert=CA, crl="-----BEGIN X509 CRL-----\nAA\n-----END X509 CRL-----",
+                server_key=mock_seal("ovpn_server_key", KEY), tls_server_key=mock_seal("ovpn_tls_server", TLS))
     base.update(kw)
     return NS(**base)
+
+
+def _srv_spec(inst, clients):
+    return sync.server_spec(inst, clients, MOCK_KEY_ID)
 
 
 def _client(**kw):
@@ -51,7 +57,7 @@ def _spec(inst):
 
 
 def test_server_spec():
-    spec = sync.server_spec(_server(), [
+    spec = _srv_spec(_server(), [
         _client(),
         _client(name="branch", allocated_ip="10.8.0.3/32", remote_lans=["172.16.5.7/24"]),
         _client(name="gone", allocated_ip="10.8.0.4/32", revoked=True),
@@ -66,10 +72,14 @@ def test_server_spec():
     assert s["clients"] == [{"common_name": "alice", "address": "10.8.0.2", "iroutes": []},
                             {"common_name": "branch", "address": "10.8.0.3", "iroutes": ["172.16.5.0/24"]}]
     assert s["routes"] == ["172.16.5.0/24"]
+    # 2.27.0: the PKI from the row, keys sealed (madmind opens them)
+    assert s["pki"]["ca"] == CA and s["pki"]["crl"].startswith("-----BEGIN X509 CRL")
+    assert mock_open("ovpn_server_key", s["pki"]["key"]) == KEY
+    assert mock_open("ovpn_tls_server", s["pki"]["tls_crypt_v2"]) == TLS
 
 
 def test_server_spec_modes():
-    s = sync.server_spec(_server(tunnel_mode="full", dns_servers=[], site_to_site=True,
+    s = _srv_spec(_server(tunnel_mode="full", dns_servers=[], site_to_site=True,
                                  site_to_site_lans=["192.168.50.0/24"], enabled=False), [])
     assert s["running"] is False
     s = s["server"]
@@ -82,14 +92,16 @@ def test_server_spec_modes():
     dict(id="../etc"), dict(interface="tun+"), dict(port=0), dict(subnet="10.8.0.0/31"),
     dict(subnet="fd00::/64"), dict(cipher="AES-256-GCM\nscript-security 2"), dict(protocol="icmp"),
     dict(routes=[{"network": "10.0.0.0/8\nup /bin/sh"}]), dict(dns_servers=["8.8.8.8\npush x"]),
+    dict(ca_cert=None), dict(crl=None), dict(server_key=KEY), dict(server_key=mock_seal("ovpn_client_key", KEY)),
+    dict(tls_server_key=mock_seal("ovpn_tls_server", TLS, "0123456789abcdef")),
 ])
 def test_server_spec_refuses_bad_rows(kw):
     with pytest.raises((ValueError, TypeError)):
-        sync.server_spec(_server(**kw), [])
+        _srv_spec(_server(**kw), [])
 
 
 def test_server_spec_leaves_out_bad_clients():
-    s = sync.server_spec(_server(), [
+    s = _srv_spec(_server(), [
         _client(name="../x"), _client(name="far", allocated_ip="10.9.0.2/32"),
         _client(name="net", allocated_ip="10.8.0.0/32"), _client(name="lan", remote_lans=["fd00::/64"]),
         _client(name="ok", allocated_ip="10.8.0.9"),
@@ -198,9 +210,11 @@ def test_mock_madmind_ovpn():
     from core.madmind.client import MockMadmindClient
 
     m = MockMadmindClient()
-    spec = sync.server_spec(_server(), [_client()])
+    spec = _srv_spec(_server(), [_client()])
     r = asyncio.run(m.call("ovpn_apply", {"instances": [spec]}))
     assert r["written"] == ["office"] and r["started"] == ["office"]
+    # madmind opens the server key and the tls-crypt-v2 key
+    assert m.ovpn["office"]["server"]["pki"]["key"] == KEY and m.ovpn["office"]["server"]["pki"]["tls_crypt_v2"] == TLS
     live = {i["id"]: i for i in asyncio.run(m.call("ovpn_status"))["instances"]}
     assert sync.is_running(live, "office")
     spec["running"] = False

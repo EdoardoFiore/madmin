@@ -116,6 +116,12 @@ SECRET_FIELDS = (
     ("ovpn_apply", ("instances", "*", "client", "credentials", "password"), "ovpn_password"),
     ("wg_client_config", ("private_key",), "wg_client"),
     ("wg_client_config", ("preshared_key",), "wg_psk"),
+    ("ovpn_apply", ("instances", "*", "server", "pki", "key"), "ovpn_server_key"),
+    ("ovpn_apply", ("instances", "*", "server", "pki", "tls_crypt_v2"), "ovpn_tls_server"),
+    ("pki_issue", ("ca_key",), "ovpn_ca_key"),
+    ("pki_crl", ("ca_key",), "ovpn_ca_key"),
+    ("ovpn_profile", ("key",), "ovpn_client_key"),
+    ("ovpn_profile", ("tls_crypt_v2",), "ovpn_tls_server"),
 )
 
 
@@ -136,7 +142,7 @@ def _check_secret(kind: str, value: str) -> None:
         if not ok:
             raise MadmindError("invalid", f"{kind}: not a WireGuard key")
         return
-    multiline = kind in ("ovpn_key", "ovpn_tls")
+    multiline = kind not in ("ipsec_psk", "ovpn_password")
     if any((ord(c) < 32 or ord(c) == 127) and not (multiline and c in "\n\r\t") for c in value):
         raise MadmindError("invalid", f"{kind}: control character")
 
@@ -258,6 +264,34 @@ class MockMadmindClient(MadmindClient):
                 else:
                     out.append(None)
             return {"values": out}
+        if method in ("pki_create_ca", "pki_issue"):
+            # PEM-shaped placeholders: no X.509 in process
+            p = params or {}
+            serial = os.urandom(16).hex().upper()
+            usage = p.get("usage", "ca") if method == "pki_issue" else "ca"
+            kind = {"ca": "ovpn_ca_key", "server": "ovpn_server_key", "client": "ovpn_client_key"}[usage]
+            return {"cert": f"-----BEGIN CERTIFICATE-----\nMOCK{usage.upper()}{serial}\n-----END CERTIFICATE-----\n",
+                    "key": mock_seal(kind, f"-----BEGIN PRIVATE KEY-----\nMOCK{serial}\n-----END PRIVATE KEY-----"),
+                    "serial": serial, "not_after": int(time.time()) + 86400 * int(p.get("days", 1)),
+                    "fingerprint": ":".join([serial[i:i + 2] for i in range(0, 32, 2)] * 2)}
+        if method == "pki_crl":
+            p = params or {}
+            serials = ",".join(r["serial"] for r in p.get("revoked", []))
+            return {"crl": f"-----BEGIN X509 CRL-----\nMOCK{p.get('number', 0)}:{serials}\n-----END X509 CRL-----\n",
+                    "next_update": int(time.time()) + 86400 * int(p.get("days", 1))}
+        if method == "pki_tls_server":
+            return {"sealed": mock_seal("ovpn_tls_server", "-----BEGIN OpenVPN tls-crypt-v2 server key-----\n"
+                                        f"{os.urandom(8).hex()}\n-----END OpenVPN tls-crypt-v2 server key-----"),
+                    "public": None}
+        if method == "ovpn_profile":
+            p = params or {}
+            blocks = "".join(f"<{t}>\n{str(v).strip()}\n</{t}>\n" for t, v in (
+                ("ca", p["ca"]), ("cert", p["cert"]), ("key", p["key"]),
+                ("tls-crypt-v2", "-----BEGIN OpenVPN tls-crypt-v2 client key-----\nMOCK\n"
+                                 "-----END OpenVPN tls-crypt-v2 client key-----")))
+            return {"config": f"# Client: {p['name']}\nclient\ndev tun\nproto {p['proto']}\n"
+                              f"remote {p['remote']} {p['port']}\nremote-cert-tls server\ncipher {p['cipher']}\n"
+                              f"auth {p['auth']}\ntls-version-min {p['tls_version_min']}\n{blocks}"}
         if method == "wg_client_config":
             p = params or {}
             c = f"[Interface]\nPrivateKey = {p['private_key']}\nAddress = {p['address']}\n"

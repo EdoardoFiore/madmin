@@ -593,7 +593,9 @@ async def _import_plain_archive(session: AsyncSession, archive_path: str) -> dic
                 files_dir = os.path.join(module_dir, "files")
                 if os.path.isdir(files_dir):
                     skipped_files = _restore_irrecoverable_files(
-                        files_dir, config_export.get("irrecoverable_files", [])
+                        files_dir,
+                        list(config_export.get("irrecoverable_files", []))
+                        + list(config_export.get("legacy_files", [])),
                     )
                     mod_result["files_restored"] = True
                     for dest in skipped_files:

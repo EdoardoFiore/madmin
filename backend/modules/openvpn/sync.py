@@ -15,11 +15,11 @@ instance that fails is left out and reported, a client that fails is left
 out of its server. madmind keeps the last set and applies it again when it
 starts, so the instances come up at boot without the backend.
 
-The PKI (easy-rsa) stays here: CA, server certificate and key, CRL and the
-tls-crypt-v2 server key under /etc/openvpn/server/<id>/, which the server
-configuration names. A renewed server certificate changes `revision`: madmind
-restarts the server. The CRL needs no restart (OpenVPN reloads it when the
-file changes).
+The PKI travels in the spec (2.27.0, made by madmind, `pki.py`): CA and
+server certificate, CRL, and the server and tls-crypt-v2 keys still sealed;
+madmind opens them and writes the files under /etc/openvpn/server/<id>/
+(keys 0600). A changed certificate restarts the server; a changed CRL does
+not (OpenVPN reads it at each connection).
 """
 import asyncio
 import ipaddress
@@ -91,11 +91,21 @@ def revision(instance) -> str:
     return expiry.isoformat() if expiry else ""
 
 
-def server_spec(instance, clients) -> dict:
+def server_spec(instance, clients, key_id: str) -> dict:
     """The madmind instance of a server and its clients (ValueError when a
     value of the instance is not acceptable; a client that is not acceptable
-    is left out and logged)."""
+    is left out and logged). The PKI comes from the row (2.27.0): keys
+    sealed under madmind's key `key_id`."""
     check_instance_id(instance.id)
+    if not (instance.ca_cert and instance.server_cert and instance.crl):
+        raise ValueError("no PKI (not taken over from easy-rsa?)")
+    pki = {
+        "ca": _pem(instance.ca_cert, "ca_cert"),
+        "cert": _pem(instance.server_cert, "server_cert"),
+        "key": vault.check(instance.server_key, "ovpn_server_key", key_id),
+        "tls_crypt_v2": vault.check(instance.tls_server_key, "ovpn_tls_server", key_id),
+        "crl": _pem(instance.crl, "crl"),
+    }
     check_interface(instance.interface)
     port = int(instance.port or 0)
     if not 1 <= port <= 65535:
@@ -148,6 +158,7 @@ def server_spec(instance, clients) -> dict:
             "push_routes": push,
             "routes": routes,
             "clients": ccds,
+            "pki": pki,
         },
     }
 
@@ -275,7 +286,7 @@ async def desired(session: AsyncSession, up: Optional[str] = None,
     from .models import OvpnClient, OvpnInstance
 
     rows = (await session.execute(select(OvpnInstance).order_by(OvpnInstance.created_at, OvpnInstance.id))).scalars().all()
-    key_id = await vault.key_id() if any(r.direction == "client" for r in rows) else ""
+    key_id = await vault.key_id() if rows else ""
     instances: list[dict] = []
     skipped: dict[str, str] = {}
     seen_ifaces, seen_ports = set(), set()
@@ -287,7 +298,7 @@ async def desired(session: AsyncSession, up: Optional[str] = None,
                 clients = (await session.execute(
                     select(OvpnClient).where(OvpnClient.instance_id == inst.id)
                     .order_by(OvpnClient.created_at, OvpnClient.id))).scalars().all()
-                spec = server_spec(inst, clients)
+                spec = server_spec(inst, clients, key_id)
         except (ValueError, TypeError) as e:
             # never a key or a password in a log line: the messages above do not carry them
             logger.error(f"OpenVPN instance {inst.id!r} left out: {e}")

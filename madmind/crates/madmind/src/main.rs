@@ -11,6 +11,7 @@ mod firewall;
 mod ipsec;
 mod nl;
 mod ovpn;
+mod pki;
 mod revproxy;
 mod server;
 mod sessions;

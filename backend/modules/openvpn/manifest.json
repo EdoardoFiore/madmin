@@ -1,14 +1,13 @@
 {
     "id": "openvpn",
     "name": "OpenVPN Manager",
-    "version": "1.8.0",
+    "version": "1.9.0",
     "description": "OpenVPN server and client management with PKI, certificate generation, and multi-instance support",
     "author": "MADMIN Team",
-    "openapi_tag_description": "OpenVPN server — multi-instance management, PKI/easy-rsa certificates, client profiles and groups.",
+    "openapi_tag_description": "OpenVPN server — multi-instance management, PKI and certificates made by madmind, client profiles and groups.",
     "system_dependencies": {
         "apt": [
-            "openvpn",
-            "easy-rsa"
+            "openvpn"
         ],
         "pip": [
             "qrcode>=7.3"
@@ -78,7 +77,8 @@
             "ovpn_group_member",
             "ovpn_group_rule"
         ],
-        "irrecoverable_files": [
+        "irrecoverable_files": [],
+        "legacy_files": [
             "/etc/openvpn/server/*/*.crt",
             "/etc/openvpn/server/*/*.key",
             "/etc/openvpn/server/*/*.pem",

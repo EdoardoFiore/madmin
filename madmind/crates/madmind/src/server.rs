@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use madmind_api::pki::OvpnProfileReply;
 use madmind_api::secrets::{SecretInfoReply, SecretKeyReply, WgClientConfigReply};
 use madmind_api::{
     Call, CommitReason, ErrorCode, FirewallClearReply, FirewallCompileReply, FirewallConfirmReply,
@@ -387,10 +388,46 @@ async fn handle(
             Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
             Ok(()) => secret_reply(request.id, |v| v.reseal(&req)),
         },
+        Call::PkiCreateCa(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => pki_call(request.id, move |v| crate::pki::create_ca(v, &req)).await,
+        },
+        Call::PkiIssue(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => pki_call(request.id, move |v| crate::pki::issue(v, &req)).await,
+        },
+        Call::PkiCrl(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => pki_call(request.id, move |_| crate::pki::crl(&req)).await,
+        },
+        Call::PkiTlsServer => pki_call(request.id, |v| crate::pki::tls_server(v, &crate::pki::Tools::default())).await,
+        Call::OvpnProfile(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => {
+                pki_call(request.id, move |_| {
+                    crate::pki::profile(&crate::pki::Tools::default(), &req).map(|config| OvpnProfileReply { config })
+                })
+                .await
+            }
+        },
         Call::WgClientConfig(req) => match req.check() {
             Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
             Ok(()) => Response::ok(request.id, &WgClientConfigReply { config: req.render() }),
         },
+    }
+}
+
+/// A PKI call, off the runtime (key generation, openvpn --genkey).
+async fn pki_call<T, F>(id: u64, f: F) -> Response
+where
+    T: serde::Serialize + Send + 'static,
+    F: FnOnce(&'static crate::vault::Vault) -> Result<T, String> + Send + 'static,
+{
+    let done = tokio::task::spawn_blocking(move || crate::vault::global().and_then(f)).await;
+    match done {
+        Ok(Ok(reply)) => Response::ok(id, &reply),
+        Ok(Err(e)) => Response::err(id, ErrorCode::Failed, e),
+        Err(e) => Response::err(id, ErrorCode::Internal, format!("PKI task: {e}")),
     }
 }
 

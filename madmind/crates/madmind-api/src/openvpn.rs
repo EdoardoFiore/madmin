@@ -7,7 +7,7 @@
 //! files of the imported profile), starts, restarts (configuration changed) or
 //! stops its systemd unit, and removes the instances of its own no longer in
 //! the set. The PKI of a server (CA, certificate, key, CRL, tls-crypt-v2 key)
-//! is read from `/etc/openvpn/server/<id>/`, where the caller put it. Status
+//! comes with it (keys sealed) and is written to `/etc/openvpn/server/<id>/`. Status
 //! and disconnections go through each instance's management socket. A key or
 //! a password never appears in a reply, an error or a log line.
 
@@ -130,6 +130,26 @@ pub struct OvpnServer {
     /// Every client that may connect (one CCD file each).
     #[serde(default)]
     pub clients: Vec<OvpnCcd>,
+    /// The server's PKI, written into `/etc/openvpn/server/<id>/`.
+    pub pki: OvpnServerPki,
+}
+
+/// The PKI files of a server (2.27.0). `key` and `tls_crypt_v2` arrive
+/// sealed and are opened by madmind; Debug never shows them.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OvpnServerPki {
+    pub ca: String,
+    pub cert: String,
+    pub key: String,
+    pub tls_crypt_v2: String,
+    pub crl: String,
+}
+
+impl fmt::Debug for OvpnServerPki {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OvpnServerPki(..)")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -257,6 +277,10 @@ impl OvpnInstance {
                 }
                 if s.clients.len() > MAX_CLIENTS {
                     return Err(format!("{id}: more than {MAX_CLIENTS} clients"));
+                }
+                let p = &s.pki;
+                if ![&p.ca, &p.cert, &p.key, &p.tls_crypt_v2, &p.crl].into_iter().all(|b| pem(b)) {
+                    return Err(format!("{id}: invalid PKI block"));
                 }
                 let mut names = std::collections::HashSet::new();
                 for c in &s.clients {
@@ -430,6 +454,13 @@ mod tests {
                     address: "10.8.0.2".parse().unwrap_or_else(|e| panic!("{e}")),
                     iroutes: vec![net("192.168.50.0/24")],
                 }],
+                pki: OvpnServerPki {
+                    ca: "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----".into(),
+                    cert: "-----BEGIN CERTIFICATE-----\nSRV\n-----END CERTIFICATE-----".into(),
+                    key: "-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----".into(),
+                    tls_crypt_v2: "-----BEGIN OpenVPN tls-crypt-v2 server key-----\nTLS\n-----END OpenVPN tls-crypt-v2 server key-----".into(),
+                    crl: "-----BEGIN X509 CRL-----\nCRL\n-----END X509 CRL-----".into(),
+                },
             }),
             client: None,
         }

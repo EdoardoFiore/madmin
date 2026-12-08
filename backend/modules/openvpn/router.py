@@ -3,12 +3,11 @@ OpenVPN Module - API Router
 
 FastAPI endpoints for OpenVPN server management.
 """
-import asyncio
 import html
 import logging
 import io
 import re
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import HTMLResponse
@@ -37,8 +36,11 @@ from core.validation import VpnInstanceValidators, iface_list
 import ipaddress
 import json
 from fastapi import UploadFile, File, Form, Query
-from .service import openvpn_service, get_public_ip
+from core.network.utils import get_public_ip
+from .service import openvpn_service
+from . import pki as ovpnpki
 from . import sync as ovpnsync
+from core import vault
 from core.network.service import NetworkService
 from core.timeutil import utcnow
 
@@ -154,20 +156,6 @@ async def create_instance(
     # Generate interface name
     interface = f"tun{data.port % 100}"
     
-    # Initialize PKI
-    if not await asyncio.to_thread(openvpn_service.init_pki, instance_id):
-        raise HTTPException(500, "Failed to initialize PKI")
-    
-    # Build CA
-    ca_result = openvpn_service.build_ca(instance_id, f"{data.name} CA", data.cert_duration_days)
-    if not ca_result.get("success"):
-        raise HTTPException(500, f"Failed to build CA: {ca_result.get('error')}")
-    
-    # Generate server certificate
-    server_result = await asyncio.to_thread(openvpn_service.generate_server_cert, instance_id, data.cert_duration_days)
-    if not server_result.get("success"):
-        raise HTTPException(500, f"Failed to generate server cert: {server_result.get('error')}")
-    
     # Create instance record
     instance = OvpnInstance(
         id=instance_id,
@@ -182,19 +170,18 @@ async def create_instance(
         cipher=data.cipher,
         cert_duration_days=data.cert_duration_days,
         endpoint=data.endpoint,
-        ca_cert_expiry=ca_result.get("expiry"),
-        server_cert_expiry=server_result.get("expiry"),
         status="stopped"
     )
+    # CA, server certificate, tls-crypt-v2 key and CRL made by madmind (2.27.0)
     try:
-        ovpnsync.server_spec(instance, [])
-    except (ValueError, TypeError) as e:
+        await ovpnpki.create(instance, f"{data.name} CA", data.cert_duration_days)
+    except ovpnpki.PkiError as e:
+        raise HTTPException(503, f"PKI non creata da madmind: {e}")
+    try:
+        ovpnsync.server_spec(instance, [], await vault.key_id())
+    except (ValueError, TypeError, vault.VaultError) as e:
         raise HTTPException(400, f"Configurazione non valida: {e}")
     db.add(instance)
-    
-    # Generate initial CRL
-    await asyncio.to_thread(openvpn_service.regenerate_crl, instance_id)
-    
     await db.commit()
     # madmind writes the configuration (stopped until /start)
     await _apply(db, instance_id)
@@ -298,7 +285,8 @@ async def delete_instance(
     # set): a client's profile directory, a server's CCD directory
     await _apply(db)
     if is_server:
-        # The PKI is the backend's (easy-rsa)
+        # madmind removed its files; what is left is the easy-rsa folder of
+        # an instance from before 2.27.0 (kept for a rollback until now)
         instance_dir = openvpn_service.get_instance_dir(instance_id)
         if instance_dir.exists():
             shutil.rmtree(instance_dir)
@@ -386,8 +374,8 @@ async def update_instance_routing(
     instance.updated_at = utcnow()
     
     try:
-        ovpnsync.server_spec(instance, [])
-    except (ValueError, TypeError) as e:
+        ovpnsync.server_spec(instance, [], await vault.key_id())
+    except (ValueError, TypeError, vault.VaultError) as e:
         await db.rollback()
         raise HTTPException(400, f"Routing non valido: {e}")
     await db.commit()
@@ -682,23 +670,22 @@ async def renew_server_cert(
     
     days = data.duration_days if data and data.duration_days else instance.cert_duration_days
     
-    renew_result = await asyncio.to_thread(openvpn_service.renew_server_cert, instance_id, days)
-    if not renew_result.get("success"):
-        raise HTTPException(500, f"Failed to renew certificate: {renew_result.get('error')}")
-    
-    # Update instance
-    instance.server_cert_expiry = renew_result.get("expiry")
+    try:
+        await ovpnpki.renew_server(instance, days)
+    except ovpnpki.PkiError as e:
+        raise HTTPException(503, f"Failed to renew certificate: {e}")
     instance.updated_at = utcnow()
+    new_expiry = instance.server_cert_expiry
     await db.commit()
-    
-    # The revision (certificate expiry) changed: madmind restarts a running server
+
+    # A new certificate: madmind writes it and restarts a running server
     reply = await _apply(db, instance_id)
     was_running = bool(reply) and instance_id in reply.get("restarted", [])
-    
+
     return {
         "success": True,
         "message": "Server certificate renewed",
-        "new_expiry": renew_result.get("expiry"),
+        "new_expiry": new_expiry,
         "restarted": was_running
     }
 
@@ -786,11 +773,7 @@ async def create_client(
     # Allocate IP
     allocated_ip = await openvpn_service.allocate_client_ip(db, instance)
 
-    # Generate certificate
     days = data.cert_duration_days if data.cert_duration_days else instance.cert_duration_days
-    cert_result = await asyncio.to_thread(openvpn_service.generate_client_cert, instance_id, data.name, days)
-    if not cert_result.get("success"):
-        raise HTTPException(500, f"Failed to generate certificate: {cert_result.get('error')}")
 
     # Validate remote_lans CIDRs
     remote_lans = []
@@ -806,10 +789,13 @@ async def create_client(
         instance_id=instance_id,
         name=data.name,
         allocated_ip=allocated_ip,
-        cert_expiry=cert_result.get("expiry"),
-        cert_fingerprint=cert_result.get("fingerprint"),
         remote_lans=remote_lans,
     )
+    # Certificate and key made by madmind (the key kept sealed)
+    try:
+        await ovpnpki.issue_client(instance, client, days)
+    except ovpnpki.PkiError as e:
+        raise HTTPException(503, f"Failed to generate certificate: {e}")
     db.add(client)
     await db.commit()
     await db.refresh(client)
@@ -867,8 +853,13 @@ async def revoke_client(
     if not client:
         raise HTTPException(404, "Client not found")
     
-    # Revoke certificate
-    await asyncio.to_thread(openvpn_service.revoke_client_cert, instance_id, client_name)
+    # Revoke certificate: a new CRL (madmind writes it, read at the next connection)
+    instance = (await db.execute(select(OvpnInstance).where(OvpnInstance.id == instance_id))).scalar_one_or_none()
+    if instance is not None and instance.ca_key:
+        try:
+            await ovpnpki.revoke_client(instance, client)
+        except ovpnpki.PkiError as e:
+            raise HTTPException(503, f"CRL non aggiornata da madmind: {e}")
 
     # Remove from any group memberships (revoked clients shouldn't have firewall rules)
     await db.execute(
@@ -947,16 +938,16 @@ async def restore_client(
     if not client.revoked:
         raise HTTPException(400, "Client is not revoked")
     
-    # Generate new certificate (this will create a new cert with same name)
-    cert_result = await asyncio.to_thread(openvpn_service.generate_client_cert, instance_id, client_name, instance.cert_duration_days)
-    if not cert_result.get("success"):
-        raise HTTPException(500, f"Failed to generate new certificate: {cert_result.get('error')}")
-    
+    # A new certificate (the old serial stays in the CRL)
+    try:
+        await ovpnpki.issue_client(instance, client, instance.cert_duration_days)
+    except ovpnpki.PkiError as e:
+        raise HTTPException(503, f"Failed to generate new certificate: {e}")
+    new_expiry = client.cert_expiry
+
     # Update client record
     client.revoked = False
     client.revoked_at = None
-    client.cert_expiry = cert_result.get("expiry")
-    client.cert_fingerprint = cert_result.get("fingerprint")
     await db.commit()
     # madmind writes its CCD file again (static IP, remote LANs)
     await _apply(db, instance_id)
@@ -964,7 +955,7 @@ async def restore_client(
     return {
         "success": True,
         "message": "Client restored with new certificate",
-        "new_expiry": cert_result.get("expiry"),
+        "new_expiry": new_expiry,
         "note": "Client must download the new configuration"
     }
 
@@ -998,7 +989,7 @@ async def get_client_config(
     # Determine endpoint
     endpoint = instance.endpoint or get_public_ip() or "YOUR_SERVER_IP"
     
-    config = openvpn_service.generate_client_config(instance, client, endpoint)
+    config = await _client_profile(instance, client, endpoint)
     
     return Response(
         content=config,
@@ -1103,21 +1094,24 @@ async def renew_client_cert(
     
     days = data.duration_days if data and data.duration_days else instance.cert_duration_days
     
-    renew_result = await asyncio.to_thread(openvpn_service.renew_client_cert, instance_id, client_name, days)
-    if not renew_result.get("success"):
-        raise HTTPException(500, f"Failed to renew certificate: {renew_result.get('error')}")
-    
+    # The old certificate revoked (new CRL), a new one made by madmind
+    try:
+        await ovpnpki.revoke(instance, client.cert_serial)
+        await ovpnpki.issue_client(instance, client, days)
+    except ovpnpki.PkiError as e:
+        raise HTTPException(503, f"Failed to renew certificate: {e}")
+    new_expiry = client.cert_expiry
+
     # Update client
-    client.cert_expiry = renew_result.get("expiry")
-    client.cert_fingerprint = renew_result.get("fingerprint")
     client.revoked = False
     client.revoked_at = None
     await db.commit()
-    
+    await _apply(db, instance_id)
+
     return {
         "success": True,
         "message": "Client certificate renewed",
-        "new_expiry": renew_result.get("expiry"),
+        "new_expiry": new_expiry,
         "note": "Client must re-download configuration"
     }
 
@@ -1238,6 +1232,16 @@ async def send_client_config_email(
     return {"success": True, "message": f"Email inviata a {data.email}"}
 
 
+async def _client_profile(instance: OvpnInstance, client: OvpnClient, endpoint: str) -> str:
+    """The client's .ovpn, composed by madmind with its sealed key."""
+    try:
+        return await openvpn_service.generate_client_config(instance, client, endpoint)
+    except ovpnpki.PkiError as e:
+        logger.error(f"OpenVPN profile of {client.name!r}: {e}")
+        raise HTTPException(503, "Profilo non disponibile: certificato del client non leggibile (ripristino senza "
+                                 "passphrase o creato prima della 2.27?). Rinnovare il certificato del client.")
+
+
 async def _validate_token(token: str, db: AsyncSession):
     """
     Validate magic token and return (magic_token, client, instance, error) tuple.
@@ -1337,7 +1341,7 @@ async def download_config_file(
     
     # Generate config
     endpoint = instance.endpoint or get_public_ip() or "YOUR_SERVER_IP"
-    config = openvpn_service.generate_client_config(instance, client, endpoint)
+    config = await _client_profile(instance, client, endpoint)
     
     return Response(
         content=config,

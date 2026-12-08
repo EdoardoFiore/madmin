@@ -7,10 +7,12 @@ to madmind (it writes the configurations and starts the enabled instances;
 it does so on its own at boot from its last set) and records which ones run,
 which the firewall follows. Idempotent.
 
-Also starts a daily background loop that auto-renews each server instance's CRL
-before it expires. The server config uses `crl-verify`, so an expired CRL makes
-OpenVPN reject every TLS handshake — clients silently can no longer connect even
-though the daemon stays up. easy-rsa's default CRL validity is only 180 days.
+Servers from before 2.27.0 get their PKI from the easy-rsa files into the
+database once (keys sealed by madmind; pki.migrate_from_files).
+
+Also starts a daily background loop that renews each server instance's CRL
+(made by madmind) before it expires. The server config uses `crl-verify`, so
+an expired CRL makes OpenVPN reject every TLS handshake.
 """
 import asyncio
 import logging
@@ -28,29 +30,29 @@ _crl_loop_started = False
 
 
 async def _renew_all_crls():
-    """Renew the CRL of every server instance that is close to expiry."""
+    """A new CRL (madmind) for every server instance close to its nextUpdate;
+    madmind writes it, OpenVPN reads it at the next connection."""
     from core.database import async_session_maker
+    from modules.openvpn import pki, sync
     from modules.openvpn.models import OvpnInstance
-    from modules.openvpn.service import OpenVPNService
-
-    async with async_session_maker() as session:
-        result = await session.execute(
-            select(OvpnInstance).where(OvpnInstance.direction == "server")
-        )
-        instances = result.scalars().all()
 
     renewed = 0
-    for instance in instances:
-        try:
-            # Blocking subprocess work (openssl/easyrsa) off the loop.
-            if await asyncio.to_thread(OpenVPNService.renew_crl_if_needed, instance.id):
-                renewed += 1
-                logger.info(f"Auto-renewed CRL for OpenVPN instance {instance.name} ({instance.id})")
-        except Exception as e:
-            logger.error(f"CRL auto-renewal failed for {instance.name} ({instance.id}): {e}", exc_info=True)
-
-    if renewed:
-        logger.info(f"OpenVPN CRL renewal: {renewed} instance(s) renewed")
+    async with async_session_maker() as session:
+        result = await session.execute(select(OvpnInstance).where(OvpnInstance.direction == "server"))
+        for instance in result.scalars().all():
+            try:
+                if await pki.renew_crl_if_needed(instance):
+                    renewed += 1
+                    logger.info(f"Auto-renewed CRL for OpenVPN instance {instance.name} ({instance.id})")
+            except pki.PkiError as e:
+                logger.error(f"CRL auto-renewal failed for {instance.name} ({instance.id}): {e}")
+        if renewed:
+            await session.commit()
+            try:
+                await sync.apply(session)
+            except sync.OvpnSyncError as e:
+                logger.error(f"OpenVPN: renewed CRLs not sent to madmind: {e}")
+            logger.info(f"OpenVPN CRL renewal: {renewed} instance(s) renewed")
 
 
 async def _crl_renewal_loop():
@@ -75,6 +77,14 @@ async def run(session: AsyncSession):
         await sync.migrate_from_files(session)
     except Exception as e:
         logger.error(f"OpenVPN: migration from the old files not done: {e}", exc_info=True)
+        await session.rollback()
+
+    # The PKI of servers from before 2.27.0, taken over from easy-rsa once
+    from modules.openvpn import pki
+    try:
+        await pki.migrate_from_files(session)
+    except Exception as e:
+        logger.error(f"OpenVPN: PKI not taken over from easy-rsa: {e}", exc_info=True)
         await session.rollback()
 
     # Profiles and passwords still plain (before 2.26.0, an old archive) sealed

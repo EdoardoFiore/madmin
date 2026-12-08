@@ -43,11 +43,22 @@ class OvpnInstance(SQLModel, table=True):
     auth: str = Field(default="SHA256", max_length=20)  # HMAC algorithm
     tls_version_min: str = Field(default="1.2", max_length=10)
 
-    # PKI - stored paths, actual certs on filesystem
-    # /etc/openvpn/server/{id}/easy-rsa/pki/
+    # PKI (2.27.0): made by madmind; certificates and CRL as PEM, keys sealed
+    # (core.vault: ovpn_ca_key, ovpn_server_key, ovpn_tls_server)
     ca_cert_expiry: Optional[datetime] = None
     server_cert_expiry: Optional[datetime] = None
     cert_duration_days: int = Field(default=3650)  # Default 10 years
+    ca_cert: Optional[str] = Field(default=None, sa_column=Column(Text))
+    ca_key: Optional[str] = Field(default=None, sa_column=Column(Text))
+    server_cert: Optional[str] = Field(default=None, sa_column=Column(Text))
+    server_key: Optional[str] = Field(default=None, sa_column=Column(Text))
+    server_serial: Optional[str] = Field(default=None, max_length=64)
+    tls_server_key: Optional[str] = Field(default=None, sa_column=Column(Text))
+    crl: Optional[str] = Field(default=None, sa_column=Column(Text))
+    crl_next_update: Optional[datetime] = None
+    crl_number: int = Field(default=0)
+    # [{"serial": hex, "revoked_at": unix seconds}], kept in every new CRL
+    revoked_serials: List[Dict] = Field(default=[], sa_column=Column(JSON))
 
     # Firewall
     firewall_default_policy: str = Field(default="ACCEPT")
@@ -102,6 +113,10 @@ class OvpnClient(SQLModel, table=True):
     # Certificate tracking
     cert_expiry: Optional[datetime] = None
     cert_fingerprint: Optional[str] = Field(default=None, max_length=100)
+    # 2.27.0: the certificate (PEM) and its key sealed by madmind (ovpn_client_key)
+    cert: Optional[str] = Field(default=None, sa_column=Column(Text))
+    key: Optional[str] = Field(default=None, sa_column=Column(Text))
+    cert_serial: Optional[str] = Field(default=None, max_length=64)
     
     # Site-to-site: LANs reachable behind this specific client
     remote_lans: List[str] = Field(default=[], sa_column=Column(JSON))

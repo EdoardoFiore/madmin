@@ -23,7 +23,8 @@ from core.madmind.client import MadmindError, get_client
 logger = logging.getLogger(__name__)
 
 PREFIX = "mms1."
-KINDS = ("wg_private", "wg_client", "wg_psk", "ipsec_psk", "ovpn_key", "ovpn_tls", "ovpn_password")
+KINDS = ("wg_private", "wg_client", "wg_psk", "ipsec_psk", "ovpn_key", "ovpn_tls", "ovpn_password",
+         "ovpn_ca_key", "ovpn_server_key", "ovpn_client_key", "ovpn_tls_server")
 _SEALED = re.compile(r"^mms1\.([0-9a-f]{16})\.([a-z_]+)\.([A-Za-z0-9_-]+)$")
 
 _key_id: Optional[str] = None

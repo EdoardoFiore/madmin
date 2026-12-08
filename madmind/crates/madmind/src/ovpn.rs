@@ -17,6 +17,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(test)]
+use madmind_api::openvpn::OvpnServerPki;
 use madmind_api::openvpn::{
     OvpnApply, OvpnApplyReply, OvpnClientProfile, OvpnConnected, OvpnInstance, OvpnInstanceError, OvpnInstanceStatus,
     OvpnKill, OvpnKillReply, OvpnServer, OvpnStatusReply, OvpnTlsKind, valid_common_name,
@@ -219,11 +221,30 @@ pub fn client_files(p: &Paths, i: &OvpnInstance, c: &OvpnClientProfile) -> Vec<F
     files
 }
 
+/// Names of a server's PKI files (in its directory).
+const PKI_FILES: [&str; 5] = ["ca.crt", "server.crt", "server.key", "tls-crypt-v2.key", "crl.pem"];
+/// Read again by OpenVPN at each connection: a change needs no restart.
+const CRL_FILE: &str = "crl.pem";
+
+/// The PKI files of a server: the keys 0600 (read as root at start), the
+/// CRL 0644 (read after OpenVPN dropped to nobody, at each connection).
+pub fn pki_files(p: &Paths, i: &OvpnInstance, s: &OvpnServer) -> Vec<File> {
+    let dir = p.server_dir(&i.id);
+    let block = |v: &str| format!("{}\n", v.trim());
+    let k = &s.pki;
+    [(&k.ca, 0o644), (&k.cert, 0o644), (&k.key, 0o600), (&k.tls_crypt_v2, 0o600), (&k.crl, 0o644)]
+        .into_iter()
+        .zip(PKI_FILES)
+        .map(|((content, mode), name)| File { path: dir.join(name), content: block(content), mode })
+        .collect()
+}
+
 /// Every file of an instance, the configuration last.
 pub fn files(p: &Paths, i: &OvpnInstance) -> Vec<File> {
     match (&i.server, &i.client) {
         (Some(s), _) => {
-            let mut f = ccd_files(p, i, s);
+            let mut f = pki_files(p, i, s);
+            f.extend(ccd_files(p, i, s));
             f.push(File { path: p.conf(i), content: server_conf(p, i, s), mode: 0o600 });
             f
         }
@@ -284,21 +305,24 @@ fn apply_one(
     let fs = files(p, i);
     if i.is_server() {
         // read by OpenVPN after it dropped to nobody, at each connection
-        // (madmind's umask would make a new one 0700)
+        // (madmind's umask would make a new one 0700): the CCD files and the CRL
         use std::os::unix::fs::PermissionsExt as _;
-        let ccd = p.server_dir(&i.id).join("ccd");
-        std::fs::create_dir_all(&ccd)
-            .and_then(|()| std::fs::set_permissions(&ccd, std::fs::Permissions::from_mode(0o755)))
-            .map_err(|e| format!("{}: {e}", ccd.display()))?;
+        let dir = p.server_dir(&i.id);
+        for d in [dir.clone(), dir.join("ccd")] {
+            std::fs::create_dir_all(&d)
+                .and_then(|()| std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)))
+                .map_err(|e| format!("{}: {e}", d.display()))?;
+        }
     }
     let mut conf_changed = false;
     let mut written = false;
     for f in &fs {
         let w = write_file(f).map_err(|e| format!("{}: {e}", f.path.display()))?;
         written |= w;
-        // a CCD file is read at each connection; the rest needs a restart
+        // a CCD file and the CRL are read at each connection; the rest needs a restart
         let is_ccd = i.is_server() && f.path.parent().is_some_and(|d| d.ends_with("ccd"));
-        conf_changed |= w && !is_ccd;
+        let is_crl = i.is_server() && f.path.file_name().is_some_and(|n| n == CRL_FILE);
+        conf_changed |= w && !is_ccd && !is_crl;
     }
     if i.is_server() {
         prune_ccd(p, i, &fs);
@@ -332,7 +356,11 @@ fn drop_instance(p: &Paths, old: &OvpnInstance) -> Result<(), String> {
     }
     remove(&p.conf(old));
     if old.is_server() {
-        remove(&p.server_dir(&old.id).join("ccd"));
+        let dir = p.server_dir(&old.id);
+        remove(&dir.join("ccd"));
+        for name in PKI_FILES {
+            remove(&dir.join(name));
+        }
     } else {
         remove(&p.client_dir(&old.id));
     }
@@ -588,6 +616,13 @@ mod tests {
                     address: "10.8.0.2".parse().unwrap_or_else(|e| panic!("{e}")),
                     iroutes: vec![net("192.168.50.0/24")],
                 }],
+                pki: OvpnServerPki {
+                    ca: "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----".into(),
+                    cert: "-----BEGIN CERTIFICATE-----\nSRV\n-----END CERTIFICATE-----".into(),
+                    key: "-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----".into(),
+                    tls_crypt_v2: "-----BEGIN OpenVPN tls-crypt-v2 server key-----\nTLS\n-----END OpenVPN tls-crypt-v2 server key-----".into(),
+                    crl: "-----BEGIN X509 CRL-----\nCRL\n-----END X509 CRL-----".into(),
+                },
             }),
             client: None,
         }
@@ -656,8 +691,15 @@ mod tests {
         // the same network pushed once, no full tunnel unless asked
         assert_eq!(conf.matches("push \"route").count(), 1, "{conf}");
         assert!(!conf.contains("redirect-gateway") && !conf.contains("script-security"));
-        let ccd = &files(&p, &i)[0];
+        let fs = files(&p, &i);
+        let ccd = fs.iter().find(|f| f.path.ends_with("ccd/alice")).unwrap_or_else(|| panic!("no CCD"));
         assert_eq!(ccd.path, PathBuf::from("/etc/openvpn/server/office/ccd/alice"));
+        // the PKI next to it: keys 0600, certificates and CRL 0644
+        for (name, mode) in [("ca.crt", 0o644), ("server.key", 0o600), ("tls-crypt-v2.key", 0o600), ("crl.pem", 0o644)]
+        {
+            let f = fs.iter().find(|f| f.path == PathBuf::from("/etc/openvpn/server/office").join(name));
+            assert_eq!(f.map(|f| f.mode), Some(mode), "{name}");
+        }
         // the mask of the subnet, not a fixed /24
         assert_eq!(ccd.content, "ifconfig-push 10.8.0.2 255.255.252.0\niroute 192.168.50.0 255.255.255.0\n");
     }
@@ -732,6 +774,23 @@ mod tests {
         let _ = calls(dir.path());
         st.spec = Some(set.clone());
 
+        // a new CRL is read at the next connection: written, no restart
+        if let Some(s) = set.instances[0].server.as_mut() {
+            s.pki.crl = "-----BEGIN X509 CRL-----\nCRL2\n-----END X509 CRL-----".into();
+        }
+        let r = apply_blocking(&p, &st, &set);
+        assert!(r.written == vec!["office"] && r.restarted.is_empty(), "{r:?}");
+        assert!(calls(dir.path()).is_empty());
+        st.spec = Some(set.clone());
+        // a new server certificate: restarted
+        if let Some(s) = set.instances[0].server.as_mut() {
+            s.pki.cert = "-----BEGIN CERTIFICATE-----\nSRV2\n-----END CERTIFICATE-----".into();
+        }
+        let r = apply_blocking(&p, &st, &set);
+        assert_eq!(r.restarted, vec!["office"]);
+        let _ = calls(dir.path());
+        st.spec = Some(set.clone());
+
         // stopped, then out of the set: stopped, files removed
         set.instances[1].running = false;
         let r = apply_blocking(&p, &st, &set);
@@ -750,10 +809,17 @@ mod tests {
         let mode = std::fs::metadata(p.etc.join("client/cli_hq/client.key"))
             .map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777);
         assert_eq!(mode.ok(), Some(0o600));
-        // the CCD directory is readable by nobody
-        let mode = std::fs::metadata(p.etc.join("server/office/ccd"))
-            .map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777);
-        assert_eq!(mode.ok(), Some(0o755));
+        // the CCD directory and the CRL are readable by nobody, the key is not
+        for (path, want) in [
+            ("server/office", 0o755),
+            ("server/office/ccd", 0o755),
+            ("server/office/crl.pem", 0o644),
+            ("server/office/server.key", 0o600),
+        ] {
+            let mode = std::fs::metadata(p.etc.join(path))
+                .map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777);
+            assert_eq!(mode.ok(), Some(want), "{path}");
+        }
     }
 
     #[test]

@@ -106,6 +106,9 @@ class ModuleConfigExport(SQLModel):
     """Config export settings for a module."""
     tables: List[str] = []                    # DB tables to export (FK order)
     irrecoverable_files: List[str] = []       # Filesystem paths that can't be regenerated
+    # Paths restored from older archives only (no longer exported): data that
+    # moved into the database, migrated by the module's post_restore
+    legacy_files: List[str] = []
     post_restore: Optional[str] = None        # Hook to regenerate config from DB
 
 
