@@ -25,6 +25,7 @@ pub mod firewall;
 pub mod ipsec;
 pub mod openvpn;
 pub mod revproxy;
+pub mod secrets;
 pub mod sessions;
 pub mod shadow;
 pub mod trace;
@@ -127,6 +128,18 @@ pub enum Call {
     ProxyCheck(revproxy::ProxyApply),
     /// nginx-revproxy.service's state.
     ProxyStatus,
+    /// Generate a WireGuard key or pre-shared key, sealed ([`secrets`]).
+    SecretGenerate(secrets::SecretGenerate),
+    /// Seal a secret that comes from outside (typed, imported).
+    SecretSeal(secrets::SecretSeal),
+    /// The id of the key sealed values carry.
+    SecretInfo,
+    /// The key itself, for a backup encrypted with a passphrase.
+    SecretExportKey,
+    /// Seal again under the local key values of another instance (restore).
+    SecretReseal(secrets::SecretReseal),
+    /// A WireGuard client's profile, its sealed keys opened.
+    WgClientConfig(secrets::WgClientConfig),
     /// What is loaded, since when, how often it was put back.
     FirewallStatus,
 }
@@ -335,46 +348,56 @@ pub fn parse_request(line: &str) -> Result<Request, Response> {
 
 /// JSON Schema of the requests and responses (`madmind schema`).
 pub fn schema() -> serde_json::Value {
+    // Built as a map: one json! literal this long exceeds the macro recursion limit
+    let replies: Vec<(&str, schemars::Schema)> = vec![
+        ("hello", schemars::schema_for!(HelloReply)),
+        ("health", schemars::schema_for!(HealthReply)),
+        ("firewall_compile", schemars::schema_for!(FirewallCompileReply)),
+        ("firewall_apply", schemars::schema_for!(FirewallApplyReply)),
+        ("firewall_apply_pending", schemars::schema_for!(FirewallApplyReply)),
+        ("firewall_confirm", schemars::schema_for!(FirewallConfirmReply)),
+        ("firewall_rollback", schemars::schema_for!(FirewallRollbackReply)),
+        ("firewall_clear", schemars::schema_for!(FirewallClearReply)),
+        ("firewall_counters", schemars::schema_for!(FirewallCountersReply)),
+        ("firewall_status", schemars::schema_for!(FirewallStatusReply)),
+        ("sessions_list", schemars::schema_for!(sessions::SessionsListReply)),
+        ("sessions_select", schemars::schema_for!(sessions::SessionsSelectReply)),
+        ("sessions_close", schemars::schema_for!(sessions::SessionsCloseReply)),
+        ("firewall_trace", schemars::schema_for!(trace::TraceReply)),
+        ("firewall_shadow", schemars::schema_for!(shadow::ShadowReply)),
+        ("wg_apply", schemars::schema_for!(wireguard::WgApplyReply)),
+        ("wg_status", schemars::schema_for!(wireguard::WgStatusReply)),
+        ("ipsec_apply", schemars::schema_for!(ipsec::IpsecApplyReply)),
+        ("ipsec_initiate", schemars::schema_for!(ipsec::IpsecControlReply)),
+        ("ipsec_terminate", schemars::schema_for!(ipsec::IpsecControlReply)),
+        ("ipsec_status", schemars::schema_for!(ipsec::IpsecStatusReply)),
+        ("ovpn_apply", schemars::schema_for!(openvpn::OvpnApplyReply)),
+        ("ovpn_status", schemars::schema_for!(openvpn::OvpnStatusReply)),
+        ("ovpn_kill", schemars::schema_for!(openvpn::OvpnKillReply)),
+        ("dns_apply", schemars::schema_for!(dns::DnsApplyReply)),
+        ("dns_check", schemars::schema_for!(dns::DnsCheckReply)),
+        ("dns_status", schemars::schema_for!(dns::DnsStatusReply)),
+        ("dhcp_apply", schemars::schema_for!(dhcp::DhcpApplyReply)),
+        ("dhcp_render", schemars::schema_for!(dhcp::DhcpRenderReply)),
+        ("dhcp_status", schemars::schema_for!(dhcp::DhcpStatusReply)),
+        ("dhcp_leases", schemars::schema_for!(dhcp::DhcpLeasesReply)),
+        ("proxy_apply", schemars::schema_for!(revproxy::ProxyApplyReply)),
+        ("proxy_check", schemars::schema_for!(revproxy::ProxyCheckReply)),
+        ("proxy_status", schemars::schema_for!(revproxy::ProxyStatusReply)),
+        ("secret_generate", schemars::schema_for!(secrets::SecretReply)),
+        ("secret_seal", schemars::schema_for!(secrets::SecretReply)),
+        ("secret_info", schemars::schema_for!(secrets::SecretInfoReply)),
+        ("secret_export_key", schemars::schema_for!(secrets::SecretKeyReply)),
+        ("secret_reseal", schemars::schema_for!(secrets::SecretResealReply)),
+        ("wg_client_config", schemars::schema_for!(secrets::WgClientConfigReply)),
+    ];
+    let replies: serde_json::Map<String, serde_json::Value> =
+        replies.into_iter().map(|(k, v)| (k.to_string(), v.to_value())).collect();
     serde_json::json!({
         "protocol": PROTOCOL_VERSION,
         "request": schemars::schema_for!(Request),
         "response": schemars::schema_for!(Response),
-        "replies": {
-            "hello": schemars::schema_for!(HelloReply),
-            "health": schemars::schema_for!(HealthReply),
-            "firewall_compile": schemars::schema_for!(FirewallCompileReply),
-            "firewall_apply": schemars::schema_for!(FirewallApplyReply),
-            "firewall_apply_pending": schemars::schema_for!(FirewallApplyReply),
-            "firewall_confirm": schemars::schema_for!(FirewallConfirmReply),
-            "firewall_rollback": schemars::schema_for!(FirewallRollbackReply),
-            "firewall_clear": schemars::schema_for!(FirewallClearReply),
-            "firewall_counters": schemars::schema_for!(FirewallCountersReply),
-            "firewall_status": schemars::schema_for!(FirewallStatusReply),
-            "sessions_list": schemars::schema_for!(sessions::SessionsListReply),
-            "sessions_select": schemars::schema_for!(sessions::SessionsSelectReply),
-            "sessions_close": schemars::schema_for!(sessions::SessionsCloseReply),
-            "firewall_trace": schemars::schema_for!(trace::TraceReply),
-            "firewall_shadow": schemars::schema_for!(shadow::ShadowReply),
-            "wg_apply": schemars::schema_for!(wireguard::WgApplyReply),
-            "wg_status": schemars::schema_for!(wireguard::WgStatusReply),
-            "ipsec_apply": schemars::schema_for!(ipsec::IpsecApplyReply),
-            "ipsec_initiate": schemars::schema_for!(ipsec::IpsecControlReply),
-            "ipsec_terminate": schemars::schema_for!(ipsec::IpsecControlReply),
-            "ipsec_status": schemars::schema_for!(ipsec::IpsecStatusReply),
-            "ovpn_apply": schemars::schema_for!(openvpn::OvpnApplyReply),
-            "ovpn_status": schemars::schema_for!(openvpn::OvpnStatusReply),
-            "ovpn_kill": schemars::schema_for!(openvpn::OvpnKillReply),
-            "dns_apply": schemars::schema_for!(dns::DnsApplyReply),
-            "dns_check": schemars::schema_for!(dns::DnsCheckReply),
-            "dns_status": schemars::schema_for!(dns::DnsStatusReply),
-            "dhcp_apply": schemars::schema_for!(dhcp::DhcpApplyReply),
-            "dhcp_render": schemars::schema_for!(dhcp::DhcpRenderReply),
-            "dhcp_status": schemars::schema_for!(dhcp::DhcpStatusReply),
-            "dhcp_leases": schemars::schema_for!(dhcp::DhcpLeasesReply),
-            "proxy_apply": schemars::schema_for!(revproxy::ProxyApplyReply),
-            "proxy_check": schemars::schema_for!(revproxy::ProxyCheckReply),
-            "proxy_status": schemars::schema_for!(revproxy::ProxyStatusReply),
-        },
+        "replies": replies,
     })
 }
 

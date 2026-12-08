@@ -31,6 +31,15 @@ from . import tasks
 from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
+
+
+async def _seal_psk(value):
+    """The PSK sealed by madmind; 400 when it refuses it, 503 when it is down."""
+    from core import vault
+    try:
+        return await sync.seal_psk(value)
+    except vault.VaultError as e:
+        raise HTTPException(400 if e.refused else 503, f"PSK non sigillata da madmind: {e}")
 router = APIRouter()
 
 # Start traffic collector background task
@@ -95,8 +104,10 @@ async def create_tunnel(
     if result.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Tunnel name already exists")
 
-    # Create tunnel
-    tunnel = IpsecTunnel(**data.model_dump())
+    # Create tunnel (the PSK kept sealed by madmind, 2.26.0)
+    values = data.model_dump()
+    values["psk"] = await _seal_psk(values.get("psk"))
+    tunnel = IpsecTunnel(**values)
     db.add(tunnel)
     await db.flush()
     await db.refresh(tunnel)
@@ -169,6 +180,8 @@ async def update_tunnel(
     
     # Update fields
     update_data = data.model_dump(exclude_unset=True)
+    if "psk" in update_data:
+        update_data["psk"] = await _seal_psk(update_data["psk"])
     for key, value in update_data.items():
         # Convert None to empty string for local_address (DB doesn't allow NULL)
         if key == 'local_address' and value is None:

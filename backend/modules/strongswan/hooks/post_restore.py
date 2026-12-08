@@ -15,6 +15,14 @@ logger = logging.getLogger("hook_post_restore")
 async def run(session: AsyncSession):
     from modules.strongswan import sync
 
+    # PSKs still plain (before 2.26.0, an old archive) sealed by madmind
+    from core import vault
+    try:
+        await sync.seal_existing(session)
+    except vault.VaultError as e:
+        await session.rollback()
+        logger.error(f"IPsec post_restore: PSKs not sealed: {e}")
+
     try:
         reply = await sync.apply(session)
     except sync.IpsecSyncError as e:

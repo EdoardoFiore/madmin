@@ -147,10 +147,11 @@ class WireGuardService:
         raise RuntimeError("Nessun IP disponibile nella subnet")
     
     @staticmethod
-    def generate_client_config(instance: WgInstance, client: WgClient, endpoint: str) -> str:
+    async def generate_client_config(instance: WgInstance, client: WgClient, endpoint: str) -> str:
         """Generate client config file content.
-        
+
         Uses per-client overrides if set, otherwise falls back to instance defaults.
+        The client's keys are sealed: madmind composes the profile (2.26.0).
         """
         # Per-client AllowedIPs override or instance default
         if client.allowed_ips:
@@ -192,19 +193,18 @@ class WireGuardService:
         check_client_name(client.name)
         check_endpoint(endpoint)
         _check_wg_values(dns, allowed_ips, client.allocated_ip)
-        
-        return f"""[Interface]
-PrivateKey = {client.private_key}
-Address = {client.allocated_ip}
-DNS = {dns}
 
-[Peer]
-PublicKey = {instance.public_key}
-PresharedKey = {client.preshared_key}
-AllowedIPs = {allowed_ips}
-Endpoint = {endpoint}:{instance.port}
-PersistentKeepalive = 25
-"""
+        from core import vault
+        return await vault.wg_client_config(
+            private_key=client.private_key,
+            preshared_key=client.preshared_key or None,
+            address=client.allocated_ip,
+            dns=dns,
+            peer_public_key=instance.public_key,
+            allowed_ips=allowed_ips,
+            endpoint=f"{endpoint}:{instance.port}",
+            keepalive=25,
+        )
     
     @staticmethod
     def generate_qr_code(config: str) -> bytes:

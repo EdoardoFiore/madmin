@@ -851,6 +851,8 @@ Configurazioni globali del portale. Alcune richiedono il permesso `settings.mana
 
 Le password (SMTP, server remoto) e i segreti 2FA sono legati alla chiave dell'installazione: importando un archivio su una nuova installazione vanno reinseriti e il 2FA va riconfigurato.
 
+Le chiavi delle VPN (chiavi WireGuard, PSK IPsec, chiavi e password dei profili OpenVPN importati) sono conservate cifrate con una chiave che ha solo il servizio madmind della macchina. Un archivio cifrato con la passphrase contiene anche quella chiave: ripristinato su un'altra installazione, le VPN ripartono come prima. Un archivio senza passphrase si ripristina con le VPN solo sulla stessa macchina: altrove le chiavi non sono leggibili, l'importazione lo segnala e le VPN interessate vanno riconfigurate (nuove chiavi, PSK, profili).
+
 ### Sicurezza
 
 - **2FA obbligatoria globalmente**: se attivo, tutti gli utenti devono configurare il 2FA

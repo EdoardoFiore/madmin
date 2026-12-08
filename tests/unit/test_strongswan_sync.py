@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
+from core.madmind.client import MOCK_KEY_ID, mock_open, mock_seal
 from modules.strongswan import sync
 from modules.strongswan.service import conn_name
 
@@ -13,7 +14,7 @@ TID = "3f6c1e9a-1111-4222-8333-944455556666"
 
 def _tunnel(**kw):
     base = dict(id=TID, name="hq", ike_version="2", mode="main", local_address="", remote_address="203.0.113.9",
-                local_id=None, remote_id=None, auth_method="psk", psk='k"\\ey', ike_proposal="aes256-sha256-modp2048",
+                local_id=None, remote_id=None, auth_method="psk", psk=mock_seal("ipsec_psk", 'k"\\ey'), ike_proposal="aes256-sha256-modp2048",
                 ike_lifetime=28800, dpd_action="restart", dpd_delay=30, nat_traversal=True, enabled=True)
     base.update(kw)
     return NS(**base)
@@ -27,14 +28,15 @@ def _child(**kw):
 
 
 def test_conn_spec():
-    spec = sync.conn_spec(_tunnel(), [_child(), _child(name="off", enabled=False)])
+    spec = sync.conn_spec(_tunnel(), [_child(), _child(name="off", enabled=False)], MOCK_KEY_ID)
     assert spec["name"] == conn_name(TID) and spec["name"].startswith("madmin_")
     assert spec["version"] == 2 and spec["local_addrs"] == ["%any"] and spec["remote_addrs"] == ["203.0.113.9"]
     assert spec["proposals"] == ["aes256-sha256-modp2048"] and spec["encap"] is True
     assert spec["aggressive"] is False
     # the peer identity defaults to the remote address, and owns the key
     assert spec["remote"] == {"auth": "psk", "id": "203.0.113.9"} and spec["local"] == {"auth": "psk"}
-    assert spec["psk"] == {"secret": 'k"\\ey', "owners": ["203.0.113.9"]}
+    # sent sealed: madmind opens it
+    assert spec["psk"]["owners"] == ["203.0.113.9"] and mock_open("ipsec_psk", spec["psk"]["secret"]) == 'k"\\ey'
     assert [c["name"] for c in spec["children"]] == ["lan"]
     child = spec["children"][0]
     assert child["local_ts"] == ["192.168.1.0/24"] and child["rekey_time"] == 3600
@@ -44,7 +46,7 @@ def test_conn_spec():
 def test_conn_spec_variants():
     spec = sync.conn_spec(_tunnel(ike_version="1", mode="aggressive", local_id="@me", remote_id="C=IT, O=Acme",
                                   local_address="198.51.100.1, 2001:db8::1", auth_method="pubkey", psk=""),
-                          [_child(local_ts="10.1.0.5", remote_ts="10.2.0.0/16, 10.3.0.0/16")])
+                          [_child(local_ts="10.1.0.5", remote_ts="10.2.0.0/16, 10.3.0.0/16")], MOCK_KEY_ID)
     assert spec["version"] == 1 and spec["aggressive"] is True
     assert spec["local_addrs"] == ["198.51.100.1", "2001:db8::1"]
     assert spec["local"]["id"] == "@me" and spec["remote"]["id"] == "C=IT, O=Acme"
@@ -52,7 +54,7 @@ def test_conn_spec_variants():
     assert spec["children"][0]["local_ts"] == ["10.1.0.5/32"]
     assert spec["children"][0]["remote_ts"] == ["10.2.0.0/16", "10.3.0.0/16"]
     # Aggressive Mode exists only in IKEv1
-    assert sync.conn_spec(_tunnel(mode="aggressive"), [_child()])["aggressive"] is False
+    assert sync.conn_spec(_tunnel(mode="aggressive"), [_child()], MOCK_KEY_ID)["aggressive"] is False
 
 
 @pytest.mark.parametrize("tunnel,children", [
@@ -63,6 +65,9 @@ def test_conn_spec_variants():
     (dict(ike_version="3"), None),
     (dict(dpd_action="explode"), None),
     (dict(psk=""), None),
+    (dict(psk="plain"), None),
+    (dict(psk=mock_seal("wg_psk", "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=")), None),
+    (dict(psk=mock_seal("ipsec_psk", "k", "0123456789abcdef")), None),
     (dict(ike_lifetime=-1), None),
     ({}, []),
     ({}, [dict(name="a b")]),
@@ -73,7 +78,7 @@ def test_conn_spec_variants():
 def test_conn_spec_refuses_bad_rows(tunnel, children):
     kids = [_child()] if children is None else [_child(**c) for c in children]
     with pytest.raises(ValueError):
-        sync.conn_spec(_tunnel(**tunnel), kids)
+        sync.conn_spec(_tunnel(**tunnel), kids, MOCK_KEY_ID)
 
 
 def test_failed():
@@ -136,7 +141,7 @@ def test_mock_madmind_ipsec():
     from core.madmind.client import MockMadmindClient
 
     m = MockMadmindClient()
-    spec = sync.conn_spec(_tunnel(), [_child()])
+    spec = sync.conn_spec(_tunnel(), [_child()], MOCK_KEY_ID)
     r = asyncio.run(m.call("ipsec_apply", {"connections": [spec]}))
     assert r["loaded"] == [spec["name"]] and not r["deferred"]
     assert asyncio.run(m.call("ipsec_initiate", {"ike": spec["name"]}))["success"]

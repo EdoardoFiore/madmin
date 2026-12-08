@@ -31,6 +31,7 @@ from typing import Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core import vault
 from core.madmind.client import MadmindError, get_client
 from core.validation import check_client_name
 
@@ -160,11 +161,66 @@ def _pem(value, field: str) -> Optional[str]:
     return s
 
 
-def client_spec(instance) -> dict:
+# Secret blocks of an imported profile, kept sealed in the stored .ovpn (2.26.0)
+_SECRET_BLOCK = re.compile(r"<(key|tls-crypt|tls-crypt-v2|tls-auth)>\s*(.*?)\s*</\1>", re.DOTALL | re.IGNORECASE)
+
+
+def _block_kind(tag: str) -> str:
+    return "ovpn_key" if tag.lower() == "key" else "ovpn_tls"
+
+
+async def seal_profile(text: str) -> str:
+    """The .ovpn with its <key> and TLS key blocks sealed by madmind (each
+    block checked as a PEM-like block first); blocks already sealed kept."""
+    out, pos = [], 0
+    for m in _SECRET_BLOCK.finditer(text or ""):
+        tag, content = m.group(1), m.group(2).strip()
+        if not vault.is_sealed(content):
+            block = _pem(content, tag)
+            if block:
+                content = await vault.seal(_block_kind(tag), block)
+        out.append(text[pos:m.start()])
+        out.append(f"<{tag}>\n{content}\n</{tag}>")
+        pos = m.end()
+    out.append((text or "")[pos:])
+    return "".join(out)
+
+
+def profile_sealed(text: Optional[str]) -> bool:
+    return all(vault.is_sealed(m.group(2).strip()) for m in _SECRET_BLOCK.finditer(text or ""))
+
+
+async def seal_existing(session: AsyncSession) -> int:
+    """Imported profiles and passwords stored before 2.26.0 (or restored from
+    such an archive) sealed by madmind; commits when any row changed."""
+    from .models import OvpnInstance
+
+    changed = 0
+    for inst in (await session.execute(select(OvpnInstance))).scalars().all():
+        if inst.imported_config and not profile_sealed(inst.imported_config):
+            try:
+                inst.imported_config = await seal_profile(inst.imported_config)
+                changed += 1
+            except ValueError as e:
+                logger.error(f"OpenVPN instance {inst.id!r}: profile not sealed: {e}")
+        if vault.plain(inst.auth_password):
+            if any(ord(c) < 32 or ord(c) == 127 for c in inst.auth_password):
+                logger.error(f"OpenVPN instance {inst.id!r}: password not sealed (control character)")
+                continue
+            inst.auth_password = await vault.seal("ovpn_password", inst.auth_password)
+            changed += 1
+    if changed:
+        await session.commit()
+        logger.info(f"OpenVPN: {changed} secret(s) sealed by madmind")
+    return changed
+
+
+def client_spec(instance, key_id: str) -> dict:
     """The madmind instance of an imported client profile (ValueError when
     the stored .ovpn or a value is not acceptable). The .ovpn goes through
     the same whitelist parser as an import: only remote, proto and the
-    inline blocks are taken from it."""
+    inline blocks are taken from it. The key, TLS key and password are blobs
+    sealed under madmind's key `key_id`."""
     check_instance_id(instance.id)
     check_interface(instance.interface)
     if not instance.imported_config:
@@ -180,14 +236,16 @@ def client_spec(instance) -> dict:
     if not ca:
         raise ValueError("stored .ovpn without CA")
     profile: dict = {"remote": remote, "port": port, "proto": _proto(parsed.get("proto")), "ca": ca}
-    cert, key = _pem(parsed.get("cert"), "cert"), _pem(parsed.get("key"), "key")
+    cert = _pem(parsed.get("cert"), "cert")
+    key = vault.check(parsed["key"], "ovpn_key", key_id) if parsed.get("key") else None
     if bool(cert) != bool(key):
         raise ValueError("a client certificate needs its key")
     if cert:
         profile["cert"], profile["key"] = cert, key
     for kind, field in (("crypt_v2", "tls_crypt_v2"), ("crypt", "tls_crypt"), ("auth", "tls_auth")):
-        block = _pem(parsed.get(field), field)
+        block = parsed.get(field)
         if block:
+            block = vault.check(block, "ovpn_tls", key_id)
             tls = {"kind": kind, "key": block}
             if kind == "auth":
                 direction = str(parsed.get("tls_auth_direction") or "1")
@@ -197,10 +255,11 @@ def client_spec(instance) -> dict:
             profile["tls"] = tls
             break
     if instance.auth_username and instance.auth_password:
-        for v in (instance.auth_username, instance.auth_password):
-            if len(v) > 255 or any(ord(c) < 32 or ord(c) == 127 for c in v):
-                raise ValueError("invalid character in the credentials")
-        profile["credentials"] = {"username": instance.auth_username, "password": instance.auth_password}
+        v = instance.auth_username
+        if len(v) > 255 or any(ord(c) < 32 or ord(c) == 127 for c in v):
+            raise ValueError("invalid character in the credentials")
+        profile["credentials"] = {"username": v,
+                                  "password": vault.check(instance.auth_password, "ovpn_password", key_id)}
     return {
         "id": instance.id,
         "interface": instance.interface,
@@ -216,13 +275,14 @@ async def desired(session: AsyncSession, up: Optional[str] = None,
     from .models import OvpnClient, OvpnInstance
 
     rows = (await session.execute(select(OvpnInstance).order_by(OvpnInstance.created_at, OvpnInstance.id))).scalars().all()
+    key_id = await vault.key_id() if any(r.direction == "client" for r in rows) else ""
     instances: list[dict] = []
     skipped: dict[str, str] = {}
     seen_ifaces, seen_ports = set(), set()
     for inst in rows:
         try:
             if inst.direction == "client":
-                spec = client_spec(inst)
+                spec = client_spec(inst, key_id)
             else:
                 clients = (await session.execute(
                     select(OvpnClient).where(OvpnClient.instance_id == inst.id)
@@ -253,11 +313,11 @@ async def apply(session: AsyncSession, up: Optional[str] = None, down: Optional[
     """Send the desired set to madmind. Returns madmind's reply with
     `skipped` added; OvpnSyncError when madmind does not take it."""
     async with _lock:
-        instances, skipped = await desired(session, up=up, down=down)
         try:
+            instances, skipped = await desired(session, up=up, down=down)
             # one systemctl per unit that changes, each bounded at 90 s by madmind
             reply = await get_client().call("ovpn_apply", {"instances": instances}, timeout=300.0)
-        except MadmindError as e:
+        except (MadmindError, vault.VaultError) as e:
             raise OvpnSyncError(str(e)) from e
     for err in reply.get("errors", []):
         logger.error(f"OpenVPN {err.get('instance')}: {err.get('error')}")

@@ -541,10 +541,13 @@ struct State {
 
 fn load(path: &Path) -> State {
     match std::fs::read(path) {
-        Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-            warn!("{}: {e}", path.display());
-            State::default()
-        }),
+        Ok(b) => crate::vault::open_state(&b)
+            .map_err(|e| e.to_string())
+            .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+            .unwrap_or_else(|e| {
+                warn!("{}: {e}", path.display());
+                State::default()
+            }),
         Err(_) => State::default(),
     }
 }
@@ -553,7 +556,7 @@ fn save(path: &Path, state: &State) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let tmp = path.with_extension("json.tmp");
     let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-    f.write_all(&serde_json::to_vec(state).map_err(io::Error::other)?)?;
+    f.write_all(&crate::vault::seal_state(&serde_json::to_vec(state).map_err(io::Error::other)?)?)?;
     f.sync_all()?;
     std::fs::rename(&tmp, path)
 }

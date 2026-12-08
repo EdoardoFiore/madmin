@@ -16,10 +16,11 @@ mod server;
 mod sessions;
 mod shadow;
 mod sysutil;
+mod vault;
 mod vici;
 mod wg;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -154,6 +155,8 @@ async fn serve(args: Args) -> Result<()> {
         .with_target(false)
         .init();
 
+    // The key of the sealed secrets, before any state file is read
+    vault::init(Path::new(vault::KEY_PATH));
     let fw = Arc::new(firewall::Firewall::new(args.nft.clone(), args.state.clone()));
     fw.start().await;
     // WireGuard: the last set again (after a reboot the tunnels are gone)

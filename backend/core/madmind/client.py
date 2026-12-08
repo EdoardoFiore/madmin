@@ -103,6 +103,84 @@ class MadmindClient:
         return reply.get("result")
 
 
+# --- Sealed secrets in the mock (the format of madmind's, no encryption) ------------
+
+MOCK_KEY_ID = "6d6f636b6d6f636b"
+# The fields of each call that carry a sealed secret (madmind-api SECRET_FIELDS)
+SECRET_FIELDS = (
+    ("wg_apply", ("interfaces", "*", "private_key"), "wg_private"),
+    ("wg_apply", ("interfaces", "*", "peers", "*", "preshared_key"), "wg_psk"),
+    ("ipsec_apply", ("connections", "*", "psk", "secret"), "ipsec_psk"),
+    ("ovpn_apply", ("instances", "*", "client", "key"), "ovpn_key"),
+    ("ovpn_apply", ("instances", "*", "client", "tls", "key"), "ovpn_tls"),
+    ("ovpn_apply", ("instances", "*", "client", "credentials", "password"), "ovpn_password"),
+    ("wg_client_config", ("private_key",), "wg_client"),
+    ("wg_client_config", ("preshared_key",), "wg_psk"),
+)
+
+
+def _b64url(b: bytes) -> str:
+    import base64
+    return base64.urlsafe_b64encode(b).decode().rstrip("=")
+
+
+def _check_secret(kind: str, value: str) -> None:
+    import base64
+    if not isinstance(value, str) or not value or len(value) > 65536:
+        raise MadmindError("invalid", f"{kind}: empty or too long")
+    if kind in ("wg_private", "wg_client", "wg_psk"):
+        try:
+            ok = len(base64.b64decode(value, validate=True)) == 32
+        except ValueError:
+            ok = False
+        if not ok:
+            raise MadmindError("invalid", f"{kind}: not a WireGuard key")
+        return
+    multiline = kind in ("ovpn_key", "ovpn_tls")
+    if any((ord(c) < 32 or ord(c) == 127) and not (multiline and c in "\n\r\t") for c in value):
+        raise MadmindError("invalid", f"{kind}: control character")
+
+
+def mock_seal(kind: str, value: str, key_id: str = MOCK_KEY_ID) -> str:
+    _check_secret(kind, value)
+    return f"mms1.{key_id}.{kind}.{_b64url(value.encode())}"
+
+
+def mock_open(kind: str, sealed, key_id: str = MOCK_KEY_ID) -> str:
+    import base64
+    parts = sealed.split(".", 3) if isinstance(sealed, str) else []
+    if len(parts) != 4 or parts[0] != "mms1":
+        raise MadmindError("invalid", "a secret must be sealed")
+    if parts[2] != kind:
+        raise MadmindError("invalid", f"sealed as {parts[2]}, not {kind}")
+    if parts[1] != key_id:
+        raise MadmindError("invalid", "sealed with another key")
+    return base64.urlsafe_b64decode(parts[3] + "=" * (-len(parts[3]) % 4)).decode()
+
+
+def _open_at(node, path, kind):
+    if not path:
+        return mock_open(kind, node) if node is not None else None
+    first, rest = path[0], path[1:]
+    if first == "*":
+        if isinstance(node, list):
+            for i, item in enumerate(node):
+                node[i] = _open_at(item, rest, kind)
+        return node
+    if isinstance(node, dict) and first in node:
+        node[first] = _open_at(node[first], rest, kind)
+    return node
+
+
+def _wg_public(private_b64: str) -> str:
+    import base64
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    key = X25519PrivateKey.from_private_bytes(base64.b64decode(private_b64))
+    return base64.b64encode(key.public_key().public_bytes(serialization.Encoding.Raw,
+                                                          serialization.PublicFormat.Raw)).decode()
+
+
 class MockMadmindClient(MadmindClient):
     """The daemon's replies, in process (MOCK_MADMIND=true). Commit-confirm
     is kept (pending, confirm, rollback, expiry when read) without a kernel."""
@@ -141,6 +219,56 @@ class MockMadmindClient(MadmindClient):
     async def call(self, method: str, params: Optional[dict] = None, timeout: Optional[float] = None) -> Any:
         import time
         self._expire()
+        if any(m == method for m, _, _ in SECRET_FIELDS) and params is not None:
+            # madmind opens the sealed fields (a value not sealed is refused)
+            import copy
+            params = copy.deepcopy(params)
+            for m, path, kind in SECRET_FIELDS:
+                if m == method:
+                    _open_at(params, path, kind)
+        if method == "secret_info":
+            return {"key_id": MOCK_KEY_ID}
+        if method == "secret_export_key":
+            return {"key_id": MOCK_KEY_ID, "key": _b64url(b"mock")}
+        if method in ("secret_generate", "secret_seal"):
+            import base64
+            kind = (params or {}).get("kind", "")
+            if method == "secret_generate":
+                if kind not in ("wg_private", "wg_client", "wg_psk"):
+                    raise MadmindError("failed", f"{kind} is not generated here")
+                value = base64.b64encode(os.urandom(32)).decode()
+            else:
+                value = (params or {}).get("value", "")
+            sealed = mock_seal(kind, value)
+            return {"sealed": sealed, "public": _wg_public(value) if kind in ("wg_private", "wg_client") else None}
+        if method == "secret_reseal":
+            other = (params or {}).get("key_id", "")
+            out = []
+            for v in (params or {}).get("values", []):
+                parts = v.split(".", 3) if isinstance(v, str) else []
+                if len(parts) != 4 or parts[0] != "mms1":
+                    out.append(None)
+                elif parts[1] == MOCK_KEY_ID:
+                    out.append(v)
+                elif parts[1] == other:
+                    try:
+                        out.append(mock_seal(parts[2], mock_open(parts[2], v, other)))
+                    except MadmindError:
+                        out.append(None)
+                else:
+                    out.append(None)
+            return {"values": out}
+        if method == "wg_client_config":
+            p = params or {}
+            c = f"[Interface]\nPrivateKey = {p['private_key']}\nAddress = {p['address']}\n"
+            if (p.get("dns") or "").strip():
+                c += f"DNS = {p['dns']}\n"
+            c += f"\n[Peer]\nPublicKey = {p['peer_public_key']}\n"
+            if p.get("preshared_key"):
+                c += f"PresharedKey = {p['preshared_key']}\n"
+            c += (f"AllowedIPs = {p['allowed_ips']}\nEndpoint = {p['endpoint']}\n"
+                  f"PersistentKeepalive = {p.get('keepalive', 25)}\n")
+            return {"config": c}
         if method == "hello":
             return {"daemon": "mock", "protocol": PROTOCOL_VERSION}
         if method == "health":

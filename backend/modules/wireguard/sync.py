@@ -11,19 +11,17 @@ madmind keeps the last set and applies it again when it starts, so the
 tunnels come up at boot before the backend.
 """
 import asyncio
-import base64
 import ipaddress
 import logging
-import os
+import re
 import socket
 import time
 from typing import Optional
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core import vault
 from core.madmind.client import MadmindError, get_client
 
 logger = logging.getLogger(__name__)
@@ -39,30 +37,53 @@ class WgSyncError(Exception):
 
 
 # --- Keys ----------------------------------------------------------------------
+# Generated and sealed by madmind (2.26.0): the backend stores only blobs
+# (core.vault), madmind opens them in wg_apply / wg_client_config.
 
-def _b64(b: bytes) -> str:
-    return base64.b64encode(b).decode()
-
-
-def generate_keypair() -> tuple[str, str]:
-    """(private, public), base64 as `wg genkey | wg pubkey` prints them."""
-    key = X25519PrivateKey.generate()
-    private = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
-                                serialization.NoEncryption())
-    return _b64(private), public_key(_b64(private))
+async def generate_keypair(kind: str = "wg_private") -> tuple[str, str]:
+    """(sealed private key, public key); kind wg_client for a client's."""
+    sealed, public = await vault.generate(kind)
+    return sealed, public
 
 
-def public_key(private_b64: str) -> str:
-    """The public key of a private key (ValueError when it is not one)."""
-    raw = base64.b64decode(private_b64, validate=True)
-    if len(raw) != 32:
-        raise ValueError("Invalid WireGuard key")
-    pub = X25519PrivateKey.from_private_bytes(raw).public_key()
-    return _b64(pub.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw))
+async def generate_psk() -> str:
+    return (await vault.generate("wg_psk"))[0]
 
 
-def generate_psk() -> str:
-    return _b64(os.urandom(32))
+_KEY_LINE = re.compile(r"^\s*(PrivateKey|PresharedKey)\s*=.*$", re.IGNORECASE | re.MULTILINE)
+
+
+def strip_keys(config_text: str) -> str:
+    """An imported profile without its keys (they are kept sealed)."""
+    return _KEY_LINE.sub("", config_text or "")
+
+
+async def seal_existing(session: AsyncSession) -> int:
+    """Rows written before 2.26.0 (or restored from such an archive): their
+    plain keys sealed, the keys taken out of imported profiles. Returns how
+    many values were sealed; commits when any row changed."""
+    from .models import WgClient, WgInstance
+
+    changed = 0
+    for inst in (await session.execute(select(WgInstance))).scalars().all():
+        for field, kind in (("private_key", "wg_private"), ("upstream_preshared_key", "wg_psk")):
+            value = getattr(inst, field)
+            if vault.plain(value):
+                setattr(inst, field, await vault.seal(kind, value.strip()))
+                changed += 1
+        if inst.imported_config and _KEY_LINE.search(inst.imported_config):
+            inst.imported_config = strip_keys(inst.imported_config)
+            changed += 1
+    for c in (await session.execute(select(WgClient))).scalars().all():
+        for field, kind in (("private_key", "wg_client"), ("preshared_key", "wg_psk")):
+            value = getattr(c, field)
+            if vault.plain(value):
+                setattr(c, field, await vault.seal(kind, value.strip()))
+                changed += 1
+    if changed:
+        await session.commit()
+        logger.info(f"WireGuard: {changed} secret(s) sealed by madmind")
+    return changed
 
 
 # --- Spec ----------------------------------------------------------------------
@@ -87,9 +108,10 @@ def _routes(allowed: list[str], own: list[str]) -> list[str]:
     return out
 
 
-def server_spec(instance, clients) -> dict:
+def server_spec(instance, clients, key_id: str) -> dict:
     """The interface of a server instance: its address (first host of the
-    subnet), port, a peer per client (its tunnel IP plus its remote LANs)."""
+    subnet), port, a peer per client (its tunnel IP plus its remote LANs).
+    Keys are blobs sealed under madmind's key `key_id`."""
     from .service import check_wg_interface, check_wg_key
 
     name = check_wg_interface(instance.interface)
@@ -106,7 +128,7 @@ def server_spec(instance, clients) -> dict:
                 "allowed_ips": _nets([c.allocated_ip] + list(c.remote_lans or [])),
             }
             if c.preshared_key:
-                peer["preshared_key"] = check_wg_key(c.preshared_key)
+                peer["preshared_key"] = vault.check(c.preshared_key, "wg_psk", key_id)
         except (ValueError, TypeError) as e:
             logger.error(f"WireGuard client {getattr(c, 'name', '?')!r} of {name} left out: {e}")
             continue
@@ -114,7 +136,7 @@ def server_spec(instance, clients) -> dict:
     allowed = [a for p in peers for a in p["allowed_ips"]]
     return {
         "name": name,
-        "private_key": check_wg_key(instance.private_key),
+        "private_key": vault.check(instance.private_key, "wg_private", key_id),
         "listen_port": port,
         "addresses": [address],
         "peers": peers,
@@ -165,7 +187,7 @@ def _imported_dns(instance) -> list[str]:
     return out[:8]
 
 
-async def client_spec(instance) -> dict:
+async def client_spec(instance, key_id: str) -> dict:
     """The interface of a client instance (MADMIN as a peer of an upstream
     server): the imported profile's address, DNS and peer."""
     from .service import check_wg_interface, check_wg_key
@@ -179,12 +201,12 @@ async def client_spec(instance) -> dict:
         "keepalive": max(1, min(int(instance.persistent_keepalive or 25), 65535)),
     }
     if instance.upstream_preshared_key:
-        peer["preshared_key"] = check_wg_key(instance.upstream_preshared_key)
+        peer["preshared_key"] = vault.check(instance.upstream_preshared_key, "wg_psk", key_id)
     if instance.upstream_endpoint:
         peer["endpoint"] = await resolve_endpoint(instance.upstream_endpoint)
     return {
         "name": name,
-        "private_key": check_wg_key(instance.private_key),
+        "private_key": vault.check(instance.private_key, "wg_private", key_id),
         "addresses": addresses,
         "peers": [peer],
         "routes": _routes(allowed, addresses),
@@ -199,6 +221,7 @@ async def desired(session: AsyncSession, up: Optional[str] = None,
     from .models import WgClient, WgInstance
 
     rows = (await session.execute(select(WgInstance).order_by(WgInstance.created_at, WgInstance.id))).scalars().all()
+    key_id = await vault.key_id() if rows else ""
     interfaces: list[dict] = []
     skipped: dict[str, str] = {}
     for inst in rows:
@@ -211,12 +234,12 @@ async def desired(session: AsyncSession, up: Optional[str] = None,
             continue
         try:
             if inst.direction == "client":
-                spec = await client_spec(inst)
+                spec = await client_spec(inst, key_id)
             else:
                 clients = (await session.execute(
                     select(WgClient).where(WgClient.instance_id == inst.id)
                     .order_by(WgClient.created_at, WgClient.id))).scalars().all()
-                spec = server_spec(inst, clients)
+                spec = server_spec(inst, clients, key_id)
         except (ValueError, TypeError, StopIteration, OSError) as e:
             logger.error(f"WireGuard instance {inst.id!r} left out: {e}")
             skipped[inst.id] = str(e)
@@ -232,10 +255,10 @@ async def apply(session: AsyncSession, up: Optional[str] = None, down: Optional[
     """Send the desired set to madmind. Returns madmind's reply with
     `skipped` added; WgSyncError when madmind does not take it."""
     async with _lock:
-        interfaces, skipped = await desired(session, up=up, down=down)
         try:
+            interfaces, skipped = await desired(session, up=up, down=down)
             reply = await get_client().call("wg_apply", {"interfaces": interfaces}, timeout=60.0)
-        except MadmindError as e:
+        except (MadmindError, vault.VaultError) as e:
             raise WgSyncError(str(e)) from e
     for err in reply.get("errors", []):
         logger.error(f"WireGuard {err.get('interface')}: {err.get('error')}")

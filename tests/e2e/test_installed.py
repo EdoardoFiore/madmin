@@ -540,6 +540,15 @@ def test_wireguard_server_tunnel(token, wg_ns):
                  what="interface brought back by madmind")
         state = sh("stat", "-c", "%a", "/var/lib/madmind/wireguard.json").stdout.strip()
         assert state == "600", state
+        # 2.26.0: the keys are sealed in the database and in madmind's state
+        assert sh("head", "-c", "11", "/var/lib/madmind/wireguard.json").stdout == "mms1-state\n"
+        assert prof["PrivateKey"] not in sh("cat", "/var/lib/madmind/wireguard.json").stdout
+        rows = _db(f"SELECT private_key FROM wg_instance WHERE id = '{iid}' "
+                   "UNION ALL SELECT private_key || ' ' || preshared_key FROM wg_client "
+                   f"WHERE instance_id = '{iid}'")
+        assert rows and all(v.startswith("mms1.") for r in rows for v in r.split()), rows
+        assert prof["PrivateKey"] not in "".join(rows)
+        assert sh("stat", "-c", "%a %U", "/var/lib/madmind/secrets.key").stdout.strip() == "600 root"
         wait_healthy()
 
         status, out = request("POST", f"{base}/{iid}/stop", token=token)
@@ -804,6 +813,10 @@ def test_openvpn_client_instance(token, ovpn_ns):
         assert st["systemd_active"] and st["tunnel_ip"].startswith("10.189.0."), st
         ping = sh("ping", "-c2", "-W2", "10.189.0.1", check=False)
         assert ping.returncode == 0, ping.stdout + ping.stderr
+        # 2.26.0: the stored profile keeps its key sealed; madmind's state too
+        stored = "".join(_db(f"SELECT imported_config FROM ovpn_instance WHERE id = '{cid}'"))
+        assert "PRIVATE KEY" not in stored and ".ovpn_key." in stored, stored[:200]
+        assert "PRIVATE KEY" not in sh("cat", "/var/lib/madmind/openvpn.json").stdout
     finally:
         if cid:
             request("DELETE", f"{base}/{cid}", token=token, timeout=180)
@@ -845,6 +858,9 @@ def test_ipsec_through_madmind(token):
     assert status == 200, tunnel
     tid = tunnel["id"]
     try:
+        # 2.26.0: the PSK is stored sealed, not in the clear
+        psk = _db(f"SELECT psk FROM ipsec_tunnel WHERE id = '{tid}'")
+        assert psk and psk[0].startswith("mms1.") and ".ipsec_psk." in psk[0], psk
         status, child = request("POST", f"{base}/{tid}/children",
                                 {"name": "lan", "local_ts": "192.168.198.0/24", "remote_ts": "10.198.0.0/24",
                                  "start_action": "none"}, token=token)
@@ -869,6 +885,12 @@ def test_ipsec_through_madmind(token):
     finally:
         request("DELETE", f"{base}/{tid}", token=token)
     wait_for(lambda: "10.198.0.0/24" not in _swanctl_conns(), timeout=20, what="connection unloaded")
+
+
+def _db(query):
+    """Rows of a query on MADMIN's database (one text column)."""
+    out = sh("runuser", "-u", "postgres", "--", "psql", "-d", "madmin", "-Atc", query).stdout
+    return [line for line in out.splitlines() if line]
 
 
 def _dig(name, rtype="A"):

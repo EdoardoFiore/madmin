@@ -23,6 +23,7 @@ from typing import Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core import vault
 from core.madmind.client import MadmindError, get_client
 
 from .service import conn_name
@@ -146,9 +147,10 @@ def child_spec(child, dpd_action: str) -> dict:
     }
 
 
-def conn_spec(tunnel, children) -> dict:
+def conn_spec(tunnel, children, key_id: str) -> dict:
     """The madmind connection of a tunnel and its enabled Child SAs
-    (ValueError when a value is not acceptable)."""
+    (ValueError when a value is not acceptable). The PSK is a blob sealed
+    under madmind's key `key_id` (2.26.0)."""
     version = str(tunnel.ike_version or "2")
     if version not in ("0", "1", "2"):
         raise ValueError(f"ike_version {version!r}")
@@ -185,10 +187,34 @@ def conn_spec(tunnel, children) -> dict:
         spec["remote"]["id"] = remote_id
     if auth == "psk":
         psk = tunnel.psk or ""
-        if not psk or len(psk) > 1024:
+        if not psk:
             raise ValueError("pre-shared key missing")
-        spec["psk"] = {"secret": psk, "owners": [remote_id] if remote_id else []}
+        spec["psk"] = {"secret": vault.check(psk, "ipsec_psk", key_id), "owners": [remote_id] if remote_id else []}
     return spec
+
+
+async def seal_psk(value):
+    """A PSK typed in a form, sealed by madmind ("" and blobs as they are)."""
+    return await vault.seal("ipsec_psk", value) if vault.plain(value) else value
+
+
+async def seal_existing(session: AsyncSession) -> int:
+    """PSKs stored before 2.26.0 (or restored from such an archive) sealed
+    by madmind; commits when any row changed."""
+    from .models import IpsecTunnel
+
+    changed = 0
+    for t in (await session.execute(select(IpsecTunnel))).scalars().all():
+        if vault.plain(t.psk):
+            if any(ord(c) < 32 or ord(c) == 127 for c in t.psk):
+                logger.error(f"IPsec tunnel {t.name!r}: PSK not sealed (control character)")
+                continue
+            t.psk = await vault.seal("ipsec_psk", t.psk)
+            changed += 1
+    if changed:
+        await session.commit()
+        logger.info(f"IPsec: {changed} PSK(s) sealed by madmind")
+    return changed
 
 
 async def desired(session: AsyncSession, up=None, down=None) -> tuple[list[dict], dict[str, str]]:
@@ -201,6 +227,7 @@ async def desired(session: AsyncSession, up=None, down=None) -> tuple[list[dict]
     by_tunnel: dict = {}
     for c in children:
         by_tunnel.setdefault(c.tunnel_id, []).append(c)
+    key_id = await vault.key_id() if any(t.psk for t in tunnels) else ""
     conns: list[dict] = []
     skipped: dict[str, str] = {}
     for t in tunnels:
@@ -212,7 +239,7 @@ async def desired(session: AsyncSession, up=None, down=None) -> tuple[list[dict]
         if not wanted:
             continue
         try:
-            conns.append(conn_spec(t, by_tunnel.get(t.id, [])))
+            conns.append(conn_spec(t, by_tunnel.get(t.id, []), key_id))
         except (ValueError, TypeError) as e:
             # never the key in a log line: the messages above do not carry it
             logger.error(f"IPsec tunnel {t.name!r} left out: {e}")
@@ -224,10 +251,10 @@ async def apply(session: AsyncSession, up=None, down=None) -> dict:
     """Send the desired set to madmind. Returns madmind's reply with
     `skipped` added; IpsecSyncError when madmind does not take it."""
     async with _lock:
-        conns, skipped = await desired(session, up=up, down=down)
         try:
+            conns, skipped = await desired(session, up=up, down=down)
             reply = await get_client().call("ipsec_apply", {"connections": conns}, timeout=120.0)
-        except MadmindError as e:
+        except (MadmindError, vault.VaultError) as e:
             raise IpsecSyncError(str(e)) from e
     for err in reply.get("errors", []):
         logger.error(f"IPsec {err.get('connection')}: {err.get('error')}")

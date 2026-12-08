@@ -71,7 +71,8 @@ class OvpnInstance(SQLModel, table=True):
     auto_restart: bool = Field(default=True)
     auth_user_pass_required: bool = Field(default=False)
     auth_username: Optional[str] = Field(default=None, max_length=255)
-    auth_password: Optional[str] = Field(default=None, max_length=255)
+    # sealed by madmind (core.vault, 2.26.0): longer than the password
+    auth_password: Optional[str] = Field(default=None, sa_column=Column(Text))
 
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)

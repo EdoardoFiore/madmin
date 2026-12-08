@@ -77,6 +77,14 @@ async def run(session: AsyncSession):
         logger.error(f"OpenVPN: migration from the old files not done: {e}", exc_info=True)
         await session.rollback()
 
+    # Profiles and passwords still plain (before 2.26.0, an old archive) sealed
+    from core import vault
+    try:
+        await sync.seal_existing(session)
+    except vault.VaultError as e:
+        await session.rollback()
+        logger.error(f"OpenVPN on_startup: secrets not sealed: {e}")
+
     try:
         reply = await sync.apply(session)
     except sync.OvpnSyncError as e:

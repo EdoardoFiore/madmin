@@ -19,6 +19,13 @@ async def run(session: AsyncSession):
 
     instances = (await session.execute(select(WgInstance))).scalars().all()
     sync.migrate_from_wg_quick([i.interface for i in instances])
+    # Keys still plain (before 2.26.0, an old archive) sealed by madmind
+    from core import vault
+    try:
+        await sync.seal_existing(session)
+    except vault.VaultError as e:
+        await session.rollback()
+        logger.error(f"WireGuard on_startup: keys not sealed: {e}")
     try:
         reply = await sync.apply(session)
     except sync.WgSyncError as e:

@@ -6,6 +6,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
+from core.madmind.client import MOCK_KEY_ID, mock_open, mock_seal
 from modules.openvpn import sync
 
 CA = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
@@ -34,11 +35,19 @@ def _ovpn(extra=""):
             f"<ca>\n{CA}\n</ca>\n<cert>\n{CA}\n</cert>\n<key>\n{KEY}\n</key>\n<tls-crypt-v2>\n{TLS}\n</tls-crypt-v2>\n")
 
 
+def _sealed(text):
+    return asyncio.run(sync.seal_profile(text))
+
+
 def _imported(**kw):
-    base = dict(id="cli_hq", interface="tclihq", direction="client", imported_config=_ovpn(),
-                auth_username="user", auth_password='p"w', enabled=True)
+    base = dict(id="cli_hq", interface="tclihq", direction="client", imported_config=_sealed(_ovpn()),
+                auth_username="user", auth_password=mock_seal("ovpn_password", 'p"w'), enabled=True)
     base.update(kw)
     return NS(**base)
+
+
+def _spec(inst):
+    return sync.client_spec(inst, MOCK_KEY_ID)
 
 
 def test_server_spec():
@@ -88,21 +97,39 @@ def test_server_spec_leaves_out_bad_clients():
     assert [c["common_name"] for c in s["clients"]] == ["ok"]
 
 
+def test_seal_profile():
+    """2.26.0: the key and TLS blocks of the stored .ovpn are sealed blobs;
+    the CA and certificate stay as they are; sealing twice changes nothing."""
+    stored = _sealed(_ovpn())
+    assert KEY not in stored and TLS not in stored and CA in stored
+    assert sync.profile_sealed(stored) and not sync.profile_sealed(_ovpn())
+    assert _sealed(stored) == stored
+    with pytest.raises(ValueError):
+        _sealed("client\n<key>\nbad\x01block\n</key>\n")
+
+
 def test_client_spec():
-    spec = sync.client_spec(_imported())
+    spec = _spec(_imported())
     assert spec["id"] == "cli_hq" and "server" not in spec
     c = spec["client"]
     assert (c["remote"], c["port"], c["proto"]) == ("vpn.example.net", 1195, "udp")
-    assert c["ca"] == CA and c["cert"] == CA and c["key"] == KEY
-    assert c["tls"] == {"kind": "crypt_v2", "key": TLS}
-    assert c["credentials"] == {"username": "user", "password": 'p"w'}
+    assert c["ca"] == CA and c["cert"] == CA
+    # sent sealed: madmind opens them
+    assert mock_open("ovpn_key", c["key"]) == KEY
+    assert c["tls"]["kind"] == "crypt_v2" and mock_open("ovpn_tls", c["tls"]["key"]) == TLS
+    assert c["credentials"]["username"] == "user"
+    assert mock_open("ovpn_password", c["credentials"]["password"]) == 'p"w'
+    from core.madmind.client import MockMadmindClient
+    m = MockMadmindClient("/nonexistent")
+    asyncio.run(m.call("ovpn_apply", {"instances": [spec]}))
+    assert m.ovpn["cli_hq"]["client"]["key"] == KEY
 
 
 def test_client_spec_tls_auth_and_no_credentials():
     text = ("client\nremote 203.0.113.1\nkey-direction 0\n"
             f"<ca>\n{CA}\n</ca>\n<tls-auth>\n{TLS}\n</tls-auth>\n")
-    c = sync.client_spec(_imported(imported_config=text, auth_username=None, auth_password=None))["client"]
-    assert c["tls"] == {"kind": "auth", "key": TLS, "direction": 0}
+    c = _spec(_imported(imported_config=_sealed(text), auth_username=None, auth_password=None))["client"]
+    assert c["tls"]["kind"] == "auth" and c["tls"]["direction"] == 0 and mock_open("ovpn_tls", c["tls"]["key"]) == TLS
     assert "credentials" not in c and "cert" not in c and c["port"] == 1194
 
 
@@ -111,18 +138,21 @@ def test_client_spec_tls_auth_and_no_credentials():
     dict(imported_config="client\nremote -x\n<ca>\nA\n</ca>\n"),
     dict(imported_config="client\nremote h\n"),
     dict(imported_config=f"client\nremote h\n<ca>\n{CA}\n</ca>\n<cert>\n{CA}\n</cert>\n"),
-    dict(auth_password="a\nb"),
+    dict(auth_password="plain"),
+    dict(auth_password=mock_seal("ovpn_key", "x")),
+    dict(auth_password=mock_seal("ovpn_password", "x", "0123456789abcdef")),
+    dict(imported_config=_ovpn()),
     dict(interface="tun 0"),
 ])
 def test_client_spec_refuses_bad_rows(kw):
     with pytest.raises((ValueError, TypeError)):
-        sync.client_spec(_imported(**kw))
+        _spec(_imported(**kw))
 
 
 def test_directives_in_the_ovpn_are_ignored():
     """Only remote, proto and the inline blocks are taken: a directive of
     the imported file never reaches the configuration madmind writes."""
-    spec = sync.client_spec(_imported(imported_config=_ovpn("script-security 2\nup /bin/evil\n")))
+    spec = _spec(_imported(imported_config=_sealed(_ovpn("script-security 2\nup /bin/evil\n"))))
     assert "evil" not in repr(spec) and "script-security" not in repr(spec)
 
 

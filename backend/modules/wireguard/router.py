@@ -135,7 +135,7 @@ async def create_instance(
     if existing.scalar_one_or_none():
         raise HTTPException(400, "Porta o interfaccia già in uso")
     
-    private_key, public_key = wgsync.generate_keypair()
+    private_key, public_key = await _sealed(wgsync.generate_keypair())
 
     try:
         ipaddress.ip_network(data.subnet, strict=False)
@@ -398,6 +398,16 @@ async def delete_instance(
         logger.error(f"WireGuard: interface of the deleted instance {instance_id} not removed: {e}")
 
 
+async def _sealed(pending):
+    """A key generated and sealed by madmind; 503 when madmind cannot."""
+    from core import vault
+    try:
+        return await pending
+    except vault.VaultError as e:
+        logger.error(f"WireGuard key generation: {e}")
+        raise HTTPException(503, f"madmind non ha generato la chiave: {e}")
+
+
 async def _bring_up(db: AsyncSession, instance: WgInstance) -> Optional[str]:
     """Bring an instance up through madmind: None, or why it failed (then
     the set is applied again without it, so nothing half-made stays)."""
@@ -531,11 +541,14 @@ async def import_client_instance(
         if dup.scalar_one_or_none():
             raise HTTPException(400, f"Esiste già un'istanza client verso {parsed['peer_endpoint']}")
 
-    # Derive public key from private key
+    # Keys sealed by madmind (it derives the public key); the stored profile
+    # keeps no key
+    from core import vault
     try:
-        pub_key = wgsync.public_key(parsed["private_key"])
-    except ValueError as e:
-        raise HTTPException(400, f"PrivateKey non valida: {e}")
+        sealed_key, pub_key = await vault.seal_reply("wg_private", parsed["private_key"].strip())
+        sealed_psk = (await vault.seal("wg_psk", parsed["peer_psk"].strip())) if parsed.get("peer_psk") else None
+    except vault.VaultError as e:
+        raise HTTPException(400, f"PrivateKey o PresharedKey non valida: {e}")
 
     instance = WgInstance(
         id=instance_id,
@@ -543,15 +556,15 @@ async def import_client_instance(
         port=None,
         subnet=parsed.get("address"),
         interface=iface_name,
-        private_key=parsed["private_key"],
+        private_key=sealed_key,
         public_key=pub_key,
         direction="client",
         upstream_endpoint=parsed.get("peer_endpoint"),
         upstream_public_key=parsed["peer_public_key"],
-        upstream_preshared_key=parsed.get("peer_psk"),
+        upstream_preshared_key=sealed_psk,
         upstream_allowed_ips=parsed.get("peer_allowed_ips"),
         persistent_keepalive=parsed.get("persistent_keepalive") or 25,
-        imported_config=config_text,
+        imported_config=wgsync.strip_keys(config_text),
         client_lan_interfaces=lan_ifaces,
         tunnel_mode=tunnel_mode,
         auto_restart=True,
@@ -720,8 +733,8 @@ async def create_client(
     if existing.scalar_one_or_none():
         raise HTTPException(400, "Nome client già esistente")
     
-    private_key, public_key = wgsync.generate_keypair()
-    psk = wgsync.generate_psk()
+    private_key, public_key = await _sealed(wgsync.generate_keypair("wg_client"))
+    psk = await _sealed(wgsync.generate_psk())
     allocated_ip = await wireguard_service.allocate_client_ip(db, instance)
 
     # Validate remote_lans CIDRs
@@ -947,7 +960,7 @@ async def get_client_config(
     # Get endpoint: instance-specific > auto-detect > fallback
     endpoint = instance.endpoint or get_public_ip() or "YOUR_SERVER_IP"
     
-    config = wireguard_service.generate_client_config(instance, client, endpoint)
+    config = await _client_profile(instance, client, endpoint)
     
     return Response(
         content=config, media_type="text/plain",
@@ -980,7 +993,7 @@ async def get_client_qr(
     # Get endpoint: instance-specific > auto-detect > fallback
     endpoint = instance.endpoint or get_public_ip() or "YOUR_SERVER_IP"
     
-    config = wireguard_service.generate_client_config(instance, client, endpoint)
+    config = await _client_profile(instance, client, endpoint)
     qr_bytes = wireguard_service.generate_qr_code(config)
     
     return StreamingResponse(io.BytesIO(qr_bytes), media_type="image/png")
@@ -1100,6 +1113,17 @@ async def send_client_config_email(
     return {"success": True, "message": f"Email inviata a {data.email}"}
 
 
+async def _client_profile(instance: WgInstance, client: WgClient, endpoint: str) -> str:
+    """The client's .conf, composed by madmind with its sealed keys."""
+    from core import vault
+    try:
+        return await wireguard_service.generate_client_config(instance, client, endpoint)
+    except vault.VaultError as e:
+        logger.error(f"WireGuard profile of {client.name!r}: {e}")
+        raise HTTPException(503, "Profilo non disponibile: chiavi del client non leggibili (ripristino senza "
+                                 "passphrase?). Rigenerare il client.")
+
+
 async def _validate_token(token: str, db: AsyncSession):
     """
     Validate magic token and return (magic_token, client, instance, error) tuple.
@@ -1198,7 +1222,7 @@ async def download_config_file(
     
     # Generate config
     endpoint = instance.endpoint or get_public_ip() or "YOUR_SERVER_IP"
-    config = wireguard_service.generate_client_config(instance, client, endpoint)
+    config = await _client_profile(instance, client, endpoint)
     
     return Response(
         content=config,
@@ -1225,7 +1249,7 @@ async def download_qr_code(
     
     # Generate config and QR
     endpoint = instance.endpoint or get_public_ip() or "YOUR_SERVER_IP"
-    config = wireguard_service.generate_client_config(instance, client, endpoint)
+    config = await _client_profile(instance, client, endpoint)
     qr_bytes = wireguard_service.generate_qr_code(config)
     
     return StreamingResponse(io.BytesIO(qr_bytes), media_type="image/png")

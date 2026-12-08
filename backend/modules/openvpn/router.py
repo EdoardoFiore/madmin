@@ -523,6 +523,14 @@ async def import_client_instance(
     if dup.scalar_one_or_none():
         raise HTTPException(400, f"Esiste già un'istanza client verso {upstream_endpoint}")
 
+    # The key blocks and the password are kept sealed by madmind (2.26.0)
+    from core import vault
+    try:
+        sealed_config = await ovpnsync.seal_profile(config_text)
+        sealed_password = await vault.seal("ovpn_password", auth_password) if auth_password else None
+    except (ValueError, vault.VaultError) as e:
+        raise HTTPException(400, f"Chiave o password del profilo non valida: {e}")
+
     instance = OvpnInstance(
         id=instance_id,
         name=name,
@@ -533,20 +541,20 @@ async def import_client_instance(
         direction="client",
         upstream_endpoint=upstream_endpoint,
         upstream_protocol=parsed.get("proto", "udp"),
-        imported_config=config_text,
+        imported_config=sealed_config,
         client_lan_interfaces=lan_ifaces,
         tunnel_mode=tunnel_mode,
         auth_user_pass_required=parsed["auth_user_pass_required"],
         auth_username=auth_username,
-        auth_password=auth_password,
+        auth_password=sealed_password,
         auto_restart=True,
         upstream_status="unknown",
         # started now and again at boot
         enabled=True,
     )
     try:
-        ovpnsync.client_spec(instance)
-    except (ValueError, TypeError) as e:
+        ovpnsync.client_spec(instance, await vault.key_id())
+    except (ValueError, TypeError, vault.VaultError) as e:
         raise HTTPException(400, f"Configurazione non valida: {e}")
     db.add(instance)
     await db.commit()

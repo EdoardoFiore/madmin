@@ -12,6 +12,8 @@ allow = [
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
     "Unicode-3.0",
+    # x25519-dalek, curve25519-dalek (the WireGuard keys madmind generates)
+    "BSD-3-Clause",
 ]
 confidence-threshold = 0.9
 # our own crates are unpublished (publish = false): not checked

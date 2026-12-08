@@ -17,6 +17,13 @@ async def run(session: AsyncSession):
     from modules.wireguard.models import WgInstance
     from modules.wireguard import sync
 
+    # Keys still plain (before 2.26.0, an old archive) sealed by madmind
+    from core import vault
+    try:
+        await sync.seal_existing(session)
+    except vault.VaultError as e:
+        await session.rollback()
+        logger.error(f"WireGuard post_restore: keys not sealed: {e}")
     try:
         reply = await sync.apply(session)
     except sync.WgSyncError as e:

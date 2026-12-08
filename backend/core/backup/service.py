@@ -198,6 +198,16 @@ async def export_config(session: AsyncSession, passphrase: Optional[str] = None)
                 _copy_irrecoverable_files(irrecoverable, files_dir)
                 logger.info(f"Copied irrecoverable files for {module_id}")
         
+        # madmind's key of the sealed VPN secrets: only inside an encrypted
+        # archive, so that a restore on another instance can seal them again
+        passphrase = passphrase or await _archive_passphrase(session)
+        if passphrase:
+            from core import vault
+            try:
+                _write_json(os.path.join(core_dir, "madmind_secrets.json"), await vault.export_key())
+            except vault.VaultError as e:
+                logger.warning(f"Config export: madmind key not included ({e}): VPN secrets restore only here")
+
         # --- Create archive ---
         archive_name = f"{export_name}.tar.gz"
         archive_path = os.path.join(BACKUP_DIR, archive_name)
@@ -205,7 +215,6 @@ async def export_config(session: AsyncSession, passphrase: Optional[str] = None)
             tar.add(export_path, arcname=export_name)
         os.chmod(archive_path, 0o600)
 
-        passphrase = passphrase or await _archive_passphrase(session)
         if passphrase:
             encrypted_path = archive_path[:-len(PLAIN_SUFFIX)] + ENCRYPTED_SUFFIX
             await asyncio.to_thread(encrypt_file, archive_path, encrypted_path, passphrase)
@@ -540,6 +549,8 @@ async def _import_plain_archive(session: AsyncSession, archive_path: str) -> dic
         from core.modules.loader import module_loader
         
         modules_path = os.path.join(root_path, "modules")
+        # madmind's key of the archive's sealed secrets (encrypted archives only)
+        secrets_key = _read_secrets_key(os.path.join(core_path, "madmind_secrets.json"))
         for module_id in config_manifest.get("active_modules", []):
             module_dir = os.path.join(modules_path, module_id)
             if not os.path.isdir(module_dir):
@@ -567,7 +578,8 @@ async def _import_plain_archive(session: AsyncSession, archive_path: str) -> dic
                 data_file = os.path.join(module_dir, "data.json")
                 if os.path.exists(data_file):
                     rows, skipped = await _import_module_tables(
-                        session, data_file, config_export.get("tables", [])
+                        session, data_file, config_export.get("tables", []),
+                        secrets_key=secrets_key, warnings=result["warnings"],
                     )
                     mod_result["tables_imported"] = rows
                     for table_name in skipped:
@@ -1705,7 +1717,58 @@ async def _import_settings(session: AsyncSession, settings_file: str) -> Optiona
     return public_download_url
 
 
-async def _import_module_tables(session: AsyncSession, data_file: str, allowed_tables: List[str]):
+_SEALED_BLOB = re.compile(r"mms1\.[0-9a-f]{16}\.[a-z_]+\.[A-Za-z0-9_-]+")
+
+
+def _read_secrets_key(path: str) -> Optional[dict]:
+    """{key_id, key} of the instance that made the archive, or None."""
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    key_id, key = data.get("key_id"), data.get("key")
+    if not (isinstance(key_id, str) and re.fullmatch(r"[0-9a-f]{16}", key_id)
+            and isinstance(key, str) and 0 < len(key) <= 128):
+        return None
+    return {"key_id": key_id, "key": key}
+
+
+async def _reseal_secrets(tables_data: dict, secrets_key: Optional[dict]) -> Optional[int]:
+    """Sealed secrets of the rows (whole values or inside a text, such as an
+    OpenVPN profile) brought under the local madmind key: kept when already,
+    sealed again with the archive's key, emptied when neither opens them.
+    Returns how many were emptied; None when madmind did not answer (the rows
+    keep the blobs: a later restore can still read them)."""
+    from core import vault
+
+    blobs = sorted({b for rows in tables_data.values() for row in rows if isinstance(row, dict)
+                    for v in row.values() if isinstance(v, str) and "mms1." in v
+                    for b in _SEALED_BLOB.findall(v)})
+    if not blobs:
+        return 0
+    try:
+        new = await vault.reseal(secrets_key, blobs)
+    except vault.VaultError as e:
+        logger.error(f"Backup import: sealed secrets not checked by madmind: {e}")
+        return None
+    mapping = dict(zip(blobs, new))
+    for rows in tables_data.values():
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            for k, v in row.items():
+                if isinstance(v, str) and "mms1." in v:
+                    row[k] = _SEALED_BLOB.sub(lambda m: mapping.get(m.group(0)) or "", v)
+    return sum(1 for v in new if v is None)
+
+
+async def _import_module_tables(session: AsyncSession, data_file: str, allowed_tables: List[str],
+                                secrets_key: Optional[dict] = None, warnings: Optional[list] = None):
     """Import module DB tables from JSON. Uses raw SQL INSERT for schema flexibility.
 
     Handles foreign key ordering: deletes children first, inserts parents first.
@@ -1727,6 +1790,16 @@ async def _import_module_tables(session: AsyncSession, data_file: str, allowed_t
     for table_name in skipped:
         logger.warning(f"Backup import: tabella non prevista dal modulo ignorata: {table_name}")
     table_names = [t for t in tables_data if t in allowed_tables]
+
+    # VPN secrets sealed by another instance's madmind (2.26.0)
+    dropped = await _reseal_secrets({t: tables_data[t] for t in table_names}, secrets_key)
+    if warnings is not None:
+        if dropped is None:
+            warnings.append("madmind non raggiungibile: segreti VPN non verificati, le VPN interessate "
+                            "potrebbero non partire")
+        elif dropped:
+            warnings.append(f"{dropped} segreti VPN cifrati da un'altra istanza non ripristinabili (archivio "
+                            "senza passphrase): le VPN interessate vanno riconfigurate (chiavi, PSK, profili)")
     
     # Sort tables by FK dependencies using SQLAlchemy metadata reflection
     sorted_tables = await _get_sorted_tables(session, table_names)

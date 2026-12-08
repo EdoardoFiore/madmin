@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use madmind_api::secrets::{SecretInfoReply, SecretKeyReply, WgClientConfigReply};
 use madmind_api::{
     Call, CommitReason, ErrorCode, FirewallClearReply, FirewallCompileReply, FirewallConfirmReply,
     FirewallCountersReply, FirewallRollbackReply, HealthReply, HealthStatus, HelloReply, MAX_LINE, PROTOCOL_VERSION,
@@ -212,7 +213,12 @@ async fn handle(
     svc: &Services,
     started: Instant,
 ) -> Response {
-    let request = match parse_request(text) {
+    // Sealed secrets opened here: the subsystems see plain values only
+    let opened = match crate::vault::open_request(text) {
+        Ok(opened) => opened,
+        Err(e) => return Response::err(request_id(text), ErrorCode::Invalid, e),
+    };
+    let request = match parse_request(opened.as_deref().unwrap_or(text)) {
         Ok(r) => r,
         Err(resp) => return resp,
     };
@@ -368,7 +374,43 @@ async fn handle(
             Ok(reply) => Response::ok(request.id, &reply),
             Err(e) => sess_err(request.id, e),
         },
+        Call::SecretGenerate(req) => secret_reply(request.id, |v| v.generate(req.kind)),
+        Call::SecretSeal(req) => match req.kind.check_value(&req.value) {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => secret_reply(request.id, |v| v.seal_reply(req.kind, &req.value)),
+        },
+        Call::SecretInfo => secret_reply(request.id, |v| Ok(SecretInfoReply { key_id: v.id().to_string() })),
+        Call::SecretExportKey => {
+            secret_reply(request.id, |v| Ok(SecretKeyReply { key_id: v.id().to_string(), key: v.key_b64() }))
+        }
+        Call::SecretReseal(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => secret_reply(request.id, |v| v.reseal(&req)),
+        },
+        Call::WgClientConfig(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => Response::ok(request.id, &WgClientConfigReply { config: req.render() }),
+        },
     }
+}
+
+/// A call of the key: refused when madmind has no usable key.
+fn secret_reply<T: serde::Serialize>(
+    id: u64,
+    f: impl FnOnce(&'static crate::vault::Vault) -> Result<T, String>,
+) -> Response {
+    match crate::vault::global().and_then(f) {
+        Ok(reply) => Response::ok(id, &reply),
+        Err(e) => Response::err(id, ErrorCode::Failed, e),
+    }
+}
+
+/// The id of a request refused before parsing (0 when there is none).
+fn request_id(text: &str) -> u64 {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|v| v.get("id").and_then(serde_json::Value::as_u64))
+        .unwrap_or(0)
 }
 
 async fn ipsec_control(ipsec: &Ipsec, id: u64, cmd: &'static str, ctl: madmind_api::ipsec::IpsecControl) -> Response {
