@@ -8,6 +8,20 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.28.0] - 2026-12-08
+
+### Added
+- Events: a log of what happened, beside the audit log of API calls, in three categories (users, system, modules) with info/warning/error levels. New **Events** tab, first in the Logs page, with filters (category, level, module, text), CSV export and settings.
+- madmind records what it does on its own and what it sees change, in a ring buffer read by the backend with a cursor (`events_read`): its start, the firewall table changed from outside and loaded again (or not), an unconfirmed change rolled back on timeout or restart, charon restarted, Kea brought back in line; and, from a monitor every 10 s, interfaces up/down, WireGuard peers with or without a recent handshake, OpenVPN clients connected/disconnected and client instances up/down, IPsec SAs established/closed/renewed, DHCP leases new/renewed/ended. Stored with the cursor in one transaction: a restart of either side neither loses nor repeats them; events dropped from the ring are counted.
+- The backend records logins, refused logins, lockouts, 2FA failures and changes, users and permissions, firewall versions, trial/confirm/rollback, sessions closed, captures started, modules activated/deactivated, backups and restores (manual and scheduled), MADMIN started/stopping/updated/rolled back, manager connection and support accesses, disk/RAM over 90% and back under 85%, and certificates or CRLs within 30 days of their end (OpenVPN CA, server and client certificates, CRL; reverse proxy certificates), checked daily.
+- Modules name what an event is about (`hooks/describe_event.py`: WireGuard client from its key, OpenVPN instance, IPsec tunnel) and list what expires (`hooks/expiring.py`).
+- Retention per category (default 365 days for users, 180 for system, 30 for modules) and the categories forwarded to syslog (RFC 5424, MSGID `EVENT`, same collector as the audit log): `GET/PATCH /api/logs/events/settings`.
+- API: `GET /api/logs/events` (filters, pages), `/api/logs/events/facets`, `/api/logs/events/export`.
+- Modules: WireGuard 1.11.0, strongSwan 1.8.0, OpenVPN 1.10.0, reverse proxy 1.6.0 (event hooks).
+
+### Tests
+- madmind: ring cursor and loss, monitor changes (links, WireGuard, OpenVPN, IPsec, leases, first picture quiet), interfaces from sysfs, request checks. Unit: event rows built and clipped, emit never raising, ingest exactly once with the cursor, lost events, disk/RAM thresholds, syslog frame, version order. e2e: madmind and MADMIN start recorded, refused login, interface down seen by madmind, firewall changed from outside and repaired, filters and settings.
+
 ## [2.27.0] - 2026-12-08
 
 ### Security
