@@ -8,6 +8,30 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.30.0] - 2026-12-08
+
+### Added
+- Traffic log, FortiGate style: one row per connection, written when it ends. A **Log traffic** switch on ACCEPT policies, INPUT/FORWARD rules of the Advanced editor and port forwards (`log_traffic`). The rule gets a traffic id (1-65535, given once at apply, `traffic_id`) and a rule before it writes the id into ct mark bits `0x0000ffff` on the connection's first packet (policy NAT keeps `0x00ff0000`); a port forward marks through its FORWARD companion.
+- madmind listens to conntrack DESTROY events (ctnetlink multicast, `ctlog.rs`, its own thread, subscribed again after an error) and records the marked connections: start and end, duration, protocol, addresses and ports, source NAT and destination NAT applied (from the reply tuple), packets and bytes each way, answered or not, fast path. Records go into a ring buffer (50000) read by the backend with a cursor (`traffic_read`); losses are counted and the reply says whether accounting and timestamps are on. madmind subscribes only while the loaded ruleset marks connections for the log (woken at once by the load: the kernel gives a connection its event slot only if someone listens when it is created, `nf_conntrack_events` = 2) and stays 10 min after the last logging rule went, so the marked connections still open are recorded; with no logging rule the kernel prepares no DESTROY message for it. The socket is read in batches (non-blocking, a pause of 100 ms between drains). A connection through the fast path is forgotten by the kernel ~30-40 s after its last packet (flowtable idle timeout, then CLOSE): its row arrives then and its end time and duration include that wait.
+- madmind's unit turns on `nf_conntrack_acct` and `nf_conntrack_timestamp` (and loads `nf_conntrack`) before madmind starts, outside the sandbox (`ExecStartPre=+-`).
+- The backend stores the records every 3 s in `fw_traffic_log`, partitioned by hour (`fw_traffic_log_YYYYMMDDHH`, shared `core/partitions.py`), with the rule found back from its traffic id; retention default 7 days. Rows are written with one COPY per batch (no ORM objects), the blocked packets too. Traffic ids go forward (the last given is kept, `last_traffic_id`; 65535 then the lowest free), so a late connection of a deleted rule is not counted for a new one. The blocked packets move to hour partitions too (the day partitions of 2.29.0 are read and dropped as before; an hour they cover gets none).
+- Size cap of the traffic and blocked packets logs together, default 3 GB (`max_size_gb` in the traffic settings, 0.1-1000): every 5 min (with the retention) the oldest hours are dropped, whichever table and however recent, the current hour included, until they fit; logging never stops.
+- The editors warn when traffic logging is turned on for a policy with neither port nor destination (one row for every connection it lets through), and offer to turn it off by itself after 1, 4, 8 or 24 hours (proposed: 24 h for such a policy). The end is kept in `log_traffic_until` (`log_traffic_hours` in the rule API, 1-24); every minute the rules past their end lose the log, the firewall is loaded again and an event `firewall.traffic_log_expired` is written. The backup carries the end time.
+- Turning a traffic log on or off for an INPUT rule or a port forward no longer asks for a commit confirmation: like a log rule, its ct mark never decides a packet.
+- Dashboard: the services status card is replaced by a **Firewall activity** chart (1h/6h/24h): active sessions (connections tracked by the kernel, with the table's maximum), connections logged and blocked packets logged per minute. One row a minute in `firewall_stats_history`, kept 24 h, `GET /api/system/firewall/history` (`firewall.view`). A saved dashboard layout keeps the card's place.
+- New **Traffic** tab in the Logs page: range, filters (source, destination before or after NAT, port, protocol, rule), totals and top sources, destinations and ports by bytes, CSV export, retention and reader status.
+- API: `GET /api/logs/traffic` (pages without a total), `/api/logs/traffic/stats`, `/api/logs/traffic/export`, `GET/PATCH /api/logs/traffic/settings`.
+
+### Changed
+- The sidebar logo and name are centred and no longer underlined.
+- Core step `0005` adds `machine_firewall_rule.log_traffic` (off), `traffic_id` and `log_traffic_until`; the rules export and the backup carry `log_traffic` (the id is given again after a restore).
+
+### Tests
+- madmind: DESTROY event of a masqueraded connection read (tuples, NAT, counters both ways, start/stop), unmarked connection skipped, ring cursor, mark ids. Unit: when a rule is marked, mark rule keeping the match and the NAT bits, lowest free traffic ids, rows checked, ingest once with the cursor. e2e: a logging policy with NAT and a real connection from the lan namespace logged after it ends with source NAT, bytes both ways, start and duration, stats and export, accounting on; an unlogged policy's connection not recorded; traffic logging refused on a DROP. Unit: size cap dropping the oldest hours first, the current one included; hour partition names and spans, an hour inside a 2.29.0 day partition gets none; madmind subscribes only with traffic marks loaded; traffic log end from the hours, rules past their end turned off with a firewall load and an event; a traffic mark needs no commit confirmation, another mark does.
+
+### Fixed
+- The traffic ingest task is cancelled at shutdown (its variable was reused by the per-rule traffic sampling task).
+
 ## [2.29.0] - 2026-12-08
 
 ### Added
