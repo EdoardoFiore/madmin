@@ -18,8 +18,9 @@ RuntimeDirectory=madmind
 RuntimeDirectoryMode=0750
 # Boot copy of the firewall (firewall.nft), loaded by madmin-firewall-boot;
 # the WireGuard set (wireguard.json), the IPsec set (ipsec.json), the
-# OpenVPN set (openvpn.json), the DNS (dns.json) and DHCP (dhcp.json)
-# configurations, 0600: they hold private and pre-shared keys
+# OpenVPN set (openvpn.json), the DNS (dns.json), DHCP (dhcp.json) and
+# reverse proxy (revproxy.json) configurations, 0600: they hold private and
+# pre-shared keys, password hashes
 StateDirectory=madmind
 StateDirectoryMode=0700
 Environment=RUST_LOG=info
@@ -40,7 +41,11 @@ Environment=RUST_LOG=info
 # (/run/kea/kea4-ctrl-socket) and kea-dhcp4-server.service through
 # systemctl. /etc/kea and /run/kea belong to _kea (0750): root needs
 # CAP_DAC_OVERRIDE to write the one and connect to the other (what it may
-# write is still bounded by ProtectSystem and ReadWritePaths).
+# write is still bounded by ProtectSystem and ReadWritePaths). Reverse proxy
+# (2.25.0): the nginx-revproxy configuration under /etc/nginx-revproxy, the
+# unit through systemctl; `nginx -t` runs in a transient unit (systemd-run,
+# D-Bus to PID 1) with the network nginx needs to resolve upstream names,
+# which madmind does not have.
 User=root
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -52,6 +57,7 @@ ReadWritePaths=-/proc/sys/net/ipv4/conf/all/src_valid_mark
 ReadWritePaths=-/etc/openvpn
 ReadWritePaths=-/etc/bind
 ReadWritePaths=-/etc/kea
+ReadWritePaths=-/etc/nginx-revproxy
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes

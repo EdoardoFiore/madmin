@@ -1052,6 +1052,116 @@ def test_dhcp_through_madmind(token, dhcp_ns):
     assert "e2edhcp" not in sh("cat", KEA_CONF).stdout
 
 
+# -- Reverse proxy through madmind (2.25.0) ---------------------------------
+
+PROXY_ETC = "/etc/nginx-revproxy"
+UPSTREAM_DIR = "/srv/e2e-upstream"
+
+
+def _proxied(host, auth=None):
+    """(HTTP status, body) of a request to the reverse proxy for `host`."""
+    cmd = ["curl", "-s", "-m", "10", "-w", "\n%{http_code}", "-H", f"Host: {host}"]
+    if auth:
+        cmd += ["-u", auth]
+    out = sh(*cmd, "http://127.0.0.1/", check=False).stdout
+    body, _, code = out.rpartition("\n")
+    return int(code or 0), body
+
+
+@pytest.fixture
+def upstream():
+    """An HTTP server on 127.0.0.1:18081 the proxy forwards to."""
+    sh("mkdir", "-p", UPSTREAM_DIR)
+    sh("sh", "-c", f"echo e2e-upstream-ok > {UPSTREAM_DIR}/index.html")
+    sh("systemctl", "stop", "e2e-upstream", check=False)
+    sh("systemd-run", "--unit=e2e-upstream", "--collect", "python3", "-m", "http.server", "18081",
+       "--bind", "127.0.0.1", "--directory", UPSTREAM_DIR)
+    wait_for(lambda: "e2e-upstream-ok" in sh("curl", "-s", "-m", "2", "http://127.0.0.1:18081/", check=False).stdout,
+             timeout=20, what="upstream up")
+    yield
+    sh("systemctl", "stop", "e2e-upstream", check=False)
+
+
+def test_reverseproxy_through_madmind(token, upstream):
+    """nginx-revproxy serves the files madmind writes: a host behind an access
+    list asks for credentials and proxies with them; a change nginx -t refuses
+    (unknown directive, upstream name that does not resolve: the check runs
+    in a transient unit with the network) is refused before it is committed;
+    madmind starts the instance again when it starts (boot); a deleted host
+    and access list leave no file."""
+    base = "/api/modules/reverseproxy"
+    status, st = request("GET", f"{base}/service/status", token=token)
+    assert status == 200 and not st["blocked"], st
+    status, acl = request("POST", f"{base}/access_lists",
+                          {"name": "e2e", "auths": [{"username": "e2e", "password": "E2e-Pass!1"}]},
+                          token=token, timeout=120)
+    assert status == 200, acl
+    status, host = request("POST", f"{base}/hosts", {
+        "name": "e2e", "domains": ["app.e2e.lab"], "forward_host": "127.0.0.1", "forward_port": 18081,
+        "access_list_id": acl["id"]}, token=token, timeout=180)
+    hid = host.get("id") if status == 200 else None
+    try:
+        assert hid, host
+        site = f"{PROXY_ETC}/sites/madmin-proxy-{host['id']}.conf"
+        try:
+            wait_for(lambda: _proxied("app.e2e.lab")[0] == 401, timeout=30, what="credentials asked")
+        except AssertionError:
+            print(sh("journalctl", "-u", "nginx-revproxy", "-n", "50", "--no-pager", check=False).stdout)
+            print(sh("journalctl", "-u", "madmind", "-n", "50", "--no-pager", check=False).stdout)
+            raise
+        code, body = _proxied("app.e2e.lab", "e2e:E2e-Pass!1")
+        assert code == 200 and "e2e-upstream-ok" in body, (code, body)
+        assert _proxied("app.e2e.lab", "e2e:wrong")[0] == 401
+
+        for path in (f"{PROXY_ETC}/nginx.conf", site, f"{PROXY_ETC}/snippets/acl-{acl['id']}.conf"):
+            assert "Written by madmind" in sh("cat", path).stdout, path
+            assert sh("stat", "-c", "%a", path).stdout.strip() == "644", path
+        assert sh("stat", "-c", "%a %G", f"{PROXY_ETC}/htpasswd").stdout.strip() == "750 www-data"
+        assert sh("cat", f"{PROXY_ETC}/htpasswd/{acl['id']}").stdout.startswith("e2e:$2")
+        assert sh("stat", "-c", "%a", "/var/lib/madmind/revproxy.json").stdout.strip() == "600"
+        assert not [n for n in sh("ls", "-A", PROXY_ETC).stdout.split() if n.startswith(".check")]
+
+        # refused by nginx -t before the commit: the host stays as it was
+        before = sh("cat", site).stdout
+        status, out = request("PATCH", f"{base}/hosts/{host['id']}",
+                              {"custom_nginx_config": "e2e_unknown_directive on;"}, token=token, timeout=180)
+        assert status == 400 and 'unknown directive "e2e_unknown_directive"' in out["detail"], out
+        assert site in out["detail"] and ".check" not in out["detail"], out
+        status, out = request("PATCH", f"{base}/hosts/{host['id']}",
+                              {"forward_host": "e2e-missing.invalid"}, token=token, timeout=180)
+        assert status == 400 and "host not found" in out["detail"], out
+        status, h = request("GET", f"{base}/hosts/{host['id']}", token=token)
+        assert status == 200 and h["forward_host"] == "127.0.0.1" and h["custom_nginx_config"] == "", h
+        assert sh("cat", site).stdout == before
+
+        # a change nginx takes: reloaded
+        status, h = request("PATCH", f"{base}/hosts/{host['id']}",
+                            {"custom_nginx_config": "add_header X-E2e madmind;"}, token=token, timeout=180)
+        assert status == 200, h
+        assert "add_header X-E2e madmind;" in sh("cat", site).stdout
+        # a reload: the old workers finish their connections first
+        wait_for(lambda: "X-E2e: madmind" in sh("curl", "-s", "-m", "10", "-D", "-", "-o", "/dev/null", "-u",
+                                                "e2e:E2e-Pass!1", "-H", "Host: app.e2e.lab", "http://127.0.0.1/",
+                                                check=False).stdout,
+                 timeout=20, what="header of the custom configuration")
+
+        # madmind starts the instance again when it starts (boot)
+        sh("systemctl", "stop", "nginx-revproxy")
+        sh("systemctl", "restart", "madmind")
+        wait_for(lambda: _unit_active("nginx-revproxy"), timeout=60, what="nginx-revproxy started again by madmind")
+        wait_healthy()
+        wait_for(lambda: _proxied("app.e2e.lab", "e2e:E2e-Pass!1")[0] == 200, timeout=30, what="served after restart")
+        status, st = request("GET", f"{base}/service/status", token=token)
+        assert status == 200 and st["active"] is True, st
+    finally:
+        if hid:
+            request("DELETE", f"{base}/hosts/{hid}", token=token, timeout=180)
+        request("DELETE", f"{base}/access_lists/{acl['id']}", token=token, timeout=180)
+    assert not [n for n in sh("ls", f"{PROXY_ETC}/sites").stdout.split() if n.startswith("madmin-proxy-")]
+    assert sh("test", "-e", f"{PROXY_ETC}/htpasswd/{acl['id']}", check=False).returncode != 0
+    assert _proxied("app.e2e.lab")[0] == 404
+
+
 def test_restart_keeps_firewall():
     before = input_rules()
     restart_madmin()

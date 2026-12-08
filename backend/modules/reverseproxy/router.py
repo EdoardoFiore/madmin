@@ -2,7 +2,9 @@
 Reverse Proxy Module - API Router
 
 CRUD for hosts and access lists, certificate issuance, preflight check,
-nginx service status and access/error log viewing.
+nginx service status and access/error log viewing. Every write is applied
+through madmind after the commit (sync.apply); a host change is checked with
+`nginx -t` first (sync.check) and rolled back when nginx would refuse it.
 """
 import asyncio
 import logging
@@ -16,7 +18,6 @@ from sqlalchemy.orm import selectinload
 from core.database import get_session
 from core.auth.dependencies import require_permission
 from core.auth.models import User
-from core.services.service import SystemdService
 
 from .models import (
     RevproxyHost, RevproxyHostDomain,
@@ -28,6 +29,7 @@ from .models import (
     RevproxyHostDomainRead, RevproxyCertificateRead,
 )
 from . import service as svc
+from . import sync as proxysync
 from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
@@ -37,6 +39,42 @@ router = APIRouter()
 # ============================================================================
 # Helpers
 # ============================================================================
+
+async def _apply(db: AsyncSession, ok: str = "Configurazione applicata") -> tuple[bool, str]:
+    """The configuration of the database to madmind (after a commit)."""
+    try:
+        reply = await proxysync.apply(db)
+    except proxysync.ProxySyncError as e:
+        logger.error(f"Reverse proxy apply: {e}")
+        return False, f"madmind: {e}"
+    return proxysync.message(reply, ok)
+
+
+async def _apply_or_500(db: AsyncSession) -> None:
+    ok, msg = await _apply(db)
+    if not ok:
+        raise HTTPException(status_code=500, detail=f"Configurazione nginx non applicata: {msg}")
+
+
+async def _refused(db: AsyncSession) -> Optional[str]:
+    """What `nginx -t` refuses in the session's configuration (flushed, not
+    committed), or None."""
+    try:
+        errors = await proxysync.check(db)
+    except proxysync.ProxySyncError as e:
+        return f"madmind: {e}"
+    return "; ".join(errors) or None
+
+
+async def _commit_checked(db: AsyncSession) -> None:
+    """Commit the flushed change unless nginx would refuse it (rolled back, 400)."""
+    await db.flush()
+    refused = await _refused(db)
+    if refused:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=f"Configurazione nginx rifiutata: {refused}")
+    await db.commit()
+
 
 def _block_if_disabled():
     """Return HTTPException 503 if the module is blocked by a port conflict."""
@@ -195,16 +233,19 @@ async def service_status(
     _user: User = Depends(require_permission("reverseproxy.view")),
 ):
     blocked, reason = svc.is_blocked()
-    status = SystemdService.get_status(svc.SERVICE_NAME)
-    return {**status, "blocked": blocked, "block_reason": reason}
+    live = await proxysync.status()
+    state = live.get("state") or "unknown"
+    return {"service": f"{svc.SERVICE_NAME}.service", "active": bool(live.get("active")), "status": state,
+            "blocked": blocked, "block_reason": reason}
 
 
 @router.post("/service/reload")
 async def service_reload(
+    db: AsyncSession = Depends(get_session),
     _user: User = Depends(require_permission("reverseproxy.manage")),
 ):
     _block_if_disabled()
-    ok, msg = await asyncio.to_thread(svc.nginx_reload)
+    ok, msg = await _apply(db, "Configurazione applicata")
     if not ok:
         raise HTTPException(status_code=500, detail=msg)
     return {"ok": True, "message": msg}
@@ -277,16 +318,12 @@ async def create_host(
         db.add(RevproxyHostDomain(host_id=host.id, domain=d))
     await db.flush()
 
-    # Apply (renders + `nginx -t`) BEFORE committing so an invalid config never
-    # persists to the DB out of sync with the on-disk vhost.
-    ok, msg = await svc.apply_host(db, host.id)
-    if not ok:
-        await db.rollback()
-        logger.error(f"apply_host failed for {host.id}: {msg}")
-        raise HTTPException(status_code=500, detail=f"Configurazione nginx fallita: {msg}")
-    await db.commit()
-
-    return _to_host_read(await _load_host(db, host.id))
+    # `nginx -t` on the new set BEFORE committing: a host nginx would refuse
+    # never reaches the database
+    host_id = host.id
+    await _commit_checked(db)
+    await _apply_or_500(db)
+    return _to_host_read(await _load_host(db, host_id))
 
 
 @router.get("/hosts/{host_id}", response_model=RevproxyHostRead)
@@ -358,20 +395,10 @@ async def update_host(
         if v is not None:
             setattr(host, field, v)
 
-    from datetime import datetime
     host.updated_at = utcnow()
-    await db.flush()
-
-    # Apply (renders + `nginx -t`) BEFORE committing: on failure roll the DB back
-    # so the bad config (e.g. custom_nginx_config) is not persisted, while
-    # apply_host has already reverted the on-disk vhost to its previous good state.
-    ok, msg = await svc.apply_host(db, host.id)
-    if not ok:
-        await db.rollback()
-        raise HTTPException(status_code=500, detail=f"Configurazione nginx fallita: {msg}")
-    await db.commit()
-
-    return _to_host_read(await _load_host(db, host.id))
+    await _commit_checked(db)
+    await _apply_or_500(db)
+    return _to_host_read(await _load_host(db, host_id))
 
 
 @router.delete("/hosts/{host_id}/access-list", response_model=RevproxyHostRead)
@@ -384,10 +411,8 @@ async def clear_host_access_list(
     host = await _load_host(db, host_id)
     host.access_list_id = None
     await db.commit()
-    ok, msg = await svc.apply_host(db, host.id)
-    if not ok:
-        raise HTTPException(status_code=500, detail=msg)
-    return _to_host_read(await _load_host(db, host.id))
+    await _apply_or_500(db)
+    return _to_host_read(await _load_host(db, host_id))
 
 
 @router.delete("/hosts/{host_id}")
@@ -402,7 +427,7 @@ async def delete_host(
         await asyncio.to_thread(svc.revoke_certificate, host.id)
     await db.delete(host)
     await db.commit()
-    await svc.remove_host(host_id)
+    await _apply(db)
     return {"ok": True}
 
 
@@ -415,11 +440,9 @@ async def enable_host(
     _block_if_disabled()
     host = await _load_host(db, host_id)
     host.enabled = True
-    await db.commit()
-    ok, msg = await svc.apply_host(db, host.id)
-    if not ok:
-        raise HTTPException(status_code=500, detail=msg)
-    return _to_host_read(await _load_host(db, host.id))
+    await _commit_checked(db)
+    await _apply_or_500(db)
+    return _to_host_read(await _load_host(db, host_id))
 
 
 @router.post("/hosts/{host_id}/disable", response_model=RevproxyHostRead)
@@ -432,8 +455,8 @@ async def disable_host(
     host = await _load_host(db, host_id)
     host.enabled = False
     await db.commit()
-    await svc.remove_host(host.id)
-    return _to_host_read(await _load_host(db, host.id))
+    await _apply_or_500(db)
+    return _to_host_read(await _load_host(db, host_id))
 
 
 # ============================================================================
@@ -485,7 +508,8 @@ async def issue_host_certificate(
         cert.last_renewal_status = "issued"
 
     await db.commit()
-    apply_ok, apply_msg = await svc.apply_host(db, host.id)
+    await db.refresh(cert)
+    apply_ok, apply_msg = await _apply(db)
     if not apply_ok:
         raise HTTPException(status_code=500, detail=f"nginx reload fallito: {apply_msg}")
 
@@ -515,7 +539,7 @@ async def revoke_host_certificate(
     # If force_https was on, drop it so vhost still works HTTP-only
     host.force_https = False
     await db.commit()
-    await svc.apply_host(db, host.id)
+    await _apply(db)
     return {"ok": True}
 
 
@@ -615,13 +639,10 @@ async def create_access_list(
         db.add(RevproxyAccessListRule(
             access_list_id=acl.id, action=r.action, subject=r.subject, order=r.order,
         ))
+    acl_id = acl.id
     await db.commit()
-
-    ok, msg = await svc.apply_access_list(db, acl.id)
-    if not ok:
-        raise HTTPException(status_code=500, detail=msg)
-
-    return _to_acl_read(await _load_acl(db, acl.id))
+    await _apply_or_500(db)
+    return _to_acl_read(await _load_acl(db, acl_id))
 
 
 @router.get("/access_lists/{acl_id}", response_model=RevproxyAccessListRead)
@@ -690,17 +711,13 @@ async def update_access_list(
                 access_list_id=acl.id, action=r.action, subject=r.subject, order=r.order,
             ))
 
-    from datetime import datetime
     acl.updated_at = utcnow()
     await db.commit()
+    await _apply_or_500(db)
 
-    ok, msg = await svc.apply_access_list(db, acl.id)
-    if not ok:
-        raise HTTPException(status_code=500, detail=msg)
-
-    fresh = await _load_acl(db, acl.id)
+    fresh = await _load_acl(db, acl_id)
     count = (await db.execute(
-        select(func.count(RevproxyHost.id)).where(RevproxyHost.access_list_id == acl.id)
+        select(func.count(RevproxyHost.id)).where(RevproxyHost.access_list_id == acl_id)
     )).scalar() or 0
     return _to_acl_read(fresh, count)
 
@@ -722,10 +739,7 @@ async def delete_access_list(
 
     await db.delete(acl)
     await db.commit()
-
-    await svc.remove_access_list(db, acl_id)
-    for h in affected_hosts:
-        await svc.apply_host(db, h.id)
+    await _apply(db)
     return {"ok": True}
 
 

@@ -1,7 +1,8 @@
 """
 Reverse Proxy Module - on_disable Hook
 
-Stops and removes the dedicated nginx instance (systemd unit, logrotate policy,
+Sends madmind an empty set (instance stopped, vhosts, snippets and htpasswd
+files removed), then removes the dedicated nginx instance (systemd unit, logrotate policy,
 /etc/nginx-revproxy with vhosts, snippets and htpasswd files), removes any
 leftover of the old shared layout from the system nginx, the renewal-hook
 script and the conflict sentinel. Logs in /var/log/nginx-revproxy are kept.
@@ -17,6 +18,13 @@ async def run():
     logger.info("Reverse Proxy on_disable: start")
 
     from modules.reverseproxy import service as svc
+    from modules.reverseproxy import sync
+
+    # 0) madmind: instance stopped, its configuration removed
+    try:
+        await sync.apply_empty()
+    except Exception as e:
+        logger.warning("Reverse Proxy on_disable: madmind: %s", e)
 
     # 1) Dedicated instance
     try:

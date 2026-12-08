@@ -18,6 +18,7 @@ use crate::dns::Dns;
 use crate::firewall::{Firewall, FwError};
 use crate::ipsec::Ipsec;
 use crate::ovpn::Ovpn;
+use crate::revproxy::Revproxy;
 use crate::sessions::{self, SessError};
 use crate::wg::Wg;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -51,6 +52,7 @@ pub struct Services {
     pub ovpn: Arc<Ovpn>,
     pub dns: Arc<Dns>,
     pub dhcp: Arc<Dhcp>,
+    pub proxy: Arc<Revproxy>,
 }
 
 pub struct Server {
@@ -343,6 +345,18 @@ async fn handle(
             Ok(reply) => Response::ok(request.id, &reply),
             Err(e) => Response::err(request.id, ErrorCode::Failed, e),
         },
+        Call::ProxyApply(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => match svc.proxy.apply(req).await {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+            },
+        },
+        Call::ProxyCheck(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => Response::ok(request.id, &svc.proxy.check(req).await),
+        },
+        Call::ProxyStatus => Response::ok(request.id, &svc.proxy.status().await),
         Call::OvpnKill(req) => match req.check() {
             Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
             Ok(()) => match svc.ovpn.kill(req).await {
@@ -438,6 +452,16 @@ mod tests {
                     systemctl: dir.path().join("no-systemctl"),
                     journalctl: dir.path().join("no-journalctl"),
                     net: dir.path().join("net"),
+                },
+            )),
+            proxy: Arc::new(Revproxy::new(
+                dir.path().join("revproxy.json"),
+                crate::revproxy::Paths {
+                    etc: dir.path().join("nginx-revproxy"),
+                    systemctl: dir.path().join("no-systemctl"),
+                    nginx: dir.path().join("no-nginx"),
+                    runner: vec![],
+                    ..crate::revproxy::Paths::default()
                 },
             )),
         };

@@ -24,6 +24,7 @@ pub mod dns;
 pub mod firewall;
 pub mod ipsec;
 pub mod openvpn;
+pub mod revproxy;
 pub mod sessions;
 pub mod shadow;
 pub mod trace;
@@ -120,6 +121,12 @@ pub enum Call {
     DhcpStatus,
     /// Kea's leases.
     DhcpLeases,
+    /// Bring the reverse proxy (nginx-revproxy) to the given set ([`revproxy`]).
+    ProxyApply(revproxy::ProxyApply),
+    /// Check a reverse proxy set as `proxy_apply` would (`nginx -t`), changing nothing.
+    ProxyCheck(revproxy::ProxyApply),
+    /// nginx-revproxy.service's state.
+    ProxyStatus,
     /// What is loaded, since when, how often it was put back.
     FirewallStatus,
 }
@@ -364,6 +371,9 @@ pub fn schema() -> serde_json::Value {
             "dhcp_render": schemars::schema_for!(dhcp::DhcpRenderReply),
             "dhcp_status": schemars::schema_for!(dhcp::DhcpStatusReply),
             "dhcp_leases": schemars::schema_for!(dhcp::DhcpLeasesReply),
+            "proxy_apply": schemars::schema_for!(revproxy::ProxyApplyReply),
+            "proxy_check": schemars::schema_for!(revproxy::ProxyCheckReply),
+            "proxy_status": schemars::schema_for!(revproxy::ProxyStatusReply),
         },
     })
 }

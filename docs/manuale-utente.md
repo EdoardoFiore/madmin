@@ -678,7 +678,7 @@ In cima alla pagina è visibile un badge con lo stato nginx (**Attivo** / **Inat
 3. Nel tab **SSL**:
    - Se non esiste ancora un certificato, premere **Richiedi certificato Let's Encrypt** per ottenerne uno automaticamente.
    - Dopo l'emissione è possibile abilitare **Forza HTTPS** (redirect automatico da HTTP).
-4. Nel tab **Avanzate**: inserire configurazione nginx personalizzata (snippet libero, aggiunto in fondo al blocco `location /`).
+4. Nel tab **Avanzate**: inserire configurazione nginx personalizzata (direttive aggiunte nel blocco `server`, dopo `location /`; sono rifiutate quelle che leggono o scrivono file, cambiano l'upstream, l'autenticazione o il controllo accessi, e le parentesi che chiuderebbero il blocco). Se nginx rifiuta la configurazione (direttiva sconosciuta, upstream il cui nome non si risolve) la modifica non viene salvata e l'errore indica file e riga.
 5. Premere **Salva**.
 
 ##### Gestire i Proxy Host
@@ -752,9 +752,10 @@ Il tab **Log** (permesso `reverseproxy.logs`) mostra i log di accesso e di error
 
 - Il reverse proxy gira su un'**istanza nginx dedicata** (`nginx-revproxy.service`), separata dall'nginx che serve la dashboard MADMIN sulla porta 7443: un errore nella configurazione di un proxy host non può togliere l'accesso alla dashboard.
 - La configurazione dell'istanza è in `/etc/nginx-revproxy/`: `nginx.conf`, un file `sites/madmin-proxy-{id}.conf` per ogni Proxy Host abilitato e il vhost catch-all `sites/madmin-acme.conf`, che serve le challenge ACME HTTP-01 su porta 80 per tutti i domini, anche prima che il certificato esista.
-- Le liste di accesso generano file htpasswd in `/etc/nginx-revproxy/htpasswd/` e snippet di configurazione in `/etc/nginx-revproxy/snippets/`.
+- Le liste di accesso generano file htpasswd in `/etc/nginx-revproxy/htpasswd/` (cartella `0750 root:www-data`: solo i worker di nginx leggono gli hash) e snippet di configurazione in `/etc/nginx-revproxy/snippets/`.
+- Tutti questi file li scrive madmind (2.25.0) dai valori del database, ricontrollati: un nome, un utente o una regola non validi restano fuori e vengono registrati nel log; un host la cui lista di accesso non è utilizzabile non viene servito (mai senza la protezione assegnata). Un host con certificato i cui file mancano (`/etc/letsencrypt/live/madmin-{id}/`) viene servito solo in HTTP finché il certificato non c'è.
 - I log sono in `/var/log/nginx-revproxy/` (`madmin-proxy-{id}.access.log` / `.error.log` per host, `access.log` / `error.log` generali), ruotati da `/etc/logrotate.d/nginx-revproxy`.
-- Dopo ogni modifica la configurazione viene verificata (`nginx -t -c /etc/nginx-revproxy/nginx.conf`) e l'istanza ricaricata (`systemctl reload nginx-revproxy`); se la verifica fallisce i file precedenti vengono ripristinati. All'avvio di MADMIN i file vengono riallineati al database.
+- Prima di salvare una modifica a un host la configurazione viene verificata con `nginx -t` su una copia; dopo ogni modifica madmind riscrive solo i file cambiati e ricarica l'istanza (`systemctl reload nginx-revproxy`); se nginx non accetta i nuovi file vengono rimessi i precedenti. madmind conserva l'ultima configurazione e la riapplica al proprio avvio: l'istanza riparte al boot anche senza il backend.
 - Installazioni precedenti, con i vhost nell'nginx di sistema, vengono migrate automaticamente all'avvio.
 
 ---

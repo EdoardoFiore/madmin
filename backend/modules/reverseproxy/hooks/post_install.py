@@ -3,10 +3,13 @@ Reverse Proxy Module - Post Install Hook
 
 - Removes vhosts left in the system nginx by the old shared layout.
 - Verifies that no other service/rule occupies ports 80/443.
-- Installs the dedicated nginx instance (config, systemd unit, logrotate).
+- Installs the dedicated nginx instance (systemd unit, logrotate, renewal
+  hook).
 - Whitelists the instance for systemd control.
-- Idempotent: regenerates all DB-tracked vhosts on re-enable and starts the
-  instance.
+- Idempotent: sends every DB-tracked host and access list to madmind on
+  re-enable (sync.apply), which writes the configuration and starts the
+  instance. On a first activation madmind may not write it yet (its sandbox
+  sees /etc/nginx-revproxy once restarted with MADMIN): on_startup applies it.
 Note: firewall rules (80/443) are applied by router.py at import time.
 """
 import asyncio
@@ -39,9 +42,9 @@ async def run():
 
     svc.clear_sentinel()
 
-    # 3) Dedicated nginx instance: directories, nginx.conf, ACME vhost,
-    #    systemd unit (enabled at boot), logrotate policy and certbot
-    #    deploy hook (reloads the instance after every renewal)
+    # 3) Dedicated nginx instance: directories, systemd unit (enabled at
+    #    boot), logrotate policy and certbot deploy hook (reloads the
+    #    instance after every renewal)
     try:
         await asyncio.to_thread(svc.install_instance)
     except Exception as e:
@@ -57,12 +60,15 @@ async def run():
     # 5) Ports 80/443: hooks/firewall_ir.py, part of the ruleset while the
     #    module is active
 
-    # 6) Render every DB-tracked vhost/ACL (re-enable case) and start the instance
-    async with async_session_maker() as session:
-        ok, msg = await svc.sync_all(session)
+    # 6) Every DB-tracked vhost/ACL (re-enable case) through madmind, instance started
+    from modules.reverseproxy import sync
+    try:
+        async with async_session_maker() as session:
+            ok, msg = sync.message(await sync.apply(session))
+    except sync.ProxySyncError as e:
+        ok, msg = False, f"madmind: {e}"
     if not ok:
-        logger.error("Reverse Proxy post-install: %s", msg)
-        return False
+        logger.warning("Reverse Proxy post-install: %s (applied again at startup)", msg)
 
     logger.info("Reverse Proxy post-install: complete (%s)", msg)
     return True

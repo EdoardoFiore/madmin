@@ -124,6 +124,9 @@ class MockMadmindClient(MadmindClient):
         # DHCP: the last dhcp_apply, Kea running or not
         self.dhcp: Optional[dict] = None
         self.dhcp_up = False
+        # Reverse proxy: the last proxy_apply, nginx-revproxy running or not
+        self.proxy: Optional[dict] = None
+        self.proxy_up = False
 
     def _end(self, outcome: str, reason: str) -> None:
         import time
@@ -276,6 +279,19 @@ class MockMadmindClient(MadmindClient):
             return {"active": self.dhcp_up, "state": "active" if self.dhcp_up else "inactive"}
         if method == "dhcp_leases":
             return {"leases": []}
+        if method == "proxy_apply":
+            import copy
+            spec = copy.deepcopy(params or {})
+            old, self.proxy = self.proxy, spec
+            changed = [] if old == spec else ["nginx.conf"]
+            was = self.proxy_up
+            self.proxy_up = bool(spec.get("running"))
+            return {"changed": changed, "started": self.proxy_up and not was, "stopped": was and not self.proxy_up,
+                    "reloaded": self.proxy_up and was and bool(changed), "without_certificate": []}
+        if method == "proxy_check":
+            return {"errors": []}
+        if method == "proxy_status":
+            return {"active": self.proxy_up, "state": "active" if self.proxy_up else "inactive"}
         if method == "firewall_status":
             return {"loaded": False, "managed": False, "applied_at": None, "repairs": 0, "last_error": None,
                     "pending_until": self.pending_until, "last_commit": self.last_commit}

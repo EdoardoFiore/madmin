@@ -1,14 +1,18 @@
 """
 Reverse Proxy Module - Service Layer
 
-Renders nginx configs from DB state into a dedicated nginx instance
-(nginx-revproxy.service, separate from the dashboard nginx),
-manages access lists (htpasswd + IP rules), and drives certbot for Let's Encrypt.
+The dedicated nginx instance (nginx-revproxy.service, separate from the
+dashboard nginx): its systemd unit, log rotation and certbot deploy hook,
+the port preflight, certbot for Let's Encrypt, log viewing and the checks of
+the API's values. Its configuration (nginx.conf, vhosts, access list
+snippets, htpasswd files) is written by madmind from the database (sync.py,
+MADMIN 2.25.0); the backend writes none of it and runs no nginx command.
 """
 import asyncio
 import os
 import re
 import gzip
+import unicodedata
 import shutil
 import subprocess
 import logging
@@ -23,13 +27,6 @@ from cryptography import x509
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
-
-from .models import (
-    RevproxyHost, RevproxyHostDomain,
-    RevproxyAccessList, RevproxyAccessListAuth, RevproxyAccessListRule,
-    RevproxyCertificate,
-)
 from core.fsutil import atomic_write
 from core.timeutil import as_utc, utcnow
 
@@ -104,6 +101,10 @@ _BLOCKED_NGINX_PREFIXES = ("perl", "js_", "lua_", "proxy_store", "fastcgi_store"
 _BLOCKED_NGINX_SUFFIXES = ("_by_lua", "_by_lua_block", "_by_lua_file", "_file", "_path",
                            "_log", "_certificate", "_certificate_key")
 _NGINX_NAME_RE = re.compile(r'[a-zA-Z_][a-zA-Z0-9_]*')
+# The characters nginx separates words with
+NGINX_SPACE = " \t\r\n"
+# Longest custom configuration of a host, in bytes (madmind-api revproxy MAX_CUSTOM)
+MAX_CUSTOM_CONFIG = 65536
 
 
 def _nginx_tokens(snippet: str):
@@ -114,7 +115,7 @@ def _nginx_tokens(snippet: str):
     i, n = 0, len(snippet)
     while i < n:
         c = snippet[i]
-        if c.isspace():
+        if c in NGINX_SPACE:
             i += 1
         elif c == '#':
             while i < n and snippet[i] != '\n':
@@ -136,7 +137,7 @@ def _nginx_tokens(snippet: str):
             i = j + 1
         else:
             j, buf = i, []
-            while j < n and not snippet[j].isspace() and snippet[j] not in ';{}':
+            while j < n and snippet[j] not in NGINX_SPACE and snippet[j] not in ';{}':
                 if snippet[j] == '\\' and j + 1 < n:
                     buf.append(snippet[j + 1]); j += 2; continue
                 buf.append(snippet[j]); j += 1
@@ -152,8 +153,13 @@ def validate_custom_nginx_config(snippet: str) -> None:
     are refused wherever they appear (also nested, quoted or escaped)."""
     if not snippet:
         return
-    if '\x00' in snippet:
-        raise ValueError("Carattere NUL non ammesso nella configurazione nginx")
+    if len(snippet.encode()) > MAX_CUSTOM_CONFIG:
+        raise ValueError("Configurazione nginx personalizzata troppo lunga")
+    # Whitespace nginx does not split on and control characters would make
+    # nginx read other words than this check (madmind refuses them as well)
+    for c in snippet:
+        if c not in NGINX_SPACE and (c.isspace() or unicodedata.category(c) == "Cc"):
+            raise ValueError(f"Carattere U+{ord(c):04X} non ammesso nella configurazione nginx")
     depth = 0
     expect_name = True
     for kind, value in _nginx_tokens(snippet):
@@ -174,9 +180,9 @@ def validate_custom_nginx_config(snippet: str) -> None:
             expect_name = True
         elif expect_name:
             expect_name = False
-            name = value.lower()
-            if not _NGINX_NAME_RE.fullmatch(name):
+            if not _NGINX_NAME_RE.fullmatch(value):
                 raise ValueError(f"Nome di direttiva non valido: {value[:40]!r}")
+            name = value.lower()
             if (name in _BLOCKED_NGINX_DIRECTIVES
                     or name.startswith(_BLOCKED_NGINX_PREFIXES)
                     or name.endswith(_BLOCKED_NGINX_SUFFIXES)):
@@ -385,78 +391,6 @@ async def preflight_check(session: AsyncSession) -> Dict[str, Any]:
     return {"ok": len(conflicts) == 0, "conflicts": conflicts, "warnings": warnings}
 
 
-# ============================================================================
-# Rendering
-# ============================================================================
-
-def _serialize_acl(acl: Optional[RevproxyAccessList]) -> Optional[Dict[str, Any]]:
-    if acl is None:
-        return None
-    return {
-        "id": str(acl.id),
-        # Also for rows the API validators never saw (backup restore): only
-        # word characters, space, '.', '@' and '-' reach the nginx snippet
-        "name": re.sub(r'[^\w .@-]', '_', acl.name or '')[:100],
-        "satisfy_any": acl.satisfy_any,
-        "pass_auth_to_upstream": acl.pass_auth_to_upstream,
-        "auths": [{"id": str(a.id), "username": a.username} for a in acl.auths],
-        "rules": sorted(
-            [{"action": r.action, "subject": r.subject, "order": r.order} for r in acl.rules],
-            key=lambda r: r["order"],
-        ),
-    }
-
-
-def render_host_vhost(
-    host: RevproxyHost,
-    domains: List[RevproxyHostDomain],
-    acl: Optional[RevproxyAccessList],
-    cert: Optional[RevproxyCertificate],
-) -> str:
-    """Render the full :80 (+ :443 if cert) vhost for a host."""
-    host_view = {
-        "id": str(host.id),
-        "name": host.name,
-        "forward_scheme": host.forward_scheme,
-        "forward_host": host.forward_host,
-        "forward_port": host.forward_port,
-        "force_https": host.force_https,
-        "http2_support": host.http2_support,
-        "block_exploits": host.block_exploits,
-        "caching_enabled": host.caching_enabled,
-        "websockets_support": host.websockets_support,
-        "custom_nginx_config": safe_custom_nginx_config(host.custom_nginx_config, host.name),
-    }
-
-    proxy_block = _jinja.get_template("proxy_block.conf.j2").render(
-        host=host_view,
-        acl=_serialize_acl(acl),
-        acl_snippet=str(_acl_snippet_path(acl.id)) if acl else None,
-    )
-    return _jinja.get_template("proxy_host.conf.j2").render(
-        host=host_view,
-        domains=[d.domain for d in domains],
-        cert=(
-            {"cert_path": cert.cert_path, "key_path": cert.key_path}
-            if cert and cert.cert_path
-            else None
-        ),
-        proxy_block=proxy_block,
-        logs={k: str(host_log_path(host.id, k)) for k in LOG_TYPES},
-    )
-
-
-def render_access_list_snippet(acl: RevproxyAccessList) -> str:
-    return _jinja.get_template("access_list.conf.j2").render(
-        acl=_serialize_acl(acl),
-        htpasswd=str(_htpasswd_path(acl.id)),
-    )
-
-
-def render_acme_vhost() -> str:
-    return _jinja.get_template("acme_challenge.conf.j2").render()
-
-
 def _instance_context() -> Dict[str, str]:
     return {
         "service": SERVICE_NAME,
@@ -469,12 +403,8 @@ def _instance_context() -> Dict[str, str]:
     }
 
 
-def render_nginx_conf() -> str:
-    return _jinja.get_template("nginx.conf.j2").render(**_instance_context())
-
-
 # ============================================================================
-# Dedicated nginx instance (systemd unit, main config, log rotation)
+# Dedicated nginx instance (systemd unit, log rotation, renewal hook)
 # ============================================================================
 
 def _systemctl(*args: str, timeout: int = 30) -> Tuple[bool, str]:
@@ -516,18 +446,17 @@ def render_renewal_hook() -> str:
 
 
 def install_instance() -> None:
-    """Create directories, main config, systemd unit, logrotate policy and
-    certbot deploy hook for the dedicated instance and enable it at boot.
-    Idempotent; does not start it. Runs on every startup too, so installs
+    """Create directories, systemd unit, logrotate policy and certbot deploy
+    hook for the dedicated instance and enable it at boot (its configuration
+    comes from madmind, sync.apply). Idempotent; does not start it. Runs on every startup too, so installs
     upgraded from the shared layout get their renewal hook repointed from the
     system nginx to the instance. Blocking (systemctl): call it from a thread."""
     for d in (NGINX_DIR, SITES_DIR, SNIPPETS_DIR, HTPASSWD_DIR,
               NGINX_LOG_DIR, NGINX_TEMP_DIR, ACME_WEBROOT, SENTINEL_DIR):
         d.mkdir(parents=True, exist_ok=True)
+    # madmind writes the files 0644: this directory keeps the hashes from
+    # anyone but root and nginx's workers
     _restrict_to_nginx(HTPASSWD_DIR, 0o750)
-
-    _write_if_changed(NGINX_CONF, render_nginx_conf())
-    _write_if_changed(SITES_DIR / ACME_FILE, render_acme_vhost())
 
     ctx = _instance_context()
     _write_if_changed(LOGROTATE_FILE, _jinja.get_template("logrotate.j2").render(**ctx))
@@ -556,7 +485,7 @@ def uninstall_instance() -> None:
 def migrate_legacy_layout() -> bool:
     """Remove vhosts/snippets left in the system nginx by the pre-instance
     layout and reload it so ports 80/443 are freed. Returns True if anything
-    was removed. Configs are regenerated from the DB by sync_all().
+    was removed. Configs are regenerated from the DB by sync.apply().
     Blocking (nginx -t, systemctl): call it from a thread."""
     removed = False
     for d in LEGACY_SITES_DIRS:
@@ -585,230 +514,6 @@ def migrate_legacy_layout() -> bool:
     return removed
 
 
-def is_active() -> bool:
-    ok, _ = _systemctl("is-active", "--quiet", f"{SERVICE_NAME}.service")
-    return ok
-
-
-# ============================================================================
-# nginx control (dedicated instance only)
-# ============================================================================
-
-def nginx_test() -> Tuple[bool, str]:
-    try:
-        r = subprocess.run(
-            [NGINX_BIN, "-t", "-c", str(NGINX_CONF)],
-            capture_output=True, text=True, timeout=10,
-        )
-        if r.returncode == 0:
-            return True, r.stderr.strip() or "ok"
-        return False, (r.stderr or r.stdout).strip()
-    except Exception as e:
-        return False, str(e)
-
-
-def nginx_reload() -> Tuple[bool, str]:
-    """Test the config, then reload the instance (or start it if it is down).
-    Blocking: from async code call it through asyncio.to_thread."""
-    ok, msg = nginx_test()
-    if not ok:
-        return False, f"nginx -t failed: {msg}"
-    action = "reload" if is_active() else "start"
-    ok, msg = _systemctl(action, f"{SERVICE_NAME}.service", timeout=60)
-    if ok:
-        return True, "reloaded" if action == "reload" else "started"
-    return False, msg
-
-
-# ============================================================================
-# Host apply / remove
-# ============================================================================
-
-def _host_conf_path(host_id) -> Path:
-    return SITES_DIR / f"{PROXY_FILE_PREFIX}{host_id}.conf"
-
-
-async def _load_host_full(session: AsyncSession, host_id) -> Optional[RevproxyHost]:
-    result = await session.execute(
-        select(RevproxyHost)
-        .where(RevproxyHost.id == host_id)
-        .options(
-            selectinload(RevproxyHost.domains),
-            selectinload(RevproxyHost.certificate),
-        )
-    )
-    return result.scalar_one_or_none()
-
-
-async def _load_acl_full(session: AsyncSession, acl_id) -> Optional[RevproxyAccessList]:
-    if acl_id is None:
-        return None
-    result = await session.execute(
-        select(RevproxyAccessList)
-        .where(RevproxyAccessList.id == acl_id)
-        .options(
-            selectinload(RevproxyAccessList.auths),
-            selectinload(RevproxyAccessList.rules),
-        )
-    )
-    return result.scalar_one_or_none()
-
-
-async def apply_host(session: AsyncSession, host_id) -> Tuple[bool, str]:
-    """Render and install the vhost for a host; reload nginx."""
-    host = await _load_host_full(session, host_id)
-    if host is None:
-        return False, "Host non trovato"
-
-    if not host.enabled:
-        # Treat disabled as remove
-        return await remove_host(host.id)
-
-    acl = await _load_acl_full(session, host.access_list_id)
-    config = render_host_vhost(host, host.domains, acl, host.certificate)
-
-    path = _host_conf_path(host.id)
-    SITES_DIR.mkdir(parents=True, exist_ok=True)
-
-    # Snapshot the current on-disk vhost so a config that fails `nginx -t`
-    # (e.g. an invalid custom_nginx_config snippet) can be reverted without
-    # taking a previously-working host offline.
-    prev_config = path.read_text() if path.exists() else None
-
-    atomic_write(path, config)
-
-    ok, msg = await asyncio.to_thread(nginx_reload)
-    if not ok:
-        # `nginx -t` failed, so the broken config was never loaded (reload runs
-        # only after a passing test) — the live nginx is unchanged. Restore the
-        # on-disk file to its previous good content so it doesn't poison the next
-        # reload; if this host had no previous config, remove it entirely.
-        if prev_config is not None:
-            atomic_write(path, prev_config)
-        else:
-            path.unlink(missing_ok=True)
-        return False, f"nginx reload fallito: {msg}"
-    return True, "applied"
-
-
-async def sync_all(session: AsyncSession) -> Tuple[bool, str]:
-    """Bring every managed file of the instance in line with the DB, then
-    reload once (or start the instance if it is down).
-
-    Writes main config, ACME vhost, enabled host vhosts, ACL snippets and
-    htpasswd files; removes vhosts/snippets/htpasswd no longer in the DB. If
-    `nginx -t` rejects the result, every touched file is restored.
-    """
-    desired: Dict[Path, str] = {
-        NGINX_CONF: render_nginx_conf(),
-        SITES_DIR / ACME_FILE: render_acme_vhost(),
-    }
-
-    acls = (await session.execute(
-        select(RevproxyAccessList).options(
-            selectinload(RevproxyAccessList.auths),
-            selectinload(RevproxyAccessList.rules),
-        )
-    )).scalars().all()
-    acl_by_id = {acl.id: acl for acl in acls}
-    for acl in acls:
-        desired[_acl_snippet_path(acl.id)] = render_access_list_snippet(acl)
-        desired[_htpasswd_path(acl.id)] = _htpasswd_content(
-            [(a.username, a.password_hash) for a in acl.auths]
-        )
-
-    hosts = (await session.execute(
-        select(RevproxyHost)
-        .where(RevproxyHost.enabled == True)  # noqa: E712
-        .options(
-            selectinload(RevproxyHost.domains),
-            selectinload(RevproxyHost.certificate),
-        )
-    )).scalars().all()
-    for host in hosts:
-        acl = acl_by_id.get(host.access_list_id)
-        desired[_host_conf_path(host.id)] = render_host_vhost(
-            host, host.domains, acl, host.certificate
-        )
-
-    return await asyncio.to_thread(_sync_files, desired)
-
-
-def _write_managed(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.parent == HTPASSWD_DIR:
-        atomic_write(path, content, mode=0o640)
-        _restrict_to_nginx(path, 0o640)
-    else:
-        atomic_write(path, content)
-
-
-def _sync_files(desired: Dict[Path, str]) -> Tuple[bool, str]:
-    """File side of sync_all(): write/remove, reload, roll back on failure."""
-    managed = [f for f in SITES_DIR.glob(f"{PROXY_FILE_PREFIX}*.conf")]
-    managed += list(SNIPPETS_DIR.glob("acl-*.conf"))
-    managed += [f for f in HTPASSWD_DIR.iterdir() if f.is_file()] if HTPASSWD_DIR.exists() else []
-
-    previous: Dict[Path, Optional[str]] = {}
-    for path in managed:
-        if path not in desired:
-            previous[path] = path.read_text()
-            path.unlink()
-    for path, content in desired.items():
-        current = path.read_text() if path.exists() else None
-        if current != content:
-            previous[path] = current
-            _write_managed(path, content)
-        elif path.parent == HTPASSWD_DIR:
-            # Files written 0644 by the earlier layout get tightened too
-            _restrict_to_nginx(path, 0o640)
-
-    if not previous and is_active():
-        return True, "up to date"
-
-    ok, msg = nginx_reload()
-    if not ok:
-        for path, content in previous.items():
-            if content is None:
-                path.unlink(missing_ok=True)
-            else:
-                _write_managed(path, content)
-        return False, f"nginx reload fallito: {msg}"
-    return True, f"{len(previous)} file aggiornati, {msg}"
-
-
-async def remove_host(host_id) -> Tuple[bool, str]:
-    _host_conf_path(host_id).unlink(missing_ok=True)
-    ok, msg = await asyncio.to_thread(nginx_reload)
-    if not ok:
-        return False, f"nginx reload fallito: {msg}"
-    return True, "removed"
-
-
-# ============================================================================
-# Access list apply / remove
-# ============================================================================
-
-def _acl_snippet_path(acl_id) -> Path:
-    return SNIPPETS_DIR / f"acl-{acl_id}.conf"
-
-
-def _htpasswd_path(acl_id) -> Path:
-    return HTPASSWD_DIR / f"{acl_id}"
-
-
-def _htpasswd_content(users: List[Tuple[str, str]]) -> str:
-    # A row that did not come through the API must not add lines either
-    lines = [f"{u}:{h}" for u, h in users if not any(c in u + h for c in ":\r\n")]
-    return "\n".join(lines) + ("\n" if lines else "")
-
-
-def write_htpasswd(acl_id, users: List[Tuple[str, str]]) -> None:
-    """Write the htpasswd file. `users` = [(username, bcrypt_hash), ...]."""
-    HTPASSWD_DIR.mkdir(parents=True, exist_ok=True)
-    _write_managed(_htpasswd_path(acl_id), _htpasswd_content(users))
-
-
 def hash_password(plain: str) -> str:
     """
     bcrypt hash for nginx auth_basic ($2b$, accepted by libxcrypt). Computed
@@ -818,47 +523,6 @@ def hash_password(plain: str) -> str:
     import bcrypt
     from core.auth.service import bcrypt_input
     return bcrypt.hashpw(bcrypt_input(plain), bcrypt.gensalt()).decode()
-
-
-async def apply_access_list(session: AsyncSession, acl_id) -> Tuple[bool, str]:
-    acl = await _load_acl_full(session, acl_id)
-    if acl is None:
-        return False, "Access list non trovata"
-
-    SNIPPETS_DIR.mkdir(parents=True, exist_ok=True)
-    snippet = render_access_list_snippet(acl)
-    atomic_write(_acl_snippet_path(acl.id), snippet)
-
-    users = [(a.username, a.password_hash) for a in acl.auths]
-    write_htpasswd(acl.id, users)
-
-    # Reapply hosts that use this acl (so any toggle change is reflected)
-    result = await session.execute(
-        select(RevproxyHost.id).where(RevproxyHost.access_list_id == acl.id)
-    )
-    affected = [row[0] for row in result.all()]
-    for hid in affected:
-        ok, msg = await apply_host(session, hid)
-        if not ok:
-            return False, f"apply_host({hid}) fallito: {msg}"
-
-    if not affected:
-        ok, msg = await asyncio.to_thread(nginx_reload)
-        if not ok:
-            return False, msg
-    return True, "applied"
-
-
-async def remove_access_list(session: AsyncSession, acl_id) -> Tuple[bool, str]:
-    for p in (_acl_snippet_path(acl_id), _htpasswd_path(acl_id)):
-        try:
-            p.unlink()
-        except FileNotFoundError:
-            pass
-
-    # Reapply hosts that had it assigned (their access_list_id will be None now)
-    # Caller is responsible for clearing FK before calling.
-    return await asyncio.to_thread(nginx_reload)
 
 
 # ============================================================================

@@ -11,6 +11,7 @@ mod firewall;
 mod ipsec;
 mod nl;
 mod ovpn;
+mod revproxy;
 mod server;
 mod sessions;
 mod shadow;
@@ -190,7 +191,11 @@ async fn serve(args: Args) -> Result<()> {
             watcher.watch().await;
         }
     });
-    let services = server::Services { wg, ipsec, ovpn, dns, dhcp };
+    // Reverse proxy: the last set of nginx-revproxy again
+    let proxy = Arc::new(revproxy::Revproxy::new(PathBuf::from(revproxy::STATE_PATH), revproxy::Paths::default()));
+    let boot = proxy.clone();
+    tokio::spawn(async move { boot.start().await });
+    let services = server::Services { wg, ipsec, ovpn, dns, dhcp, proxy };
     let server = server::Server::bind(&args.socket, args.access, fw.clone(), services)?;
     let repairs = fw.clone();
     tokio::spawn(async move {

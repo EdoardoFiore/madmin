@@ -3,10 +3,11 @@ Reverse Proxy on_startup hook.
 
 Desired-state reconciliation for the dedicated nginx instance:
 - migrates installs that still have vhosts in the system nginx (shared layout
-  used before the dedicated instance) and installs the instance;
-- re-renders every managed file that no longer matches the DB/templates;
-- starts the instance if it is down, otherwise reloads it only if something
-  changed.
+  used before the dedicated instance) and installs the instance (unit,
+  logrotate, renewal hook);
+- sends the configuration of the database to madmind (sync.apply), which
+  rewrites what changed and starts or reloads the instance (stops it while
+  the module is blocked by a port conflict).
 """
 import asyncio
 import logging
@@ -17,11 +18,13 @@ logger = logging.getLogger("hook_on_startup")
 
 async def run(session: AsyncSession):
     from modules.reverseproxy import service as svc
+    from modules.reverseproxy import sync
     from core.services.service import SystemdService
 
     blocked, reason = svc.is_blocked()
     if blocked:
-        logger.info("Reverse Proxy on_startup: module blocked (%s), skipping", reason)
+        logger.info("Reverse Proxy on_startup: module blocked (%s), instance kept stopped", reason)
+        await _apply(sync, session)
         return
 
     unit = f"{svc.SERVICE_NAME}.service"
@@ -36,8 +39,17 @@ async def run(session: AsyncSession):
         logger.error("Reverse Proxy on_startup: instance setup failed: %s", e)
         return
 
-    ok, msg = await svc.sync_all(session)
+    await _apply(sync, session)
+
+
+async def _apply(sync, session: AsyncSession) -> None:
+    try:
+        reply = await sync.apply(session)
+    except sync.ProxySyncError as e:
+        logger.error("Reverse Proxy on_startup: madmind: %s", e)
+        return
+    ok, msg = sync.message(reply)
     if ok:
         logger.info("Reverse Proxy on_startup: %s", msg)
     else:
-        logger.error("Reverse Proxy on_startup: sync failed: %s", msg)
+        logger.error("Reverse Proxy on_startup: %s", msg)

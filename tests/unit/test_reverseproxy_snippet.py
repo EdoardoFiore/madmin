@@ -1,4 +1,5 @@
-"""Regression tests for the custom nginx snippet check (1.5.3)."""
+"""Regression tests for the custom nginx snippet check (1.5.3; 2.25.0: the
+same rules as madmind's, madmind-api revproxy.rs check_custom)."""
 import pytest
 
 from modules.reverseproxy.service import validate_custom_nginx_config, safe_custom_nginx_config
@@ -32,6 +33,11 @@ REFUSED = [
     "content_by_lua_block { os.execute('id') }",
     "js_content x.y;",
     "a\x00b;",
+    "Proxy_Pass http://x;",                       # names compared lowercased
+    "add_header\u00a0A b;",                       # whitespace nginx does not split on
+    "add_header A\x0bb;",
+    "\u212aeepalive_timeout 5;",                  # lowercases to ASCII, not ASCII itself
+    "add_header A b;\n" * 5000,                  # too long
 ]
 
 
