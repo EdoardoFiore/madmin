@@ -8,6 +8,22 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.25.0] - 2026-12-08
+
+### Changed
+- Reverse proxy (module 1.5.0): the configuration of the dedicated nginx instance is written by madmind. madmind gets the desired set (`proxy_apply`: proxy hosts with domains, upstream, options, access list, certificate yes/no and custom directives; access lists with bcrypt users and allow/deny rules) and writes `nginx.conf`, the ACME catch-all, one vhost per host, one snippet and one htpasswd file per access list under `/etc/nginx-revproxy`. The backend no longer renders nginx files nor runs `nginx -t` or reload.
+- Before the files nginx reads are replaced, the same set is checked with `nginx -t` on a copy, run in a transient unit (`systemd-run`) with the network nginx needs to resolve upstream names; then the instance is started, reloaded or stopped, and the previous files are put back when nginx does not take the new ones.
+- A host change nginx would refuse (unknown directive, upstream name that does not resolve) is refused before it is saved, with the file and line of the error; before, the row was rolled back only after rendering on disk.
+- Certificate paths are derived by madmind (certbot's `madmin-<id>` lineage): a host whose certificate files are missing (e.g. after a restore on another machine) is served over HTTP only instead of making nginx refuse every host.
+- Restored or older rows are checked again in Python and in madmind: a bad domain, user or rule is left out and logged; a host whose access list cannot be used is not served (never without the protection it was given).
+- Custom nginx configuration: the same check in Python and in madmind; whitespace nginx does not split on and control characters are refused, and a directive name must be ASCII before it is compared.
+- IPv6 upstream addresses are written in brackets (`proxy_pass http://[fd00::5]:8080`); HTTP/2 uses the `http2 on` directive.
+- The instance comes back at boot from madmind's own copy (`/var/lib/madmind/revproxy.json`). Unit, logrotate, renewal hook and certbot stay in the backend.
+- madmind unit: `ReadWritePaths=-/etc/nginx-revproxy`.
+
+### Tests
+- madmind: values, custom directive check (same cases as the backend's), whole-set check, rendering (TLS, redirect, IPv6 upstream, access list snippet, htpasswd), nginx errors, the instance following the set (start, no-op, reload, refused by `nginx -t` with nothing installed, missing certificate, reload refused with the files restored, files removed, stop). Unit: values as madmind checks them, access lists and hosts built from the rows, bad rows left out or refused, mock round trip, more refused snippets. e2e: a host behind an access list (401, 200 with credentials), files and modes, changes refused by `nginx -t` before the commit, a custom header served after the reload, the instance started again by madmind, files removed with host and list.
+
 ## [2.24.0] - 2026-12-07
 
 ### Changed
