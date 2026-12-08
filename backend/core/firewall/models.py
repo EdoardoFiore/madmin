@@ -4,7 +4,7 @@ MADMIN Firewall Models
 Database models for machine firewall rules and module chain registration.
 """
 from sqlmodel import SQLModel, Field
-from sqlalchemy import Column, BigInteger, UniqueConstraint
+from sqlalchemy import Column, BigInteger, DateTime, UniqueConstraint
 from pydantic import field_validator
 from typing import Optional, List
 from datetime import datetime
@@ -99,6 +99,16 @@ class MachineFirewallRule(SQLModel, table=True):
     # Blocked packets log (2.29.0, DROP/REJECT in filter only): a rate-limited
     # `log group` copy of the rule's match goes before it (core.firewall.blocked)
     log_blocked: bool = Field(default=False)
+
+    # Traffic log (2.30.0, filter ACCEPT and nat DNAT): the connections this
+    # rule lets in carry `traffic_id` in ct mark bits 0x0000ffff and are
+    # recorded when they end (core.traffic). The id is given once, at apply.
+    log_traffic: bool = Field(default=False)
+    traffic_id: Optional[int] = Field(default=None)
+    # The log turns itself off at this time (set from `log_traffic_hours`,
+    # at most a day: a broad rule logs a lot); None = no end
+    log_traffic_until: Optional[datetime] = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
 
     # Metadata
     comment: Optional[str] = Field(default=None, max_length=255)
@@ -475,6 +485,9 @@ class MachineFirewallRuleCreate(_FirewallRuleValidators):
     policy_nat: bool = False
     hairpin: bool = False
     log_blocked: bool = False
+    log_traffic: bool = False
+    # 1-24: the traffic log turns itself off after that many hours
+    log_traffic_hours: Optional[int] = Field(default=None, ge=1, le=24)
     # Object/group references (multi-select, OR semantics). When non-empty for a
     # direction they take precedence over the literal source/destination field.
     source_refs: Optional[List[RuleAddressRef]] = None
@@ -509,6 +522,9 @@ class MachineFirewallRuleUpdate(_FirewallRuleValidators):
     policy_nat: Optional[bool] = None
     hairpin: Optional[bool] = None
     log_blocked: Optional[bool] = None
+    log_traffic: Optional[bool] = None
+    # 1-24 hours from now; null = no end (only read when sent)
+    log_traffic_hours: Optional[int] = Field(default=None, ge=1, le=24)
     source_refs: Optional[List[RuleAddressRef]] = None
     destination_refs: Optional[List[RuleAddressRef]] = None
 
@@ -558,6 +574,8 @@ class MachineFirewallRuleResponse(SQLModel):
     policy_nat: bool = False  # forward policy owns an outbound MASQUERADE companion
     hairpin: bool = False  # DNAT is reachable from the LAN via the WAN IP (NAT reflection)
     log_blocked: bool = False  # DROP/REJECT: packets logged (Logs > Bloccati)
+    log_traffic: bool = False  # ACCEPT/DNAT: connections logged when they end (Logs > Traffico)
+    log_traffic_until: Optional[datetime] = None  # the log turns itself off then
     auto_generated: bool = False  # synthetic read-only row (e.g. DNAT/NAT companion)
     # filter, nat/POSTROUTING and nat/PREROUTING rules: 1-based position in
     # evaluation order within the chain (FORWARD: groups in section order),

@@ -356,3 +356,44 @@ export function portForwardWarnings(r) {
     }
     return html;
 }
+
+// --- Traffic log end (2.30.0) ---------------------------------------------------
+
+const TRAFFIC_LOG_HOURS = [1, 4, 8, 24];
+
+/**
+ * When the traffic log turns itself off. Shown with the log switch on; a
+ * rule that logs everything (no port, no destination) gets 24 h proposed.
+ * 'keep' = the end already set.
+ */
+export function trafficEndHtml(id, rule) {
+    const until = rule?.log_traffic_until ? new Date(rule.log_traffic_until) : null;
+    const keep = until && until > new Date()
+        ? `<option value="keep" selected>${t('firewall.editor.logTrafficUntil', { time: escapeHtml(until.toLocaleString()) })}</option>`
+        : '';
+    return `
+        <div class="d-flex align-items-center gap-2 mt-2 d-none" id="${id}-wrap">
+            <span class="small text-muted text-nowrap">${t('firewall.editor.logTrafficOff')}</span>
+            <select class="form-select form-select-sm w-auto" id="${id}" data-keep="${keep ? '1' : ''}">
+                ${keep}
+                <option value="" ${keep ? '' : 'selected'}>${t('firewall.editor.logTrafficNever')}</option>
+                ${TRAFFIC_LOG_HOURS.map(h => `<option value="${h}">${t('firewall.editor.logTrafficHours', { hours: h })}</option>`).join('')}
+            </select>
+        </div>`;
+}
+
+/** Show the end select with the log on; propose 24 h once for a broad rule. */
+export function syncTrafficEnd(select, on, broad) {
+    if (!select) return;
+    select.closest(`#${select.id}-wrap`)?.classList.toggle('d-none', !on);
+    if (on && broad && !select.dataset.keep && !select.dataset.touched && !select.dataset.proposed) {
+        select.value = '24';
+        select.dataset.proposed = '1';
+    }
+}
+
+/** The payload part: nothing (keep), null (no end) or the hours. */
+export function trafficEndPayload(select, on) {
+    if (!on || !select || select.value === 'keep') return {};
+    return { log_traffic_hours: select.value ? parseInt(select.value, 10) : null };
+}

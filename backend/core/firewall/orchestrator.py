@@ -10,7 +10,7 @@ import asyncio
 import ipaddress
 import logging
 from typing import List, Dict, Optional, Tuple
-from datetime import datetime
+from datetime import datetime, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, delete, or_, func
 import uuid
@@ -233,6 +233,11 @@ def section_rank(key: Tuple[str, str]) -> int:
     """Specificity of a pair: both interfaces 0, one 1, none 2."""
     return 2 - sum(1 for side in key if side)
 
+
+def _log_until(rule_data: Dict):
+    """When a traffic log asked for `log_traffic_hours` (1-24) turns itself off."""
+    hours = rule_data.get("log_traffic_hours")
+    return utcnow() + timedelta(hours=int(hours)) if hours else None
 
 class FirewallOrchestrator:
     """
@@ -580,6 +585,8 @@ class FirewallOrchestrator:
             # hairpin=False regardless of what the client sent.
             hairpin=rule_data.get("hairpin", False),
             log_blocked=bool(rule_data.get("log_blocked", False)),
+            log_traffic=bool(rule_data.get("log_traffic", False)),
+            log_traffic_until=_log_until(rule_data) if rule_data.get("log_traffic") else None,
         )
         
         session.add(rule)
@@ -650,6 +657,12 @@ class FirewallOrchestrator:
                 .where(MachineFirewallRule.id != rule.id)
             )).scalar()
             rule.order = (last if last is not None else -1) + 1
+
+        # Traffic log end: from the hours sent; gone with the log
+        if "log_traffic_hours" in rule_data:
+            rule.log_traffic_until = _log_until(rule_data)
+        if not rule.log_traffic:
+            rule.log_traffic_until = None
 
         rule.updated_at = utcnow()
         session.add(rule)
@@ -1043,6 +1056,9 @@ class FirewallOrchestrator:
         pools = (await session.execute(select(NatPool))).scalars().all()
         await asyncio.to_thread(natpool.reconcile, list(pools))
         await self.sync_forward_sections(session)
+        # traffic log: every logging rule has its mark before the ruleset is built
+        from core.traffic.service import ensure_traffic_ids
+        await ensure_traffic_ids(session)
         return await nft_engine.apply(session, self, confirm=confirm)
 
     async def snapshot_counters(self, session: AsyncSession, zero_baseline: bool = False) -> None:

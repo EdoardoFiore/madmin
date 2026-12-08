@@ -34,6 +34,22 @@ class SystemStatsHistory(SQLModel, table=True):
     disk_total: int = Field(default=0, sa_column=Column(BigInteger))
 
 
+class FirewallStatsHistory(SQLModel, table=True):
+    """
+    Firewall activity for the dashboard, one row every 60 s (kept 24 h):
+    connections tracked by the kernel, connections the traffic log stored
+    and packets the blocked log stored since the previous row.
+    """
+    __tablename__ = "firewall_stats_history"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    timestamp: datetime = Field(default_factory=utcnow, index=True)
+    sessions: int = Field(default=0)
+    sessions_max: int = Field(default=0)
+    logged: int = Field(default=0)
+    blocked: int = Field(default=0)
+
+
 class NetworkTrafficHistory(SQLModel, table=True):
     """
     Historical network traffic per interface for dashboard graphs.

@@ -26,6 +26,30 @@ html {
     font-size: 1.25rem;
 }
 
+/* Logo and name centred in the sidebar, no link underline */
+#navbar-brand-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+}
+
+#navbar-brand-link:hover,
+#navbar-brand-link:focus {
+    text-decoration: none;
+}
+
+/* Tabler's sidebar brand is `justify-content: space-between` (one child:
+   left-aligned) under a more specific selector: the id wins */
+@media (min-width: 992px) {
+    #sidebar .navbar-brand {
+        display: flex;
+        width: 100%;
+        justify-content: center;
+        text-align: center;
+    }
+}
+
 .navbar-vertical .nav-link {
     border-radius: 0.375rem;
     margin: 0.125rem 0.5rem;

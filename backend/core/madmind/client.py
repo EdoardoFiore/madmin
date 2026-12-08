@@ -216,6 +216,8 @@ class MockMadmindClient(MadmindClient):
         self.events: list[dict] = []
         # Blocked packets madmind would have read from NFLOG (blocked_read)
         self.blocked: list[dict] = []
+        # Connections madmind would have recorded when they ended (traffic_read)
+        self.traffic: list[dict] = []
 
     def mock_event(self, kind: str, message: str, *, category: str = "system", level: str = "info",
                    module: Optional[str] = None, obj: Optional[str] = None, data: Optional[dict] = None) -> None:
@@ -234,6 +236,19 @@ class MockMadmindClient(MadmindClient):
             if v is not None:
                 p[k] = v
         self.blocked.append(p)
+
+    def mock_traffic(self, rule: int, src: str, dst: str, *, proto: int = 6, sport: Optional[int] = None,
+                     dport: Optional[int] = None, snat: Optional[str] = None, dnat: Optional[str] = None,
+                     bytes_out: int = 0, bytes_in: int = 0, seconds: float = 1.0) -> None:
+        import time
+        end = int(time.time() * 1000)
+        r = {"seq": len(self.traffic) + 1, "start": end - int(seconds * 1000), "end": end, "rule": rule,
+             "proto": proto, "src": src, "dst": dst, "packets_out": 1, "bytes_out": bytes_out, "packets_in": 1,
+             "bytes_in": bytes_in, "replied": True, "offloaded": False}
+        for k, v in (("sport", sport), ("dport", dport), ("snat", snat), ("dnat", dnat)):
+            if v is not None:
+                r[k] = v
+        self.traffic.append(r)
 
     def _end(self, outcome: str, reason: str) -> None:
         import time
@@ -262,6 +277,13 @@ class MockMadmindClient(MadmindClient):
             new = [e for e in self.events if e["seq"] > after][:int(p.get("max") or 1000)]
             return {"boot": MOCK_BOOT, "events": new, "next": new[-1]["seq"] if new else min(after, len(self.events)),
                     "lost": 0}
+        if method == "traffic_read":
+            p = params or {}
+            after = int(p.get("after") or 0) if p.get("boot") == MOCK_BOOT else 0
+            new = [x for x in self.traffic if x["seq"] > after][:int(p.get("max") or 1000)]
+            return {"boot": MOCK_BOOT, "records": new,
+                    "next": new[-1]["seq"] if new else min(after, len(self.traffic)), "lost": 0, "kernel_lost": 0,
+                    "accounting": True, "timestamps": True}
         if method == "blocked_read":
             p = params or {}
             after = int(p.get("after") or 0) if p.get("boot") == MOCK_BOOT else 0

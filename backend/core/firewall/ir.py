@@ -460,6 +460,16 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
             return [converted[r.id]]
         return [blocked.log_rule(f"ID_{r.id}", converted[r.id], blocked_settings), converted[r.id]]
 
+    # Traffic log: the connections a logging rule lets in carry its traffic id
+    # in the ct mark (set before a policy's NAT mark: shadow reads the rule
+    # right before an ACCEPT as its NAT mark)
+    from core.traffic import service as traffic
+
+    def marked(r, match: Optional[dict] = None) -> List[dict]:
+        if not traffic.applies(r):
+            return []
+        return [traffic.mark_rule(r.traffic_id, match if match is not None else converted[r.id])]
+
     def of(table: str, chain: str):
         return [r for r in rules if r.table_name == table and r.chain == chain]
 
@@ -511,13 +521,15 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
         eff = eff_map.get(r.id)
         if eff and eff[0] is not None:
             fields["source"] = eff[0]
-        input_rules += safe(lambda: rule(action={"type": "accept"}, comment=f"MADMIN_AUTO_RDR_{r.id}", **fields),
-                            f"INPUT companion of {r.id}")
-    input_rules += [x for r in of("filter", "INPUT") for x in logged(r)]
+        companion = safe(lambda: rule(action={"type": "accept"}, comment=f"MADMIN_AUTO_RDR_{r.id}", **fields),
+                         f"INPUT companion of {r.id}")
+        if companion:
+            input_rules += marked(r, companion[0]) + companion
+    input_rules += [x for r in of("filter", "INPUT") for x in marked(r) + logged(r)]
     if blocked_settings.log_input_deny:
         input_rules.append(blocked.log_rule("input", None, blocked_settings))
     input_rules.append(rule(action={"type": "drop"}, comment=surface.INPUT_DENY_COMMENT))
-    gw_excepts = [x for r in of("filter", "GW_EXCEPTIONS") for x in logged(r)]
+    gw_excepts = [x for r in of("filter", "GW_EXCEPTIONS") for x in marked(r) + logged(r)]
 
     # --- FORWARD: one subchain per interface pair, in section order ---
     forward_rows = of("filter", "FORWARD")
@@ -541,6 +553,7 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
         forward_rules.append(jump(name, in_interface=in_if or None, out_interface=out_if or None))
         body: List[dict] = []
         for r in members:
+            body += marked(r)
             if r.id in nat_marks:
                 eff = eff_map.get(r.id) or (None, None)
                 body += safe(lambda: rule(
@@ -559,8 +572,10 @@ async def build_ir(session: AsyncSession, orchestrator) -> dict:
         eff = eff_map.get(r.id)
         if eff and eff[0] is not None:
             fields["source"] = eff[0]
-        forward_rules += safe(lambda: rule(action={"type": "accept"}, comment=f"MADMIN_AUTO_DNAT_{r.id}", **fields),
-                              f"FORWARD companion of {r.id}")
+        companion = safe(lambda: rule(action={"type": "accept"}, comment=f"MADMIN_AUTO_DNAT_{r.id}", **fields),
+                         f"FORWARD companion of {r.id}")
+        if companion:
+            forward_rules += marked(r, companion[0]) + companion
 
     # --- NAT ---
     prerouting = [*module_jumps["prerouting"], *(converted[r.id] for r in of("nat", "PREROUTING"))]

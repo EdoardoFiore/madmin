@@ -465,3 +465,49 @@ async def get_system_alerts(session) -> List[dict]:
 system_service = SystemService()
 
 
+
+
+# --- Firewall activity (dashboard) ---------------------------------------------
+
+CONNTRACK_COUNT = "/proc/sys/net/netfilter/nf_conntrack_count"
+CONNTRACK_MAX = "/proc/sys/net/netfilter/nf_conntrack_max"
+
+
+def _read_int(path: str) -> Optional[int]:
+    try:
+        with open(path) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+async def save_firewall_stats(session) -> None:
+    """One row of firewall activity: tracked connections now, rows the traffic
+    and blocked logs stored since the previous call."""
+    from sqlalchemy import delete
+    from core.blocked import service as blocked
+    from core.settings.models import FirewallStatsHistory
+    from core.traffic import service as traffic
+    try:
+        session.add(FirewallStatsHistory(
+            sessions=_read_int(CONNTRACK_COUNT) or 0, sessions_max=_read_int(CONNTRACK_MAX) or 0,
+            logged=traffic.take_stored(), blocked=blocked.take_stored(),
+        ))
+        await session.execute(delete(FirewallStatsHistory).where(
+            FirewallStatsHistory.timestamp < utcnow() - timedelta(hours=24)))
+        await session.commit()
+    except Exception as e:
+        await session.rollback()
+        logger.error(f"Error saving firewall stats: {e}")
+
+
+async def get_firewall_stats_history(session, hours: int = 1) -> List[dict]:
+    from sqlalchemy import select
+    from core.settings.models import FirewallStatsHistory
+    rows = (await session.execute(
+        select(FirewallStatsHistory)
+        .where(FirewallStatsHistory.timestamp >= utcnow() - timedelta(hours=hours))
+        .order_by(FirewallStatsHistory.timestamp.asc())
+    )).scalars().all()
+    return [{"timestamp": r.timestamp.isoformat(), "sessions": r.sessions, "sessions_max": r.sessions_max,
+             "logged": r.logged, "blocked": r.blocked} for r in rows]

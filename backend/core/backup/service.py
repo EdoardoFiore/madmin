@@ -1068,6 +1068,8 @@ async def _export_firewall_rules(session: AsyncSession) -> List[dict]:
             "policy_nat": r.policy_nat,
             "hairpin": r.hairpin,
             "log_blocked": r.log_blocked,
+            "log_traffic": r.log_traffic,
+            "log_traffic_until": r.log_traffic_until.isoformat() if r.log_traffic_until else None,
             "source_refs": refs_by.get((r.id, "source"), []),
             "destination_refs": refs_by.get((r.id, "destination"), []),
         }
@@ -1532,7 +1534,7 @@ async def _import_firewall_rules(session: AsyncSession, firewall_file: Optional[
     # resolved to to_destination_object_id below, after the address catalog import.
     exclude_fields = {
         "id", "created_at", "updated_at",
-        "source_refs", "destination_refs", "to_destination_object", "nat_pool", "nat_pool_id",
+        "source_refs", "destination_refs", "to_destination_object", "nat_pool", "nat_pool_id", "traffic_id",
     }
 
     for idx, rule_dict in enumerate(rules_data):
@@ -1557,6 +1559,16 @@ async def _import_firewall_rules(session: AsyncSession, firewall_file: Optional[
                     f"non è valida nella catena {clean_data.get('chain')}."
                 )
                 clean_data[field] = None
+        # the traffic log end is a time (ISO in the archive); a bad one or one
+        # without the log is dropped, one already past is turned off by the
+        # traffic expiry loop within a minute
+        until = clean_data.pop("log_traffic_until", None)
+        if until and clean_data.get("log_traffic"):
+            try:
+                end = datetime.fromisoformat(str(until))
+                clean_data["log_traffic_until"] = end if end.tzinfo else end.replace(tzinfo=timezone.utc)
+            except ValueError:
+                pass
         rule = MachineFirewallRule(**clean_data)
 
         # Re-point an object-based DNAT target at the freshly imported object of

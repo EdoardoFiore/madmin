@@ -184,7 +184,12 @@
         "disconnected": "Disconnected",
         "unknown": "Unknown",
         "loadingError": "Error loading",
-        "errorLoadingServices": "Error loading services"
+        "errorLoadingServices": "Error loading services",
+        "fwActivity": "Firewall activity",
+        "fwSessions": "Active sessions",
+        "fwLogged": "Connections logged",
+        "fwBlocked": "Blocked packets logged",
+        "fwPerMinute": "per minute"
     },
     "users": {
         "newUser": "New User",
@@ -426,7 +431,14 @@
             "extPortRequired": "Set the external port.",
             "invalidAddr": "Invalid address: {value}. Use an IPv4 address, a CIDR subnet or a range (e.g. 10.0.0.1-10.0.0.20).",
             "logBlocked": "Log",
-            "logBlockedHint": "Log blocked packets (Logs › Blocked)"
+            "logBlockedHint": "Log blocked packets (Logs › Blocked)",
+            "logTraffic": "Log allowed traffic (Logs › Traffic)",
+            "logTrafficLabel": "Traffic log",
+            "logTrafficBroad": "With neither port nor destination every connection the rule lets through is logged (DNS, updates, browsing): many rows.",
+            "logTrafficOff": "Turn the log off",
+            "logTrafficNever": "Never (stays on)",
+            "logTrafficHours": "After {hours} hours",
+            "logTrafficUntil": "At {time} (current)"
         },
         "entries": {
             "title": "Select Entries",
@@ -1100,7 +1112,11 @@
                 "cert.expiring": "{object}: expires in {days} days",
                 "cert.expired": "{object}: expired",
                 "firewall.blocked_log_failed": "Blocked packets could not be read: {error}",
-                "firewall.blocked_log_settings": "Blocked packets settings changed"
+                "firewall.blocked_log_settings": "Blocked packets settings changed",
+                "firewall.traffic_log_failed": "Conntrack events could not be read: {error}",
+                "firewall.traffic_log_settings": "Traffic log settings changed",
+                "logs.size_cap_dropped": "Oldest traffic/blocked logs deleted ({mb} MB) to stay under {limit} GB",
+                "firewall.traffic_log_expired": "Traffic log of rule {rule} turned off at its end time"
             }
         },
         "blocked": {
@@ -1137,10 +1153,36 @@
             "rate": "Limit per rule",
             "burst": "Burst",
             "retention": "Keep",
-            "settingsHint": "The limit applies to each rule: above it packets are dropped but not logged.",
+            "settingsHint": "The limit applies to each rule: above it packets are dropped but not logged. The maximum size, shared with traffic, is set in Logs › Traffic.",
             "saved": "Settings saved, firewall updated",
             "readerError": "madmind cannot read the packets: {error}",
             "lost": "{count} packets lost before they were read"
+        },
+        "traffic": {
+            "tab": "Traffic",
+            "none": "No connections logged in this range",
+            "noneHint": "Connections of ACCEPT rules and port forwards with \"Log traffic\" on are logged when they end.",
+            "end": "End",
+            "duration": "Duration",
+            "sent": "Sent",
+            "received": "Received",
+            "snat": "Left with this address (source NAT)",
+            "dnat": "Real destination (destination NAT)",
+            "offloaded": "fast path",
+            "offloadedHint": "Packets went the fast path (flowtable)",
+            "noReply": "no reply",
+            "total": "{sessions} connections, {bytes} in the range",
+            "topSources": "Sources (by bytes)",
+            "topDestinations": "Destinations (by bytes)",
+            "topPorts": "Ports (by bytes)",
+            "settings": "Traffic log settings",
+            "settingsHint": "Connections are logged when they end; open ones are in Firewall › Sessions.",
+            "saved": "Settings saved",
+            "readerError": "madmind cannot read conntrack events: {error}",
+            "noAccounting": "Kernel byte accounting is off (nf_conntrack_acct)",
+            "lost": "{count} connections lost before they were read",
+            "maxSize": "Maximum size",
+            "maxSizeHint": "The cap covers traffic and blocked packets together (now {used}): past it the oldest rows are deleted an hour at a time, today's too."
         }
     },
     "settings": {

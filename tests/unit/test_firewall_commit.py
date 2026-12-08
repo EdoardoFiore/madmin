@@ -45,6 +45,19 @@ def test_log_rule_needs_no_confirm():
     assert not commit.needs_confirm(ruleset(), after)
 
 
+def test_traffic_mark_needs_no_confirm():
+    # turning the traffic log on for an input rule adds only a ct mark on the traffic bits
+    after = ruleset()
+    after["chains"][0]["rules"].insert(0, {
+        "matches": [{"type": "dport", "proto": "tcp", "ports": "22"}],
+        "action": {"type": "set_ct_mark", "value": 7, "mask": 0x0000FFFF}})
+    assert not commit.needs_confirm(ruleset(), after)
+    # any other mark still counts
+    other = ruleset()
+    other["chains"][0]["rules"].insert(0, {"action": {"type": "set_ct_mark", "value": 1, "mask": 0x00FF0000}})
+    assert commit.needs_confirm(ruleset(), other)
+
+
 def test_set_change_needs_confirm():
     assert commit.needs_confirm(ruleset(), ruleset(lan="10.0.1.0/24"))
 

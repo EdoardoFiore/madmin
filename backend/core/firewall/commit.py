@@ -45,13 +45,20 @@ _wake: Optional[asyncio.Event] = None
 _worker: Optional[asyncio.Task] = None
 
 
+def _only_logs(rule: dict) -> bool:
+    from core.traffic.service import MARK_MASK
+    action = rule.get("action") or {}
+    return action.get("type") == "log" or (
+        action.get("type") == "set_ct_mark" and action.get("mask") == MARK_MASK)
+
+
 def management_view(ruleset: Optional[dict]) -> str:
     if ruleset is None:
         return ""
-    # a log rule never decides a packet: turning logging on or off needs no confirmation
+    # a log rule or a traffic-log mark never decides a packet: turning
+    # logging on or off needs no confirmation
     chains = {
-        c.get("name"): {**c, "rules": [r for r in c.get("rules") or []
-                                       if (r.get("action") or {}).get("type") != "log"]}
+        c.get("name"): {**c, "rules": [r for r in c.get("rules") or [] if not _only_logs(r)]}
         for c in ruleset.get("chains") or [] if c.get("name") in MANAGEMENT_CHAINS
     }
     view = {"chains": chains, "sets": ruleset.get("sets") or []}

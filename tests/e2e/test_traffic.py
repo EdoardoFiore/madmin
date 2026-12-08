@@ -502,3 +502,104 @@ def test_implicit_forward_drop_logged(token):
     status, _ = request("PATCH", "/api/logs/blocked/settings", {"retention_days": 0}, token=token)
     assert status == 422
     assert request("GET", "/api/logs/blocked")[0] == 401
+
+
+def _traffic(token, **filters):
+    q = "&".join(f"{k}={v}" for k, v in filters.items())
+    status, out = request("GET", f"/api/logs/traffic?per_page=200&{q}", token=token)
+    assert status == 200, out
+    return out["items"]
+
+
+def test_traffic_logged_when_the_connection_ends(token):
+    """2.30.0: a policy with traffic logging marks its connections; madmind
+    hears the conntrack DESTROY and the backend stores one row with the NAT
+    and the bytes both ways."""
+    status, out = request("POST", "/api/firewall/rules", {"table_name": "filter", "chain": "INPUT", "action": "DROP",
+                                                          "protocol": "tcp", "port": "18091", "log_traffic": True},
+                          token=token)
+    assert status == 400, "traffic logging on a DROP refused"
+    # TIME_WAIT would keep a closed connection 120 s: shortened for the test
+    before = sh("sysctl", "-n", "net.netfilter.nf_conntrack_tcp_timeout_time_wait").stdout.strip()
+    sh("sysctl", "-qw", "net.netfilter.nf_conntrack_tcp_timeout_time_wait=1")
+    rule = add_rule(token, table_name="filter", chain="FORWARD", action="ACCEPT", protocol="tcp", port="18081",
+                    in_interface="e2elan", out_interface="e2ewan", policy_nat=True, log_traffic=True)
+    try:
+        assert rule["log_traffic"] is True
+        assert "ct mark set" in sh("nft", "list", "table", "inet", "madmin").stdout
+        assert fetch("lan", f"http://{WAN_HOST}:18081/") == WAN, "the policy NAT still applies"
+        found = wait_for(lambda: [r for r in _traffic(token, rule_id=rule["id"]) if r["dport"] == 18081],
+                         timeout=90, what="connection logged after it ended")
+        r = found[0]
+        assert (r["src"], r["dst"], r["proto"], r["snat"]) == (LAN_HOST, WAN_HOST, 6, WAN), r
+        assert r["rule_label"] == "e2e-traffic" and r["replied"], r
+        assert r["bytes_out"] > 0 and r["bytes_in"] > 0 and r["start"] and r["duration_ms"] is not None, r
+        status, stats = request("GET", f"/api/logs/traffic/stats?src={LAN_HOST}", token=token)
+        assert status == 200 and stats["sessions"] >= 1 and stats["bytes"] > 0, stats
+        status, csv = request("GET", f"/api/logs/traffic/export?rule_id={rule['id']}", token=token)
+        assert status == 200 and LAN_HOST in csv, csv
+        status, s = request("GET", "/api/logs/traffic/settings", token=token)
+        assert status == 200 and s["accounting"] and s["timestamps"] and s["error"] is None, s
+    finally:
+        delete_rule(token, rule)
+        sh("sysctl", "-qw", f"net.netfilter.nf_conntrack_tcp_timeout_time_wait={before or 120}")
+    # a connection of no logging rule is not recorded
+    n = len(_traffic(token, src=LAN_HOST))
+    other = add_rule(token, table_name="filter", chain="FORWARD", action="ACCEPT", protocol="tcp", port="18081",
+                     in_interface="e2elan", out_interface="e2ewan", policy_nat=True)
+    try:
+        assert fetch("lan", f"http://{WAN_HOST}:18081/") == WAN
+        time.sleep(8)
+        assert len(_traffic(token, src=LAN_HOST)) == n
+    finally:
+        delete_rule(token, other)
+    status, _ = request("PATCH", "/api/logs/traffic/settings", {"retention_days": 0}, token=token)
+    assert status == 422
+    assert request("GET", "/api/logs/traffic")[0] == 401
+
+
+
+def test_traffic_log_turns_itself_off(token):
+    """2.30.0: a traffic log with an end (log_traffic_hours) is turned off
+    by the backend once its time is up, and the firewall loses the mark."""
+    def marks():
+        # policy NAT marks of other rules may be there too: count, not presence
+        return sh("nft", "list", "table", "inet", "madmin").stdout.count("ct mark set")
+
+    base = marks()
+    rule = add_rule(token, table_name="filter", chain="FORWARD", action="ACCEPT", protocol="tcp", port="18082",
+                    in_interface="e2elan", out_interface="e2ewan", log_traffic=True, log_traffic_hours=4)
+    try:
+        assert rule["log_traffic"] is True and rule["log_traffic_until"], rule
+        # keeping the end: an edit without log_traffic_hours leaves it
+        status, kept = request("PATCH", f"/api/firewall/rules/{rule['id']}", {"comment": "e2e-traffic-end"},
+                               token=token)
+        assert status == 200 and kept["log_traffic_until"] == rule["log_traffic_until"], kept
+        assert marks() > base
+        # its time is up: within a minute the log is off and the mark gone
+        sh("runuser", "-u", "postgres", "--", "psql", "-qd", "madmin", "-c",
+           "UPDATE machine_firewall_rule SET log_traffic_until = now() - interval '1 minute' "
+           f"WHERE id = '{rule['id']}'")
+
+        def off():
+            status, rules = request("GET", "/api/firewall/rules", token=token)
+            mine = [r for r in rules if r["id"] == rule["id"]]
+            return mine and not mine[0]["log_traffic"] and mine[0]["log_traffic_until"] is None
+
+        wait_for(off, timeout=150, what="traffic log turned off at its end")
+        wait_for(lambda: marks() == base, timeout=30, what="traffic mark removed from the ruleset")
+    finally:
+        delete_rule(token, rule)
+    status, _ = request("POST", "/api/firewall/rules", {"table_name": "filter", "chain": "FORWARD",
+                                                        "action": "ACCEPT", "log_traffic": True,
+                                                        "log_traffic_hours": 25}, token=token)
+    assert status == 422, "at most 24 hours"
+
+
+def test_firewall_activity_history(token):
+    """2.30.0: the dashboard chart reads the firewall activity rows."""
+    status, rows = request("GET", "/api/system/firewall/history?hours=1", token=token)
+    assert status == 200 and isinstance(rows, list), rows
+    for r in rows:
+        assert set(r) == {"timestamp", "sessions", "sessions_max", "logged", "blocked"}, r
+    assert request("GET", "/api/system/firewall/history?hours=48", token=token)[0] == 422

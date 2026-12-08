@@ -201,7 +201,7 @@ fn ipv4(d: &[u8]) -> Option<Ipv4Addr> {
 }
 
 /// A tuple and its protocol number.
-fn tuple(data: &[u8]) -> Option<(u8, Tuple)> {
+pub(crate) fn tuple(data: &[u8]) -> Option<(u8, Tuple)> {
     let (mut src, mut dst, mut proto) = (None, None, None);
     let mut t = Tuple {
         src: Ipv4Addr::UNSPECIFIED,
@@ -244,7 +244,7 @@ fn tuple(data: &[u8]) -> Option<(u8, Tuple)> {
     Some((proto?, t))
 }
 
-fn counters(data: &[u8]) -> (Option<u64>, Option<u64>) {
+pub(crate) fn counters(data: &[u8]) -> (Option<u64>, Option<u64>) {
     let (mut packets, mut bytes) = (None, None);
     for (k, v) in attrs(data) {
         match k {

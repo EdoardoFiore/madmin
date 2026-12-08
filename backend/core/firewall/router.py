@@ -247,6 +247,13 @@ async def _validate_rule_payload(
             detail="hairpin è disponibile solo su regole DNAT in nat/PREROUTING con destinazione interna."
         )
 
+    if rule.get("log_traffic") and not ((table == "filter" and action == "ACCEPT")
+                                        or (table == "nat" and chain == "PREROUTING" and action == "DNAT")):
+        raise HTTPException(
+            status_code=400,
+            detail="Il log del traffico è disponibile solo su regole ACCEPT o port forwarding (DNAT).",
+        )
+
     if rule.get("log_blocked") and not (table == "filter" and action in ("DROP", "REJECT")):
         raise HTTPException(
             status_code=400,
@@ -599,6 +606,8 @@ def _rule_to_response(rule, refs_map=None, dnat_obj_names=None, pool_names=None)
         policy_nat=rule.policy_nat,
         hairpin=rule.hairpin,
         log_blocked=bool(rule.log_blocked),
+        log_traffic=bool(rule.log_traffic),
+        log_traffic_until=rule.log_traffic_until,
         created_at=rule.created_at,
         updated_at=rule.updated_at
     )

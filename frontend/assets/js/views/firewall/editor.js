@@ -22,7 +22,7 @@ import { t } from '../../i18n.js';
 import { combobox } from '../../combobox.js';
 import { loadInterfaces, interfaceSelect, cachedInterfaces, natSourceOptions, natSourceValue, natSourcePayload } from './interfaces.js';
 import { SERVICE_PRESETS, validateRuleConstraints, isLockedForMode, terminateSessions, closeRevokedSessions,
-    natChanged } from './shared.js';
+    natChanged, trafficEndHtml, syncTrafficEnd, trafficEndPayload } from './shared.js';
 import { buildAddressPicker, rulePickerItems, objectPickerItem } from './addresses.js';
 
 let st = null;   // editor state
@@ -161,6 +161,23 @@ function onBeforeUnload(e) {
 
 function markDirty() {
     if (st) st.dirty = true;
+    updateTrafficWarn();
+}
+
+/**
+ * Traffic log on a policy with neither port nor destination: one row per
+ * connection of everything the rule lets through (DNS, updates, browsing).
+ */
+function updateTrafficWarn() {
+    const c = st?.container;
+    const warn = c?.querySelector('#ed-traffic-warn');
+    if (!warn) return;
+    const on = !!c.querySelector('#ed-log-traffic')?.checked;
+    const proto = c.querySelector('#ed-proto')?.value || '';
+    const port = (proto === 'tcp' || proto === 'udp') ? c.querySelector('#ed-port')?.value.trim() : '';
+    const dst = (st.pickers.destination?.() || []).length > 0;
+    warn.classList.toggle('d-none', !(on && !port && !dst));
+    syncTrafficEnd(c.querySelector('#ed-traffic-hours'), on, !port && !dst);
 }
 
 function seedDirection(field, rule) {
@@ -195,6 +212,7 @@ function renderLayout(rule, duplicate) {
 
     bindForm();
     mountAddressPickers();
+    updateTrafficWarn();
     updateIfaceExclusion();
     updatePortVisibility();
 }
@@ -306,7 +324,15 @@ function formFields(rule) {
                     <span class="form-check-label">${t('firewall.editor.natHint')}</span>
                 </label>
             </div>
-            <div class="col-md-6 offset-md-6 ${natOn && !deny ? '' : 'd-none'}" id="ed-natsrc-wrap">
+            <div class="col-md-6 ${deny ? 'd-none' : ''}" id="ed-traffic-wrap">
+                <label class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="ed-log-traffic" ${rule?.log_traffic ? 'checked' : ''}>
+                    <span class="form-check-label">${t('firewall.editor.logTraffic')}</span>
+                </label>
+                <small class="form-hint text-warning d-none" id="ed-traffic-warn"><i class="ti ti-alert-triangle me-1"></i>${t('firewall.editor.logTrafficBroad')}</small>
+                ${trafficEndHtml('ed-traffic-hours', rule)}
+            </div>
+            <div class="col-md-6 ${natOn && !deny ? '' : 'd-none'}" id="ed-natsrc-wrap">
                 <label class="form-label">${t('firewall.nat.sourceLabel')}</label>
                 <select class="form-select" id="ed-natsrc">${natSourceOptions(rule?.out_interface || '', natCurrent, { pools: st.pools })}</select>
                 <small class="form-hint" id="ed-natsrc-hint">${natSourceHint(rule?.out_interface || '')}</small>
@@ -375,6 +401,12 @@ function formFields(rule) {
                 </label>
                 <small class="form-hint">${t('firewall.editor.hairpinHint')}</small>
             </div>
+            <div class="col-12">
+                <label class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="ed-log-traffic" ${rule?.log_traffic ? 'checked' : ''}>
+                    <span class="form-check-label">${t('firewall.editor.logTraffic')}</span>
+                </label>
+            </div>
             ${enabledHtml(rule)}`;
     }
     return '';
@@ -388,6 +420,7 @@ function updateNatVisibility() {
     const on = c.querySelector('#ed-nat')?.checked;
     c.querySelector('#ed-nat-wrap')?.classList.toggle('d-none', !accept);
     c.querySelector('#ed-log-wrap')?.classList.toggle('d-none', accept);
+    c.querySelector('#ed-traffic-wrap')?.classList.toggle('d-none', !accept);
     c.querySelector('#ed-natsrc-wrap')?.classList.toggle('d-none', !(accept && on));
 }
 
@@ -403,6 +436,7 @@ function natSourceHint(outIf) {
 function bindForm() {
     const { container } = st;
     container.querySelector('#ed-cancel')?.addEventListener('click', close);
+    container.querySelector('#ed-traffic-hours')?.addEventListener('change', (e) => { e.target.dataset.touched = '1'; });
     container.querySelector('#ed-save')?.addEventListener('click', save);
 
     // Unsaved-changes tracking (the address pickers mark dirty on change)
@@ -557,6 +591,9 @@ async function save() {
             port: (proto === 'tcp' || proto === 'udp') ? (container.querySelector('#ed-port').value || null) : null,
             policy_nat: natOn,
             log_blocked: action !== 'ACCEPT' && !!container.querySelector('#ed-log-blocked')?.checked,
+            log_traffic: action === 'ACCEPT' && !!container.querySelector('#ed-log-traffic')?.checked,
+            ...trafficEndPayload(container.querySelector('#ed-traffic-hours'),
+                action === 'ACCEPT' && !!container.querySelector('#ed-log-traffic')?.checked),
             // '' = the outgoing interface's address (MASQUERADE), 'ip:x' = SNAT
             // to x, 'pool:id' = an IP pool
             ...natSourcePayload(natOn ? natSrc : ''),
@@ -588,6 +625,7 @@ async function save() {
             to_destination_object_id: toDestinationObjectId,
             to_destination_port: toDestinationPort,
             hairpin: container.querySelector('#ed-hairpin')?.checked || false,
+            log_traffic: !!container.querySelector('#ed-log-traffic')?.checked,
             enabled,
         };
         if (!plain.port) { showToast(t('firewall.editor.extPortRequired'), 'error'); return; }

@@ -167,6 +167,18 @@ async def get_network_traffic_history_endpoint(
     return await get_network_traffic_history(session, hours, interface)
 
 
+@router.get("/firewall/history")
+async def get_firewall_stats_history_endpoint(
+    hours: int = Query(default=1, ge=1, le=24),
+    _user: User = Depends(require_permission("firewall.view")),
+    session: AsyncSession = Depends(get_session)
+) -> List[dict]:
+    """Firewall activity over time: tracked connections, connections logged
+    and blocked packets logged per minute."""
+    from .service import get_firewall_stats_history
+    return await get_firewall_stats_history(session, hours)
+
+
 @router.get("/alerts")
 async def get_alerts(
     _user: User = Depends(get_current_user),

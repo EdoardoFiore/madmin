@@ -32,6 +32,7 @@ pub mod secrets;
 pub mod sessions;
 pub mod shadow;
 pub mod trace;
+pub mod traffic;
 pub mod wireguard;
 
 /// Version of this protocol. A client speaking another one is refused at hello.
@@ -159,6 +160,8 @@ pub enum Call {
     EventsRead(events::EventsRead),
     /// The blocked packets logged after a cursor.
     BlockedRead(blocked::BlockedRead),
+    /// The connections logged (conntrack DESTROY) after a cursor.
+    TrafficRead(traffic::TrafficRead),
 }
 
 /// Shortest and longest confirmation window, in seconds.
@@ -414,6 +417,7 @@ pub fn schema() -> serde_json::Value {
         ("ovpn_profile", schemars::schema_for!(pki::OvpnProfileReply)),
         ("events_read", schemars::schema_for!(events::EventsReadReply)),
         ("blocked_read", schemars::schema_for!(blocked::BlockedReadReply)),
+        ("traffic_read", schemars::schema_for!(traffic::TrafficReadReply)),
     ];
     let replies: serde_json::Map<String, serde_json::Value> =
         replies.into_iter().map(|(k, v)| (k.to_string(), v.to_value())).collect();

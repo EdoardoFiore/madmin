@@ -141,6 +141,7 @@ impl Firewall {
                 inner.script = Some(script);
                 inner.confirmed = self.read_ir().await;
                 inner.ruleset = inner.confirmed.clone();
+                crate::ctlog::follow(inner.ruleset.as_ref());
                 info!("firewall: boot copy loaded");
             }
             Err(e) => {
@@ -189,6 +190,7 @@ impl Firewall {
             reply.changed = false;
             reply.pending_until = inner.pending_until;
             inner.ruleset = Some(ruleset.clone());
+            crate::ctlog::follow(inner.ruleset.as_ref());
             // Loaded and confirmed (the boot copy) but its IR never saved
             // (from before 2.15): save it now, the sessions are judged by it
             if inner.pending_until.is_none() && inner.confirmed.is_none() {
@@ -206,6 +208,7 @@ impl Firewall {
         inner.applied_at = Some(now());
         inner.last_error = None;
         inner.ruleset = Some(ruleset.clone());
+        crate::ctlog::follow(inner.ruleset.as_ref());
         match (timeout, inner.pending_until) {
             (Some(t), _) if can_pend => self.set_pending(&mut inner, now() + u64::from(t)).await,
             // Loaded while pending: still to be confirmed, boot copy kept
@@ -302,6 +305,7 @@ impl Firewall {
         inner.script = Some(confirmed.clone());
         inner.boot_script = Some(confirmed);
         inner.ruleset = inner.confirmed.clone();
+        crate::ctlog::follow(inner.ruleset.as_ref());
         self.clear_pending(&mut inner, CommitOutcome::RolledBack, reason).await;
         warn!(?reason, "firewall: rolled back to the confirmed ruleset");
         if reason != CommitReason::Request {

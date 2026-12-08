@@ -7,18 +7,18 @@ Blocked packets (MADMIN 2.29.0).
   only, so it never makes the drop conditional.
 - `ingest_once()` reads madmind's packets after the stored cursor
   (`blocked_read`) and stores them with the cursor in one transaction; the
-  day's partition is made first.
+  hour's partition is made first.
 - `cleanup()` drops the partitions past the retention.
 """
 import logging
-import re
 import time
 import uuid
-from datetime import date, datetime, timedelta, timezone
-from typing import Dict, Iterable, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Dict, Optional
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 
+from core import partitions
 from core.timeutil import utcnow
 
 from .models import TABLE, BlockedCursor, BlockedPacket, BlockedSettings
@@ -30,8 +30,6 @@ READ_MAX = 1000
 NFLOG_GROUP = 1           # madmind-api firewall::NFLOG_GROUP
 PREFIX = "MB "            # madmind-api blocked::PREFIX
 IMPLICIT_KEYS = ("input", "forward")
-_PARTITION = re.compile(rf"^{TABLE}_(\d{{8}})$")
-_made: set = set()        # partitions known to exist (this process)
 
 
 # --- IR -----------------------------------------------------------------------
@@ -63,54 +61,17 @@ async def get_settings(session) -> BlockedSettings:
 
 # --- Partitions -----------------------------------------------------------------
 
-def partition_name(day: date) -> str:
-    return f"{TABLE}_{day:%Y%m%d}"
-
-
-async def ensure_partitions(session, days: Iterable[date]) -> None:
-    for day in sorted(set(days)):
-        name = partition_name(day)
-        if name in _made:
-            continue
-        start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
-        end = start + timedelta(days=1)
-        await session.execute(text(
-            f'CREATE TABLE IF NOT EXISTS "{name}" PARTITION OF "{TABLE}" '
-            f"FOR VALUES FROM ('{start.isoformat()}') TO ('{end.isoformat()}')"
-        ))
-        _made.add(name)
-
-
-async def partitions(session) -> Dict[str, date]:
-    rows = (await session.execute(text(
-        "SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid "
-        "JOIN pg_class p ON p.oid = i.inhparent WHERE p.relname = :t"
-    ), {"t": TABLE})).scalars().all()
-    out = {}
-    for name in rows:
-        m = _PARTITION.match(name)
-        if m:
-            try:
-                out[name] = datetime.strptime(m.group(1), "%Y%m%d").date()
-            except ValueError:
-                pass
-    return out
+def partition_name(ts: datetime) -> str:
+    return partitions.name(TABLE, ts)
 
 
 async def cleanup(session) -> int:
-    """Drop the days past the retention. Returns how many."""
+    """Drop the hours past the retention. Returns how many partitions."""
     settings = await get_settings(session)
-    keep = max(1, min(365, int(settings.retention_days or 1)))
-    first = utcnow().date() - timedelta(days=keep - 1)
-    dropped = 0
-    for name, day in (await partitions(session)).items():
-        if day < first:
-            await session.execute(text(f'DROP TABLE IF EXISTS "{name}"'))
-            _made.discard(name)
-            dropped += 1
+    dropped = await partitions.drop_before(session, TABLE, max(1, min(365, int(settings.retention_days or 1))))
     await session.commit()
     if dropped:
-        logger.info(f"Blocked packets: {dropped} day(s) past retention dropped")
+        logger.info(f"Blocked packets: {dropped} partition(s) past retention dropped")
     return dropped
 
 
@@ -139,7 +100,7 @@ def _int(value, lo: int, hi: int) -> Optional[int]:
     return v if lo <= v <= hi else None
 
 
-def row_of(p: dict, rules: Dict[str, tuple], now: datetime) -> Optional[BlockedPacket]:
+def row_of(p: dict, rules: Dict[str, tuple], now: datetime) -> Optional[dict]:
     """A stored row of madmind's packet; `rules` maps ID_<id> to (id, chain, action)."""
     key = _clip(p.get("rule"), 64)
     src, dst = _clip(p.get("src"), 45), _clip(p.get("dst"), 45)
@@ -153,8 +114,8 @@ def row_of(p: dict, rules: Dict[str, tuple], now: datetime) -> Optional[BlockedP
             rule_id = uuid.UUID(key[3:])
         except ValueError:
             pass
-    return BlockedPacket(
-        ts=_ts(p.get("ts"), now), rule_key=key, rule_id=rule_id, chain=chain, action=action or "DROP",
+    return dict(
+        id=uuid.uuid4(), ts=_ts(p.get("ts"), now), rule_key=key, rule_id=rule_id, chain=chain, action=action or "DROP",
         iif=_clip(p.get("iif"), 20), oif=_clip(p.get("oif"), 20), family=_int(p.get("family"), 4, 6) or 4,
         proto=_int(p.get("proto"), 0, 255) or 0, src=src, dst=dst, sport=_int(p.get("sport"), 0, 65535),
         dport=_int(p.get("dport"), 0, 65535), tcp_flags=_clip(p.get("tcp_flags"), 8),
@@ -178,6 +139,16 @@ async def _rules(session, keys: set) -> Dict[str, tuple]:
         select(MachineFirewallRule.id, MachineFirewallRule.chain, MachineFirewallRule.action)
         .where(MachineFirewallRule.id.in_(ids)))).all()
     return {f"ID_{r.id}": (r.id, r.chain, (r.action or "DROP").upper()) for r in rows}
+
+
+_stored = 0   # rows stored since the last take_stored() (dashboard)
+
+
+def take_stored() -> int:
+    """Rows stored since the previous call."""
+    global _stored
+    n, _stored = _stored, 0
+    return n
 
 
 async def ingest_once(session, client=None) -> int:
@@ -208,8 +179,8 @@ async def ingest_once(session, client=None) -> int:
         logger.warning(f"madmind dropped {lost} blocked packet(s) before they were read")
     if error and error != cur.error:
         logger.warning(f"madmind cannot read the blocked packets: {error}")
-    await ensure_partitions(session, {r.ts.date() for r in rows})
-    session.add_all(rows)
+    await partitions.ensure(session, TABLE, [r["ts"] for r in rows])
+    await partitions.store(session, BlockedPacket, rows)
     cur.boot = reply.get("boot")
     cur.seq = int(reply.get("next") or 0)
     cur.lost = int(cur.lost or 0) + lost
@@ -220,8 +191,10 @@ async def ingest_once(session, client=None) -> int:
         await session.commit()
     except Exception:
         # a partition dropped meanwhile (cleanup): made again next time
-        _made.clear()
+        partitions.forget()
         raise
+    global _stored
+    _stored += len(rows)
     return len(rows)
 
 

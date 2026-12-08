@@ -12,6 +12,7 @@ import { t, getLang } from '../i18n.js';
 
 let autoRefreshInterval = null;
 let netTrafficChart = null;
+let fwActivityChart = null;
 let cpuChart = null;
 let ramChart = null;
 let diskChart = null;
@@ -36,7 +37,7 @@ let diskChart = null;
 const CORE_WIDGETS = [
     { id: 'welcome', get title() { return t('dashboard.welcome'); }, col: 12, fixed: true, render: renderWelcome, load: loadWelcome },
     { id: 'system_stats', get title() { return t('dashboard.systemStats'); }, col: 12, fixed: false, render: renderSystemStats, load: loadSystemStats },
-    { id: 'services', get title() { return t('dashboard.serviceStatus'); }, col: 12, fixed: false, render: renderServices, load: loadServicesStatus },
+    { id: 'fw_activity', get title() { return t('dashboard.fwActivity'); }, col: 12, fixed: false, render: renderFwActivity, load: loadFwActivity, visible: () => checkPermission('firewall.view') },
     { id: 'resource_graphs', get title() { return t('dashboard.resourceTrend'); }, col: 12, fixed: false, render: renderResourceGraphs, load: loadResourceGraphs },
     { id: 'net_traffic', get title() { return t('dashboard.networkTraffic'); }, col: 6, fixed: false, render: renderNetTraffic, load: loadNetTraffic },
     { id: 'alerts', get title() { return t('dashboard.systemAlerts'); }, col: 6, fixed: false, render: renderAlerts, load: loadAlerts },
@@ -110,6 +111,8 @@ async function loadWidgetPrefsFromServer() {
             const seen = new Set();
             const prefs = [];
             for (const p of raw) {
+                // 2.30.0: the services status card became the firewall activity chart
+                if (p.id === 'services') p.id = 'fw_activity';
                 if (p.id && !seen.has(p.id) && WIDGET_MAP[p.id]) {
                     seen.add(p.id);
                     prefs.push(p);
@@ -459,38 +462,30 @@ function renderSystemStats() {
     `;
 }
 
-function renderServices() {
+function renderFwActivity() {
     return `
         <div class="card">
             <div class="card-header">
                 <h3 class="card-title">
-                    <i class="ti ti-activity me-2"></i>${t('dashboard.serviceStatus')}
+                    <i class="ti ti-shield-check me-2"></i>${t('dashboard.fwActivity')}
                 </h3>
+                <div class="card-actions">
+                    <div class="btn-group" role="group">
+                        <input type="radio" class="btn-check" name="fw-range" id="fw-1h" value="1" checked>
+                        <label class="btn btn-sm" for="fw-1h">1h</label>
+                        <input type="radio" class="btn-check" name="fw-range" id="fw-6h" value="6">
+                        <label class="btn btn-sm" for="fw-6h">6h</label>
+                        <input type="radio" class="btn-check" name="fw-range" id="fw-24h" value="24">
+                        <label class="btn btn-sm" for="fw-24h">24h</label>
+                    </div>
+                </div>
             </div>
             <div class="card-body">
-                <div class="row g-3" id="services-status-container">
-                    ${['madmin|ti ti-server|bg-primary-lt|MADMIN', 'postgresql|ti ti-database|bg-blue-lt|PostgreSQL',
-            'nginx|ti ti-world|bg-green-lt|Nginx', 'madmind|ti ti-shield-lock|bg-orange-lt|Firewall (madmind)']
-            .map(s => {
-                const [id, icon, bg, name] = s.split('|');
-                return `
-                            <div class="col-6 col-md-3">
-                                <div class="card card-sm">
-                                    <div class="card-body">
-                                        <div class="d-flex align-items-center">
-                                            <span class="avatar ${bg} me-3"><i class="${icon}"></i></span>
-                                            <div>
-                                                <div class="font-weight-medium">${name}</div>
-                                                <div id="svc-${id}" class="text-muted">
-                                                    <span class="spinner-border spinner-border-sm"></span>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                          `;
-            }).join('')}
+                <div id="fw-activity-legend" class="mb-2"></div>
+                <div id="chart-fw-activity" style="height: 220px;">
+                    <div class="text-muted text-center py-5">
+                        <span class="spinner-border spinner-border-sm"></span> ${t('common.loading')}
+                    </div>
                 </div>
             </div>
         </div>
@@ -764,28 +759,65 @@ async function loadSystemStats() {
     }
 }
 
-async function loadServicesStatus() {
+/**
+ * Firewall activity: connections tracked by the kernel (sessions) on the left
+ * axis, connections logged and packets blocked per minute on the right.
+ */
+async function loadFwActivity(hours) {
+    if (typeof hours !== 'number') hours = parseInt(document.querySelector('input[name="fw-range"]:checked')?.value || '1');
+    const container = document.getElementById('chart-fw-activity');
+    const legendEl = document.getElementById('fw-activity-legend');
+    if (!container) return;
     try {
-        const services = await apiGet('/system/services');
-        for (const [svc, data] of Object.entries(services)) {
-            const el = document.getElementById(`svc-${svc}`);
-            if (el) {
-                const isActive = data.active;
-                el.innerHTML = `
-                    <span class="badge bg-${isActive ? 'success' : 'danger'}-lt">
-                        ${isActive ? t('dashboard.operational') : data.status || t('dashboard.degraded')}
-                    </span>
-                `;
-            }
+        const history = await apiGet(`/system/firewall/history?hours=${hours}`);
+        if (!container.isConnected) return;
+        if (history.length === 0) {
+            if (legendEl) legendEl.innerHTML = '';
+            container.innerHTML = `<div class="text-muted text-center py-4"><i class="ti ti-clock me-2"></i>${t('dashboard.waitingForTrafficData')}</div>`;
+            return;
+        }
+        const times = history.map(h => new Date(h.timestamp).getTime());
+        const series = [
+            { name: t('dashboard.fwSessions'), type: 'area', data: history.map((h, i) => [times[i], h.sessions]) },
+            { name: t('dashboard.fwLogged'), type: 'line', data: history.map((h, i) => [times[i], h.logged]) },
+            { name: t('dashboard.fwBlocked'), type: 'line', data: history.map((h, i) => [times[i], h.blocked]) },
+        ];
+        const colors = ['#206bc4', '#2fb344', '#d63939'];
+        const fmt = v => Math.round(v).toLocaleString();
+        const options = {
+            series,
+            chart: { height: 210, toolbar: { show: false }, zoom: { enabled: false }, animations: { enabled: false } },
+            dataLabels: { enabled: false },
+            stroke: { curve: 'smooth', width: [2, 2, 2] },
+            fill: { type: ['gradient', 'solid', 'solid'], gradient: { shadeIntensity: 1, opacityFrom: 0.3, opacityTo: 0.05 } },
+            colors,
+            xaxis: { type: 'datetime', labels: { datetimeUTC: false }, axisBorder: { show: false }, axisTicks: { show: false } },
+            yaxis: [
+                { seriesName: series[0].name, min: 0, labels: { formatter: fmt }, title: { text: t('dashboard.fwSessions') } },
+                { seriesName: series[1].name, opposite: true, min: 0, labels: { formatter: fmt }, title: { text: t('dashboard.fwPerMinute') } },
+                { seriesName: series[1].name, show: false, min: 0 },
+            ],
+            tooltip: { shared: true, x: { format: 'HH:mm' }, y: { formatter: fmt } },
+            grid: { show: true, borderColor: '#e0e0e0', strokeDashArray: 3 },
+            legend: { show: false },
+        };
+        if (fwActivityChart) fwActivityChart.destroy();
+        container.innerHTML = '';
+        fwActivityChart = new ApexCharts(container, options);
+        fwActivityChart.render();
+        const last = history.at(-1);
+        if (legendEl) {
+            legendEl.innerHTML = chartLegend([
+                { label: t('dashboard.fwSessions'), color: colors[0],
+                  value: last.sessions_max ? `${fmt(last.sessions)} / ${fmt(last.sessions_max)}` : fmt(last.sessions) },
+                { label: t('dashboard.fwLogged'), color: colors[1], value: `${fmt(last.logged)}/min` },
+                { label: t('dashboard.fwBlocked'), color: colors[2], value: `${fmt(last.blocked)}/min` },
+            ]);
         }
     } catch (error) {
-        console.error('Error loading services status:', error);
-        ['madmin', 'postgresql', 'nginx', 'madmind'].forEach(svc => {
-            const el = document.getElementById(`svc-${svc}`);
-            if (el) el.innerHTML = `<span class="badge bg-secondary-lt">${t('dashboard.unknown')}</span>`;
-        });
+        console.error('Error loading firewall activity:', error);
+        container.innerHTML = `<div class="text-muted text-center py-4">${t('dashboard.loadingError')}</div>`;
     }
-
 }
 
 async function loadResourceGraphs(hours) {
@@ -1227,6 +1259,12 @@ function setupEventListeners() {
         const hours = parseInt(document.querySelector('input[name="net-range"]:checked')?.value || '1');
         loadNetTrafficGraph(e.target.value, hours);
     });
+
+    // Firewall activity: range and legend
+    document.querySelectorAll('input[name="fw-range"]').forEach(radio => {
+        radio.addEventListener('change', (e) => loadFwActivity(parseInt(e.target.value)));
+    });
+    bindChartLegend(document.getElementById('fw-activity-legend'), () => fwActivityChart);
 
     // Network traffic legend: click a series to hide or show it
     bindChartLegend(document.getElementById('net-traffic-legend'), () => netTrafficChart);

@@ -4,6 +4,7 @@
 //! VPN and services move here in the next phases.
 
 mod ct;
+mod ctlog;
 mod dhcp;
 mod dns;
 mod eval;
@@ -207,6 +208,8 @@ async fn serve(args: Args) -> Result<()> {
     tokio::spawn(monitor.run());
     // Blocked packets: the firewall's NFLOG group
     nflog::spawn();
+    // Traffic log: conntrack DESTROY of the connections a logging rule marked
+    ctlog::spawn();
     let server = server::Server::bind(&args.socket, args.access, fw.clone(), services)?;
     let repairs = fw.clone();
     tokio::spawn(async move {

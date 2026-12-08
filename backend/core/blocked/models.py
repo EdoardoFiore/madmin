@@ -4,8 +4,9 @@ logged by the rules that ask for it and by the implicit drops of input and
 forward when turned on. madmind reads them from NFLOG; the backend stores
 them here (core.blocked.service).
 
-`fw_blocked_log` is partitioned by day on `ts` (one table per UTC day,
-`fw_blocked_log_YYYYMMDD`, made by the ingest): retention drops whole days.
+`fw_blocked_log` is partitioned on `ts` (one table per UTC hour since
+2.30.0, `fw_blocked_log_YYYYMMDDHH`, made by the ingest; 2.29.0 made one per
+day): retention and the size cap drop whole partitions (core.partitions).
 """
 import uuid
 from datetime import datetime

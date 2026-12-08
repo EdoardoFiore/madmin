@@ -9,6 +9,12 @@ Before=madmin.service
 [Service]
 Type=notify
 NotifyAccess=main
+# Traffic log (2.30.0): conntrack counts bytes and stamps start/stop only
+# when asked; turned on outside the sandbox ("+") before madmind starts, the
+# module loaded first so the keys exist. A failure is not fatal ("-"):
+# madmind reports both settings in traffic_read.
+ExecStartPre=+-/usr/sbin/modprobe -q nf_conntrack
+ExecStartPre=+-/usr/sbin/sysctl -qw net.netfilter.nf_conntrack_acct=1 net.netfilter.nf_conntrack_timestamp=1
 ExecStart=/opt/madmin/current/native/madmind serve --socket /run/madmind/madmind.sock
 Restart=on-failure
 RestartSec=2

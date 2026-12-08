@@ -12,7 +12,7 @@ import { t } from '../../i18n.js';
 import { combobox } from '../../combobox.js';
 import { buildAddressPicker, rulePickerItems, objectPickerItem } from './addresses.js';
 import { MANAGED_NAT_SENTINEL, validateRuleConstraints, groupBySections, terminateSessions, closeRevokedSessions, shadowBadge, natBadge, portForwardWarnings,
-    natChanged } from './shared.js';
+    natChanged, trafficEndHtml, syncTrafficEnd, trafficEndPayload } from './shared.js';
 import { loadInterfaces, natSourceOptions, natSourcePayload } from './interfaces.js';
 import { nftIface, nftPorts, nftRate } from './nft-text.js';
 
@@ -307,6 +307,15 @@ export async function render(container) {
                                         <option value="icmp-admin-prohibited">icmp-admin-prohibited</option>
                                         <option value="tcp-reset">tcp-reset</option>
                                     </select>
+                                </div>
+                                <div class="col-md-6 field-traffic" style="display:none">
+                                    <label class="form-label">${t('firewall.editor.logTrafficLabel')}</label>
+                                    <label class="form-check form-switch">
+                                        <input class="form-check-input" type="checkbox" id="rule-log-traffic">
+                                        <span class="form-check-label">${t('firewall.editor.logTraffic')}</span>
+                                    </label>
+                                    <small class="form-hint text-warning d-none" id="rule-traffic-warn"><i class="ti ti-alert-triangle me-1"></i>${t('firewall.editor.logTrafficBroad')}</small>
+                                    <div id="rule-traffic-end"></div>
                                 </div>
                                 <div class="col-md-6 field-blocking" style="display:none">
                                     <label class="form-label">${t('firewall.editor.logBlocked')}</label>
@@ -706,6 +715,7 @@ function setupEventListeners() {
     // Modal chain change - policy_nat is only meaningful on filter/FORWARD
     document.getElementById('rule-chain')?.addEventListener('change', () => {
         togglePolicyNatField();
+        toggleActionFields();
     });
     document.getElementById('rule-policy-nat')?.addEventListener('change', () => {
         togglePolicyNatField();
@@ -761,7 +771,7 @@ function setupEventListeners() {
     });
 
     // Update preview on any field change
-    ['rule-chain', 'rule-action', 'rule-protocol', 'rule-port', 'rule-in-interface', 'rule-out-interface', 'rule-state',
+    ['rule-log-traffic', 'rule-chain', 'rule-action', 'rule-protocol', 'rule-port', 'rule-in-interface', 'rule-out-interface', 'rule-state',
         'rule-limit-rate', 'rule-limit-burst', 'rule-to-destination', 'rule-to-source',
         'rule-to-ports', 'rule-log-prefix', 'rule-log-level', 'rule-reject-with', 'rule-log-blocked']
         .forEach(id => {
@@ -971,6 +981,11 @@ function toggleActionFields() {
     document.querySelectorAll('.field-blocking').forEach(el => {
         el.style.display = isBlocking && table === 'filter' ? 'block' : 'none';
     });
+    const chainNow = document.getElementById('rule-chain')?.value;
+    const traffic = (action === 'ACCEPT' && table === 'filter') || (action === 'DNAT' && table === 'nat' && chainNow === 'PREROUTING');
+    document.querySelectorAll('.field-traffic').forEach(el => {
+        el.style.display = traffic ? 'block' : 'none';
+    });
 }
 
 /**
@@ -1053,6 +1068,23 @@ function updateRulePreview() {
     }
 
     preview.textContent = logLine + cmd;
+    updateTrafficWarn();
+}
+
+/**
+ * Traffic log on an accept with neither port nor destination: one row per
+ * connection of everything the rule lets through.
+ */
+function updateTrafficWarn() {
+    const warn = document.getElementById('rule-traffic-warn');
+    if (!warn) return;
+    const on = !!document.getElementById('rule-log-traffic')?.checked;
+    const action = document.getElementById('rule-action')?.value || 'ACCEPT';
+    const protocol = document.getElementById('rule-protocol')?.value;
+    const port = (protocol === 'tcp' || protocol === 'udp') ? document.getElementById('rule-port')?.value.trim() : '';
+    const dst = (_pickerGet.destination?.() || []).length > 0;
+    warn.classList.toggle('d-none', !(on && action === 'ACCEPT' && !port && !dst));
+    syncTrafficEnd(document.getElementById('rule-traffic-hours'), on, action === 'ACCEPT' && !port && !dst);
 }
 
 /**
@@ -1609,6 +1641,13 @@ function openRuleModal(rule = null, isDuplicate = false) {
     setSelectValue('rule-log-level', rule?.log_level || '');
     setSelectValue('rule-reject-with', rule?.reject_with || '');
     document.getElementById('rule-log-blocked').checked = !!rule?.log_blocked;
+    document.getElementById('rule-log-traffic').checked = !!rule?.log_traffic;
+    // the end select is made again for each rule (its 'keep' option)
+    const end = document.getElementById('rule-traffic-end');
+    if (end) {
+        end.innerHTML = trafficEndHtml('rule-traffic-hours', rule);
+        document.getElementById('rule-traffic-hours')?.addEventListener('change', (e) => { e.target.dataset.touched = '1'; });
+    }
 
     // Trigger visibility update (handles action-specific fields and drop info banner)
     toggleActionFields();
@@ -1677,7 +1716,11 @@ async function handleRuleSubmit(e) {
         reject_with: document.getElementById('rule-reject-with').value || null,
         log_blocked: ['DROP', 'REJECT'].includes(action) && table_name === 'filter'
             && document.getElementById('rule-log-blocked').checked,
+        log_traffic: ((action === 'ACCEPT' && table_name === 'filter')
+            || (action === 'DNAT' && table_name === 'nat' && chain === 'PREROUTING'))
+            && document.getElementById('rule-log-traffic').checked,
     };
+    Object.assign(data, trafficEndPayload(document.getElementById('rule-traffic-hours'), data.log_traffic));
 
     const constraintError = validateRuleConstraints(data);
     if (constraintError) {

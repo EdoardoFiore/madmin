@@ -184,7 +184,12 @@
         "disconnected": "Disconnesso",
         "unknown": "Sconosciuto",
         "loadingError": "Errore caricamento",
-        "errorLoadingServices": "Errore caricamento servizi"
+        "errorLoadingServices": "Errore caricamento servizi",
+        "fwActivity": "Attività firewall",
+        "fwSessions": "Sessioni attive",
+        "fwLogged": "Connessioni registrate",
+        "fwBlocked": "Pacchetti bloccati registrati",
+        "fwPerMinute": "al minuto"
     },
     "users": {
         "newUser": "Nuovo Utente",
@@ -426,7 +431,14 @@
             "extPortRequired": "Indicare la porta esterna.",
             "invalidAddr": "Indirizzo non valido: {value}. Usare un IPv4, una subnet CIDR o un intervallo (es. 10.0.0.1-10.0.0.20).",
             "logBlocked": "Log",
-            "logBlockedHint": "Registra pacchetti bloccati (Log › Bloccati)"
+            "logBlockedHint": "Registra pacchetti bloccati (Log › Bloccati)",
+            "logTraffic": "Registra il traffico consentito (Log › Traffico)",
+            "logTrafficLabel": "Log traffico",
+            "logTrafficBroad": "Senza porta né destinazione viene registrata ogni connessione che la regola lascia passare (DNS, aggiornamenti, navigazione): molte righe.",
+            "logTrafficOff": "Disattiva il log",
+            "logTrafficNever": "Mai (resta attivo)",
+            "logTrafficHours": "Dopo {hours} ore",
+            "logTrafficUntil": "Alle {time} (attuale)"
         },
         "entries": {
             "title": "Seleziona voci",
@@ -1100,7 +1112,11 @@
                 "cert.expiring": "{object}: scade tra {days} giorni",
                 "cert.expired": "{object}: scaduto",
                 "firewall.blocked_log_failed": "Lettura dei pacchetti bloccati non riuscita: {error}",
-                "firewall.blocked_log_settings": "Impostazioni dei pacchetti bloccati modificate"
+                "firewall.blocked_log_settings": "Impostazioni dei pacchetti bloccati modificate",
+                "firewall.traffic_log_failed": "Lettura degli eventi conntrack non riuscita: {error}",
+                "firewall.traffic_log_settings": "Impostazioni del log traffico modificate",
+                "logs.size_cap_dropped": "Log traffico/bloccati più vecchi cancellati ({mb} MB) per stare sotto {limit} GB",
+                "firewall.traffic_log_expired": "Log del traffico della regola {rule} disattivato alla scadenza"
             }
         },
         "blocked": {
@@ -1137,10 +1153,36 @@
             "rate": "Limite per regola",
             "burst": "Picco",
             "retention": "Conserva",
-            "settingsHint": "Il limite vale per ogni regola: oltre, i pacchetti sono bloccati ma non registrati.",
+            "settingsHint": "Il limite vale per ogni regola: oltre, i pacchetti sono bloccati ma non registrati. Lo spazio massimo, condiviso col traffico, si imposta in Log › Traffico.",
             "saved": "Impostazioni salvate, firewall aggiornato",
             "readerError": "madmind non riesce a leggere i pacchetti: {error}",
             "lost": "{count} pacchetti persi prima della lettura"
+        },
+        "traffic": {
+            "tab": "Traffico",
+            "none": "Nessuna connessione registrata in questo intervallo",
+            "noneHint": "Si registrano le connessioni delle regole ACCEPT e dei port forwarding con \"Log traffico\" attivo, quando terminano.",
+            "end": "Fine",
+            "duration": "Durata",
+            "sent": "Inviati",
+            "received": "Ricevuti",
+            "snat": "Uscita con questo indirizzo (NAT sorgente)",
+            "dnat": "Destinazione reale (NAT destinazione)",
+            "offloaded": "fast path",
+            "offloadedHint": "Pacchetti passati dal fast path (flowtable)",
+            "noReply": "senza risposta",
+            "total": "{sessions} connessioni, {bytes} nell'intervallo",
+            "topSources": "Sorgenti (per byte)",
+            "topDestinations": "Destinazioni (per byte)",
+            "topPorts": "Porte (per byte)",
+            "settings": "Impostazioni log traffico",
+            "settingsHint": "Le connessioni si registrano quando terminano; quelle ancora aperte sono in Firewall › Sessioni.",
+            "saved": "Impostazioni salvate",
+            "readerError": "madmind non riesce a leggere gli eventi conntrack: {error}",
+            "noAccounting": "Conteggio dei byte del kernel non attivo (nf_conntrack_acct)",
+            "lost": "{count} connessioni perse prima della lettura",
+            "maxSize": "Spazio massimo",
+            "maxSizeHint": "Il limite vale per traffico e pacchetti bloccati insieme (ora {used}): oltre, si cancellano le righe più vecchie, un'ora alla volta, anche di oggi."
         }
     },
     "settings": {
