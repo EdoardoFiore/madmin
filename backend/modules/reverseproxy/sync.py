@@ -9,6 +9,10 @@ back when nginx does not take the new ones). `proxy_check` runs the same
 check without changing anything: a host nginx would refuse is refused before
 it is committed. The backend writes no nginx file and runs no nginx command.
 
+The instance around it (unit, log rotation, directories, certbot's hook) is
+set up and removed by `module_task`; certbot runs in madmind too, from the
+host's id and domains (`proxy_certificate`, 2.35.0).
+
 Desired = every enabled host and every access list; the instance runs unless
 the module is blocked by a port conflict. Every value is checked again here
 as madmind checks it (a row may come from a restored archive): a bad domain,
@@ -22,6 +26,7 @@ import ipaddress
 import logging
 import re
 import unicodedata
+from datetime import datetime
 from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,6 +34,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import select
 
 from core.madmind.client import MadmindError, get_client
+from core.timeutil import UTC, as_utc
 
 logger = logging.getLogger(__name__)
 
@@ -178,14 +184,19 @@ async def desired(session: AsyncSession, running: Optional[bool] = None) -> tupl
     from .models import RevproxyAccessList, RevproxyHost
     from .service import is_blocked
 
-    # read only: a check runs inside the caller's open transaction
+    # read only: a check runs inside the caller's open transaction. The rows
+    # are read again from the database (populate_existing): a host the caller
+    # already holds would keep the relations it was loaded with, and miss the
+    # certificate just issued
     acls = (await session.execute(
         select(RevproxyAccessList).order_by(RevproxyAccessList.name).options(
             selectinload(RevproxyAccessList.auths), selectinload(RevproxyAccessList.rules))
+        .execution_options(populate_existing=True)
     )).scalars().all()
     hosts = (await session.execute(
         select(RevproxyHost).where(RevproxyHost.enabled == True).order_by(RevproxyHost.name)  # noqa: E712
         .options(selectinload(RevproxyHost.domains), selectinload(RevproxyHost.certificate))
+        .execution_options(populate_existing=True)
     )).scalars().all()
     lists = [acl_spec(a) for a in acls]
     if len(lists) > MAX_ACCESS_LISTS:
@@ -253,6 +264,72 @@ def message(reply: Optional[dict], ok: str = "Configurazione applicata") -> tupl
     if reply.get("error"):
         return False, str(reply["error"])
     return True, ok
+
+
+# --- Certificates and ports --------------------------------------------------------------
+
+def certificate_files(host_id) -> tuple[str, str]:
+    """(certificate, key) of a host: certbot's lineage is `madmin-<host id>`."""
+    live = f"/etc/letsencrypt/live/madmin-{host_id}"
+    return f"{live}/fullchain.pem", f"{live}/privkey.pem"
+
+
+def _time(unix: Optional[int]) -> Optional[datetime]:
+    return None if unix is None else datetime.fromtimestamp(unix, UTC)
+
+
+async def issue_certificate(host_id, domains: list[str]) -> Optional[datetime]:
+    """Get a host's certificate, or extend it to `domains`; when it ends.
+    ProxySyncError with certbot's words when it was refused."""
+    try:
+        reply = await get_client().call("proxy_certificate", {
+            "change": "issue", "host": str(host_id), "domains": list(dict.fromkeys(domains))}, timeout=400.0)
+    except MadmindError as e:
+        raise ProxySyncError(str(e)) from e
+    return _time(reply.get("expires_at"))
+
+
+async def revoke_certificate(host_id) -> Optional[str]:
+    """Revoke and delete a host's certificate. Returns why it was deleted
+    without being revoked (an expired one cannot be), None when it was."""
+    try:
+        reply = await get_client().call("proxy_certificate", {"change": "revoke", "host": str(host_id)},
+                                        timeout=600.0)
+    except MadmindError as e:
+        raise ProxySyncError(str(e)) from e
+    if reply.get("warning"):
+        logger.warning(f"Reverse proxy host {host_id}: certificate deleted but not revoked: {reply['warning']}")
+    return reply.get("warning")
+
+
+async def refresh_expiry(session: AsyncSession) -> int:
+    """The end of each certificate as it is on disk: certbot renews them on
+    its own timer. Returns how many rows changed (committed)."""
+    from .models import RevproxyCertificate
+
+    try:
+        reply = await get_client().call("proxy_certificates", timeout=30.0)
+    except MadmindError as e:
+        logger.warning(f"Reverse proxy certificates not read: {e}")
+        return 0
+    ends = {c["host"]: _time(c["expires_at"]) for c in reply.get("certificates", [])}
+    changed = 0
+    for cert in (await session.execute(select(RevproxyCertificate))).scalars().all():
+        end = ends.get(str(cert.host_id))
+        if end and as_utc(cert.expires_at) != end:
+            cert.expires_at = end
+            changed += 1
+    if changed:
+        await session.commit()
+    return changed
+
+
+async def listeners() -> dict:
+    """What else holds ports 80 and 443: {"nginx": [{port, by}], "processes": [...]}."""
+    try:
+        return await get_client().call("proxy_preflight", timeout=60.0)
+    except MadmindError as e:
+        raise ProxySyncError(str(e)) from e
 
 
 async def status() -> dict:

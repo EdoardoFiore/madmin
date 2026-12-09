@@ -9,9 +9,10 @@ import pytest
 
 from core.madmind import modules as lifecycle
 from core.madmind.client import MadmindError, MockMadmindClient
+from modules.reverseproxy import sync as reverseproxy
 
 BACKEND = Path(__file__).resolve().parents[2] / "backend"
-PURGED = ["wireguard", "openvpn", "strongswan", "dns", "dhcp"]
+PURGED = ["wireguard", "openvpn", "strongswan", "dns", "dhcp", "reverseproxy"]
 
 
 class Daemon(MockMadmindClient):
@@ -35,6 +36,7 @@ def daemon(monkeypatch, tmp_path):
     d = Daemon()
     monkeypatch.setattr(client, "get_client", lambda: d)
     monkeypatch.setattr(lifecycle, "get_client", lambda: d)
+    monkeypatch.setattr(reverseproxy, "get_client", lambda: d)
     monkeypatch.setattr(get_settings(), "data_dir", str(tmp_path))
     return d
 
@@ -84,11 +86,9 @@ def test_takeover_runs_once_and_again_after_a_failure(daemon):
 
 
 def test_modules_run_no_privileged_command():
-    """Phase 3's exit: what is left is unprivileged (qrencode, dig). The
-    reverse proxy's unit, certificates and preflight are phase 4."""
+    """What is left is unprivileged (qrencode, dig)."""
     found = set()
     for f in (BACKEND / "modules").rglob("*.py"):
-        module = f.relative_to(BACKEND / "modules").parts[0]
-        if module != "reverseproxy" and re.search(r"subprocess|os\.system|create_subprocess", f.read_text()):
+        if re.search(r"subprocess|os\.system|create_subprocess", f.read_text()):
             found.add(f.relative_to(BACKEND / "modules").as_posix())
     assert found <= {"wireguard/service.py", "dns/service.py"}, found

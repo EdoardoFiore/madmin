@@ -136,6 +136,12 @@ pub enum Call {
     ProxyCheck(revproxy::ProxyApply),
     /// nginx-revproxy.service's state.
     ProxyStatus,
+    /// Issue or revoke a proxy host's certificate (certbot).
+    ProxyCertificate(revproxy::ProxyCertificate),
+    /// The certificates on disk and their ends.
+    ProxyCertificates,
+    /// What else holds ports 80 and 443.
+    ProxyPreflight,
     /// Generate a WireGuard key or pre-shared key, sealed ([`secrets`]).
     SecretGenerate(secrets::SecretGenerate),
     /// Seal a secret that comes from outside (typed, imported).
@@ -445,6 +451,9 @@ pub fn schema() -> serde_json::Value {
         ("proxy_apply", schemars::schema_for!(revproxy::ProxyApplyReply)),
         ("proxy_check", schemars::schema_for!(revproxy::ProxyCheckReply)),
         ("proxy_status", schemars::schema_for!(revproxy::ProxyStatusReply)),
+        ("proxy_certificate", schemars::schema_for!(revproxy::ProxyCertificateReply)),
+        ("proxy_certificates", schemars::schema_for!(revproxy::ProxyCertificatesReply)),
+        ("proxy_preflight", schemars::schema_for!(revproxy::ProxyPreflightReply)),
         ("secret_generate", schemars::schema_for!(secrets::SecretReply)),
         ("secret_seal", schemars::schema_for!(secrets::SecretReply)),
         ("secret_info", schemars::schema_for!(secrets::SecretInfoReply)),

@@ -21,6 +21,7 @@ pub enum ManagedModule {
     Strongswan,
     Dns,
     Dhcp,
+    Reverseproxy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

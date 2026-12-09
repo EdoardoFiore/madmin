@@ -49,6 +49,59 @@ charon-systemd {
 }
 ";
 
+const PROXY_UNIT: &str = "\
+# Written by madmind (MADMIN): any change here is overwritten
+[Unit]
+Description=MADMIN reverse proxy (dedicated nginx instance)
+Documentation=man:nginx(8)
+After=network-online.target remote-fs.target nss-lookup.target
+Wants=network-online.target
+
+[Service]
+Type=forking
+PIDFile=/run/nginx-revproxy.pid
+ExecStartPre=/usr/sbin/nginx -t -q -c /etc/nginx-revproxy/nginx.conf
+ExecStart=/usr/sbin/nginx -c /etc/nginx-revproxy/nginx.conf
+ExecReload=/usr/sbin/nginx -t -q -c /etc/nginx-revproxy/nginx.conf
+ExecReload=/usr/sbin/nginx -c /etc/nginx-revproxy/nginx.conf -s reload
+ExecStop=-/sbin/start-stop-daemon --quiet --stop --retry QUIT/5 --pidfile /run/nginx-revproxy.pid
+TimeoutStopSec=5
+KillMode=mixed
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+";
+
+const PROXY_LOGROTATE: &str = "\
+# Written by madmind (MADMIN): any change here is overwritten
+/var/log/nginx-revproxy/*.log {
+    daily
+    missingok
+    rotate 14
+    compress
+    delaycompress
+    notifempty
+    create 0640 www-data adm
+    sharedscripts
+    postrotate
+        [ -s /run/nginx-revproxy.pid ] && kill -USR1 \"$(cat /run/nginx-revproxy.pid)\" || true
+    endscript
+}
+";
+
+/// certbot renews on its own timer: the instance then reads the new files.
+const PROXY_RENEWED: &str = "\
+#!/bin/sh
+# Written by madmind (MADMIN): any change here is overwritten
+systemctl reload nginx-revproxy.service
+";
+
+const PROXY_UNIT_FILE: &str = "etc/systemd/system/nginx-revproxy.service";
+const PROXY_LOGROTATE_FILE: &str = "etc/logrotate.d/nginx-revproxy";
+const PROXY_RENEWED_FILE: &str = "etc/letsencrypt/renewal-hooks/deploy/madmin-revproxy-reload.sh";
+
 /// Run `task` in a transient unit.
 pub async fn run(task: ModuleTask) -> Result<ModuleTaskReply, String> {
     let unit = task.clone();
@@ -73,7 +126,7 @@ fn in_unit(task: &ModuleTask) -> Result<ModuleTaskReply, String> {
         "PrivateDevices=yes",
         "NoNewPrivileges=yes",
         "RestrictAddressFamilies=AF_UNIX AF_NETLINK",
-        "CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_NET_ADMIN",
+        "CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_CHOWN CAP_NET_ADMIN",
     ];
     transient::run_self("module-task", task, &props, TASK_TIMEOUT)
 }
@@ -111,12 +164,12 @@ impl Default for System {
 
 impl System {
     fn perform(mut self, task: &ModuleTask) -> ModuleTaskReply {
-        use ManagedModule::{Dhcp, Dns, Openvpn, Strongswan, Wireguard};
+        use ManagedModule::{Dhcp, Dns, Openvpn, Reverseproxy, Strongswan, Wireguard};
         use ModuleAction::{Migrate, Purge, Setup};
         match (task.module, task.action) {
             // the kernel loads its module with the first link, the directory
             // is the package's, forwarding is MADMIN's own sysctl
-            (Wireguard, Setup) | (Dns, Migrate) => {}
+            (Wireguard, Setup) | (Dns | Reverseproxy, Migrate) => {}
             (Wireguard, Migrate) => {
                 for i in &task.interfaces {
                     self.wg_down(i.as_str(), false);
@@ -166,12 +219,7 @@ impl System {
                 self.remove("etc/sysctl.d/99-openvpn.conf");
             }
             (Strongswan, Setup) => {
-                let conf = self.root.join("etc/strongswan.d/charon-systemd.conf");
-                match sysutil::write_file(&conf, CHARON_LOG.as_bytes(), 0o644) {
-                    Ok(true) => self.did(format!("{} written", conf.display())),
-                    Ok(false) => {}
-                    Err(e) => self.warn(format!("{}: {e}", conf.display())),
-                }
+                self.put("etc/strongswan.d/charon-systemd.conf", CHARON_LOG, 0o644);
                 // the old starter daemon and charon-systemd exclude each other
                 self.stop_and_disable("strongswan-starter.service");
                 self.unit("enable", "strongswan.service");
@@ -198,8 +246,53 @@ impl System {
                     self.unit("disable", "kea-dhcp4-server.service");
                 }
             }
+            (Reverseproxy, Setup) => self.proxy_setup(),
+            (Reverseproxy, Purge) => self.proxy_purge(),
         }
         self.reply
+    }
+
+    /// The dedicated nginx instance: what its configuration (revproxy.rs)
+    /// and certbot (acme.rs) need around them. At every start of MADMIN too.
+    fn proxy_setup(&mut self) {
+        for d in [
+            "etc/nginx-revproxy/sites",
+            "etc/nginx-revproxy/snippets",
+            "etc/nginx-revproxy/htpasswd",
+            "var/log/nginx-revproxy",
+            "var/lib/nginx-revproxy",
+            "var/www/madmin-acme",
+            "var/lib/letsencrypt",
+            "var/log/letsencrypt",
+        ] {
+            self.mkdir(d);
+        }
+        // the files in it are 0644: this keeps the hashes from anyone but
+        // root and nginx's workers
+        self.restrict("etc/nginx-revproxy/htpasswd", 0o750, "www-data");
+        self.put(PROXY_LOGROTATE_FILE, PROXY_LOGROTATE, 0o644);
+        self.put(PROXY_RENEWED_FILE, PROXY_RENEWED, 0o755);
+        // where versions before 2.35.0 noted a port conflict
+        self.remove("etc/madmin/reverseproxy");
+        if self.put(PROXY_UNIT_FILE, PROXY_UNIT, 0o644) {
+            self.daemon_reload();
+        }
+        if !self.enabled("nginx-revproxy.service") {
+            self.unit("enable", "nginx-revproxy.service");
+        }
+    }
+
+    /// Its logs stay (logrotate's policy for them goes), and so do the
+    /// certificates.
+    fn proxy_purge(&mut self) {
+        self.stop_and_disable("nginx-revproxy.service");
+        for f in [PROXY_UNIT_FILE, PROXY_LOGROTATE_FILE, PROXY_RENEWED_FILE] {
+            self.remove(f);
+        }
+        self.daemon_reload();
+        for d in ["etc/nginx-revproxy", "var/lib/nginx-revproxy", "etc/madmin/reverseproxy"] {
+            self.remove(d);
+        }
     }
 
     fn did(&mut self, what: String) {
@@ -218,6 +311,18 @@ impl System {
             Ok(o) => self.warn(format!("systemctl {verb} {unit}: {}", o.stderr)),
             Err(e) => self.warn(e),
         }
+    }
+
+    fn daemon_reload(&mut self) {
+        match sysutil::run(&self.systemctl, &["daemon-reload"], self.timeout) {
+            Ok(o) if o.success => {}
+            Ok(o) => self.warn(format!("systemctl daemon-reload: {}", o.stderr)),
+            Err(e) => self.warn(e),
+        }
+    }
+
+    fn enabled(&self, unit: &str) -> bool {
+        sysutil::run(&self.systemctl, &["is-enabled", unit], self.timeout).is_ok_and(|o| o.success)
     }
 
     /// Whether systemd has a file for `unit` (a package not installed is
@@ -336,6 +441,39 @@ impl System {
         }
     }
 
+    /// True when the file was written.
+    fn put(&mut self, path: &str, content: &str, mode: u32) -> bool {
+        let path = self.root.join(path);
+        match sysutil::write_file(&path, content.as_bytes(), mode) {
+            Ok(true) => {
+                self.did(format!("{} written", path.display()));
+                true
+            }
+            Ok(false) => false,
+            Err(e) => {
+                self.warn(format!("{}: {e}", path.display()));
+                false
+            }
+        }
+    }
+
+    /// A directory's mode and group.
+    fn restrict(&mut self, dir: &str, mode: u32, group: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = self.root.join(dir);
+        let groups = std::fs::read_to_string(self.root.join("etc/group")).unwrap_or_default();
+        let gid = groups.lines().find_map(|l| {
+            let mut f = l.split(':');
+            (f.next() == Some(group)).then(|| f.nth(1)?.parse::<u32>().ok()).flatten()
+        });
+        let Some(gid) = gid else { return self.warn(format!("group {group}: not found")) };
+        let done = std::os::unix::fs::chown(&path, None, Some(gid))
+            .and_then(|()| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)));
+        if let Err(e) = done {
+            self.warn(format!("{}: {e}", path.display()));
+        }
+    }
+
     fn mkdir(&mut self, dir: &str) {
         use std::os::unix::fs::DirBuilderExt as _;
         let dir = self.root.join(dir);
@@ -398,6 +536,7 @@ mod tests {
                      show) [ \"$5\" = isc-dhcp-server.service ] && echo not-found || echo loaded;;\n\
                      list-units) echo 'openvpn-server@a.service loaded active running x';;\n\
                      list-unit-files) echo 'openvpn-server@.service disabled'; echo 'openvpn@old.service enabled';;\n\
+                     is-enabled) exit 1;;\n\
                      *) echo \"$@\" >> {log};;\nesac"
                 ),
             ),
@@ -429,6 +568,34 @@ mod tests {
 
     fn tmp() -> tempfile::TempDir {
         tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn reverseproxy_set_up_and_purged() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let t = tmp();
+        let d = t.path();
+        let gid = std::fs::metadata(d).map(|m| m.gid()).unwrap_or(0);
+        put(d, &["etc/madmin/reverseproxy/.disabled-due-to-conflict", "etc/letsencrypt/live/x/fullchain.pem"]);
+        sysutil::write_file(&d.join("etc/group"), format!("root:x:0:\nwww-data:x:{gid}:\n").as_bytes(), 0o644)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let setup = || perform(d, ManagedModule::Reverseproxy, ModuleAction::Setup, &[]);
+        let r = setup();
+        assert!(r.warnings.is_empty(), "{r:?}");
+        let mode = |f: &str| std::fs::metadata(d.join(f)).map(|m| m.permissions().mode() & 0o777).unwrap_or(0);
+        assert_eq!((mode("etc/nginx-revproxy/htpasswd"), mode(PROXY_RENEWED_FILE)), (0o750, 0o755));
+        assert!(!d.join("etc/madmin/reverseproxy").exists());
+        assert_eq!(calls(d), ["daemon-reload", "enable nginx-revproxy.service"]);
+        // again at the next start: nothing written
+        assert_eq!(setup().done, ["nginx-revproxy.service: enable"]);
+        let r = perform(d, ManagedModule::Reverseproxy, ModuleAction::Purge, &[]);
+        assert!(r.warnings.is_empty(), "{r:?}");
+        for gone in ["etc/nginx-revproxy", "var/lib/nginx-revproxy", PROXY_UNIT_FILE, PROXY_LOGROTATE_FILE] {
+            assert!(!d.join(gone).exists(), "{gone}");
+        }
+        for kept in ["var/log/nginx-revproxy", "etc/letsencrypt/live/x/fullchain.pem"] {
+            assert!(d.join(kept).exists(), "{kept}");
+        }
     }
 
     #[test]

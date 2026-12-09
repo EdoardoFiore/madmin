@@ -34,8 +34,8 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(70);
 const HEADER: &str = "# Written by madmind (MADMIN): any change here is overwritten\n";
 const PROXY_PREFIX: &str = "madmin-proxy-";
 const ACME_FILE: &str = "madmin-acme.conf";
-/// Every file is world-readable but htpasswd/, 0750 root:www-data (created
-/// by the backend), keeps the hashes from anyone but nginx's workers.
+/// Every file is world-readable but htpasswd/, 0750 root:www-data (made by
+/// lifecycle.rs), keeps the hashes from anyone but nginx's workers.
 const MODE: u32 = 0o644;
 
 /// Where the files go and the commands it runs: the real system, or a
@@ -428,7 +428,7 @@ fn restore(backup: &Backup) {
 
 fn ensure_dirs(p: &Paths) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-    // the backend creates them (htpasswd/ with nginx's group); made here
+    // lifecycle.rs creates them (htpasswd/ with nginx's group); made here
     // only when missing, htpasswd/ then closed to the workers
     for (sub, mode) in [("", 0o755), ("sites", 0o755), ("snippets", 0o755), ("htpasswd", 0o750)] {
         let d = if sub.is_empty() { p.etc.clone() } else { p.etc.join(sub) };

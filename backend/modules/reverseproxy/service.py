@@ -1,20 +1,16 @@
 """
 Reverse Proxy Module - Service Layer
 
-The dedicated nginx instance (nginx-revproxy.service, separate from the
-dashboard nginx): its systemd unit, log rotation and certbot deploy hook,
-the port preflight, certbot for Let's Encrypt, log viewing and the checks of
-the API's values. Its configuration (nginx.conf, vhosts, access list
-snippets, htpasswd files) is written by madmind from the database (sync.py,
-MADMIN 2.25.0); the backend writes none of it and runs no nginx command.
+The checks of the API's values, the port preflight, the conflict sentinel and
+the log viewer of the dedicated nginx instance (nginx-revproxy.service,
+separate from the dashboard nginx). Its configuration, unit, certificates
+and what else holds ports 80 and 443 are madmind's (sync.py): the backend
+runs no command and writes no system file.
 """
-import asyncio
 import os
 import re
 import gzip
 import unicodedata
-import shutil
-import subprocess
 import logging
 import ipaddress
 from pathlib import Path
@@ -22,50 +18,21 @@ from collections import deque
 from datetime import datetime
 from typing import List, Optional, Tuple, Dict, Any
 
-from cryptography import x509
-
-from jinja2 import Environment, FileSystemLoader, select_autoescape
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from core.fsutil import atomic_write
-from core.timeutil import as_utc, utcnow
+
+from config import get_settings
+
+from . import sync
 
 logger = logging.getLogger(__name__)
 
-# --- Paths ---
-# The module runs its own nginx instance, separate from the one serving the
-# MADMIN dashboard: a broken proxy config can never take the admin UI down.
 SERVICE_NAME = "nginx-revproxy"
-NGINX_BIN = "/usr/sbin/nginx"
-NGINX_DIR = Path("/etc/nginx-revproxy")
-NGINX_CONF = NGINX_DIR / "nginx.conf"
-SITES_DIR = NGINX_DIR / "sites"
-HTPASSWD_DIR = NGINX_DIR / "htpasswd"
-SNIPPETS_DIR = NGINX_DIR / "snippets"
 NGINX_LOG_DIR = Path("/var/log/nginx-revproxy")
-NGINX_TEMP_DIR = Path("/var/lib/nginx-revproxy")
-NGINX_PID_FILE = Path("/run/nginx-revproxy.pid")
-SYSTEMD_UNIT = Path(f"/etc/systemd/system/{SERVICE_NAME}.service")
-LOGROTATE_FILE = Path(f"/etc/logrotate.d/{SERVICE_NAME}")
-ACME_WEBROOT = Path("/var/www/madmin-acme")
-SENTINEL_DIR = Path("/etc/madmin/reverseproxy")
-SENTINEL_FILE = SENTINEL_DIR / ".disabled-due-to-conflict"
-LETSENCRYPT_LIVE = Path("/etc/letsencrypt/live")
-RENEWAL_HOOK = Path("/etc/letsencrypt/renewal-hooks/deploy/madmin-revproxy-reload.sh")
-
-# Layout used before the dedicated instance: vhosts lived in the dashboard nginx
-LEGACY_SITES_DIRS = (Path("/etc/nginx/sites-enabled"), Path("/etc/nginx/sites-available"))
-LEGACY_REVPROXY_DIR = Path("/etc/nginx/madmin-revproxy")
-
 PROXY_FILE_PREFIX = "madmin-proxy-"
-ACME_FILE = "madmin-acme.conf"
-
-_TEMPLATE_DIR = Path(__file__).parent / "templates"
-_jinja = Environment(
-    loader=FileSystemLoader(str(_TEMPLATE_DIR)),
-    autoescape=select_autoescape(disabled_extensions=("j2",), default=False),
-    keep_trailing_newline=True,
-)
+# Where versions before 2.35.0 noted a port conflict (madmind removes it when
+# it sets the instance up)
+_OLD_SENTINEL = Path("/etc/madmin/reverseproxy/.disabled-due-to-conflict")
 
 # Directives that must never appear in user-supplied nginx snippets because they
 # allow traffic hijacking, auth bypass, file-system access, or code execution.
@@ -208,26 +175,30 @@ def safe_custom_nginx_config(snippet: Optional[str], host_name: str = "") -> str
 # Sentinel (conflict marker)
 # ============================================================================
 
+def _sentinel() -> Path:
+    return Path(get_settings().data_dir) / "reverseproxy" / "blocked"
+
+
 def is_blocked() -> Tuple[bool, str]:
     """Return (True, reason) if the module is blocked by a port conflict."""
-    if SENTINEL_FILE.exists():
+    for f in (_sentinel(), _OLD_SENTINEL):
         try:
-            return True, SENTINEL_FILE.read_text().strip()
-        except Exception:
+            return True, f.read_text().strip()
+        except FileNotFoundError:
+            continue
+        except OSError:
             return True, "Conflitto porte 80/443 (dettagli non leggibili)"
     return False, ""
 
 
 def write_sentinel(reason: str) -> None:
-    SENTINEL_DIR.mkdir(parents=True, exist_ok=True)
-    SENTINEL_FILE.write_text(reason)
+    f = _sentinel()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(reason)
 
 
 def clear_sentinel() -> None:
-    try:
-        SENTINEL_FILE.unlink()
-    except FileNotFoundError:
-        pass
+    _sentinel().unlink(missing_ok=True)
 
 
 # ============================================================================
@@ -281,237 +252,24 @@ async def _check_dnat_conflicts(session: AsyncSession) -> List[str]:
     return conflicts
 
 
-def _check_nginx_conflicts() -> List[str]:
-    """Parse `nginx -T` of the system nginx (the one serving the MADMIN
-    dashboard) for listen 80/443 directives: those ports belong to the
-    dedicated reverse proxy instance."""
-    conflicts: List[str] = []
-    try:
-        result = subprocess.run(
-            ["nginx", "-T"], capture_output=True, text=True, timeout=10
-        )
-        if result.returncode != 0:
-            # nginx not running or config broken — not a conflict per se
-            return conflicts
-        text = result.stdout
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return conflicts
-
-    current_file = "<unknown>"
-    for raw in text.splitlines():
-        line = raw.strip()
-        # `# configuration file /etc/nginx/sites-enabled/foo.conf:`
-        m = re.match(r"#\s*configuration file\s+(\S+):", line)
-        if m:
-            current_file = m.group(1)
-            continue
-        # Skip files of the legacy layout: migrate_legacy_layout() removes them
-        fname = Path(current_file).name
-        if fname.startswith(PROXY_FILE_PREFIX) or fname == ACME_FILE:
-            continue
-        if "/madmin-revproxy/" in current_file:
-            continue
-        # Match `listen 80 ...;` or `listen [::]:80 ...;` (also ssl on 443)
-        lm = re.match(r"listen\s+(?:\[::\]:)?(\d+)\b", line)
-        if not lm:
-            continue
-        port = int(lm.group(1))
-        if port in (80, 443):
-            conflicts.append(
-                f"nginx ascolta su porta {port} in '{current_file}' (vhost non gestito dal modulo)"
-            )
-    return conflicts
-
-
-def _instance_pids() -> set:
-    """PIDs of the dedicated nginx instance (master + its workers)."""
-    try:
-        master = int(NGINX_PID_FILE.read_text().strip())
-    except (OSError, ValueError):
-        return set()
-    pids = {master}
-    for proc in Path("/proc").iterdir():
-        if not proc.name.isdigit():
-            continue
-        try:
-            # /proc/<pid>/stat: "pid (comm) state ppid ..."
-            ppid = int((proc / "stat").read_text().rsplit(")", 1)[1].split()[1])
-        except (OSError, ValueError, IndexError):
-            continue
-        if ppid == master:
-            pids.add(int(proc.name))
-    return pids
-
-
-def _check_listening_processes() -> List[str]:
-    """Warning-level: processes other than the dedicated instance bound to 80/443."""
-    warnings: List[str] = []
-    try:
-        result = subprocess.run(
-            ["ss", "-ltnpH"], capture_output=True, text=True, timeout=5
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return warnings
-    if result.returncode != 0:
-        return warnings
-    own = _instance_pids()
-    for line in result.stdout.splitlines():
-        parts = line.split()
-        if len(parts) < 5:
-            continue
-        local = parts[3]
-        m = re.search(r":(\d+)$", local)
-        if not m:
-            continue
-        port = int(m.group(1))
-        if port not in (80, 443):
-            continue
-        users = " ".join(parts[5:]) if len(parts) > 5 else ""
-        pids = {int(x) for x in re.findall(r"pid=(\d+)", users)}
-        if pids and pids <= own:
-            continue
-        warnings.append(f"Processo in ascolto su porta {port}: {users or '?'}")
-    return warnings
-
-
 async def preflight_check(session: AsyncSession) -> Dict[str, Any]:
-    """Return {ok, conflicts:[{type,detail}], warnings:[...]}."""
-    conflicts: List[Dict[str, str]] = []
-
-    for d in await _check_dnat_conflicts(session):
-        conflicts.append({"type": "firewall_dnat", "detail": d})
-
-    for d in await asyncio.to_thread(_check_nginx_conflicts):
-        conflicts.append({"type": "nginx_listen", "detail": d})
-
-    warnings = [
-        {"type": "process_listen", "detail": d}
-        for d in await asyncio.to_thread(_check_listening_processes)
-    ]
-    return {"ok": len(conflicts) == 0, "conflicts": conflicts, "warnings": warnings}
-
-
-def _instance_context() -> Dict[str, str]:
-    return {
-        "service": SERVICE_NAME,
-        "nginx_bin": NGINX_BIN,
-        "conf": str(NGINX_CONF),
-        "sites_dir": str(SITES_DIR),
-        "log_dir": str(NGINX_LOG_DIR),
-        "temp_dir": str(NGINX_TEMP_DIR),
-        "pid_file": str(NGINX_PID_FILE),
-    }
-
-
-# ============================================================================
-# Dedicated nginx instance (systemd unit, log rotation, renewal hook)
-# ============================================================================
-
-def _systemctl(*args: str, timeout: int = 30) -> Tuple[bool, str]:
-    """Blocking: from async code call it through asyncio.to_thread."""
+    """Return {ok, conflicts:[{type,detail}], warnings:[...]}: the panel's
+    nginx and DNAT rules on 80/443 are conflicts, other processes listening
+    there a warning."""
+    conflicts = [{"type": "firewall_dnat", "detail": d} for d in await _check_dnat_conflicts(session)]
     try:
-        r = subprocess.run(
-            ["systemctl", *args], capture_output=True, text=True, timeout=timeout
-        )
-        return r.returncode == 0, (r.stderr or r.stdout).strip()
-    except subprocess.TimeoutExpired:
-        return False, f"systemctl {' '.join(args)}: timeout"
-    except Exception as e:
-        return False, str(e)
-
-
-def _write_if_changed(path: Path, content: str, mode: Optional[int] = None) -> bool:
-    if path.exists() and path.read_text() == content:
-        return False
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(path, content, mode=mode)
-    return True
-
-
-def _restrict_to_nginx(path: Path, mode: int) -> None:
-    """Password hashes: root and nginx's group (the workers run as www-data) only."""
-    os.chmod(path, mode)
-    try:
-        shutil.chown(path, group="www-data")
-    except (LookupError, OSError, AttributeError):
-        pass
-
-
-def render_renewal_hook() -> str:
-    return (
-        "#!/bin/sh\n"
-        "# Installed by MADMIN reverseproxy module\n"
-        f"systemctl reload {SERVICE_NAME}.service\n"
-    )
-
-
-def install_instance() -> None:
-    """Create directories, systemd unit, logrotate policy and certbot deploy
-    hook for the dedicated instance and enable it at boot (its configuration
-    comes from madmind, sync.apply). Idempotent; does not start it. Runs on every startup too, so installs
-    upgraded from the shared layout get their renewal hook repointed from the
-    system nginx to the instance. Blocking (systemctl): call it from a thread."""
-    for d in (NGINX_DIR, SITES_DIR, SNIPPETS_DIR, HTPASSWD_DIR,
-              NGINX_LOG_DIR, NGINX_TEMP_DIR, ACME_WEBROOT, SENTINEL_DIR):
-        d.mkdir(parents=True, exist_ok=True)
-    # madmind writes the files 0644: this directory keeps the hashes from
-    # anyone but root and nginx's workers
-    _restrict_to_nginx(HTPASSWD_DIR, 0o750)
-
-    ctx = _instance_context()
-    _write_if_changed(LOGROTATE_FILE, _jinja.get_template("logrotate.j2").render(**ctx))
-    if _write_if_changed(SYSTEMD_UNIT, _jinja.get_template("nginx-revproxy.service.j2").render(**ctx)):
-        _systemctl("daemon-reload")
-    _systemctl("enable", f"{SERVICE_NAME}.service")
-
-    _write_if_changed(RENEWAL_HOOK, render_renewal_hook(), mode=0o755)
-    os.chmod(RENEWAL_HOOK, 0o755)
-
-
-def uninstall_instance() -> None:
-    """Stop and remove the dedicated instance. Logs are kept for logrotate.
-    Blocking (systemctl): call it from a thread."""
-    _systemctl("disable", "--now", f"{SERVICE_NAME}.service", timeout=60)
-    for f in (SYSTEMD_UNIT, LOGROTATE_FILE):
-        try:
-            f.unlink()
-        except FileNotFoundError:
-            pass
-    _systemctl("daemon-reload")
-    shutil.rmtree(NGINX_DIR, ignore_errors=True)
-    shutil.rmtree(NGINX_TEMP_DIR, ignore_errors=True)
-
-
-def migrate_legacy_layout() -> bool:
-    """Remove vhosts/snippets left in the system nginx by the pre-instance
-    layout and reload it so ports 80/443 are freed. Returns True if anything
-    was removed. Configs are regenerated from the DB by sync.apply().
-    Blocking (nginx -t, systemctl): call it from a thread."""
-    removed = False
-    for d in LEGACY_SITES_DIRS:
-        if not d.exists():
-            continue
-        for f in d.iterdir():
-            if f.name.startswith(PROXY_FILE_PREFIX) or f.name == ACME_FILE:
-                try:
-                    f.unlink()
-                    removed = True
-                except OSError as e:
-                    logger.warning("Legacy cleanup: cannot remove %s: %s", f, e)
-    if LEGACY_REVPROXY_DIR.exists():
-        shutil.rmtree(LEGACY_REVPROXY_DIR, ignore_errors=True)
-        removed = True
-
-    if removed:
-        try:
-            r = subprocess.run(["nginx", "-t"], capture_output=True, text=True, timeout=10)
-            if r.returncode == 0:
-                _systemctl("reload", "nginx")
-            else:
-                logger.warning("Legacy cleanup: system nginx -t failed: %s", r.stderr.strip())
-        except Exception as e:
-            logger.warning("Legacy cleanup: system nginx reload error: %s", e)
-    return removed
+        found = await sync.listeners()
+    except sync.ProxySyncError as e:
+        found = {}
+        warnings = [{"type": "madmind", "detail": f"Porte 80/443 non controllate: {e}"}]
+    else:
+        warnings = [{"type": "process_listen",
+                     "detail": f"Processo in ascolto su porta {p['port']}: {p['by'] or '?'}"}
+                    for p in found.get("processes", [])]
+    conflicts += [{"type": "nginx_listen",
+                   "detail": f"nginx ascolta su porta {n['port']} in '{n['by']}' (vhost non gestito dal modulo)"}
+                  for n in found.get("nginx", [])]
+    return {"ok": not conflicts, "conflicts": conflicts, "warnings": warnings}
 
 
 def hash_password(plain: str) -> str:
@@ -523,99 +281,6 @@ def hash_password(plain: str) -> str:
     import bcrypt
     from core.auth.service import bcrypt_input
     return bcrypt.hashpw(bcrypt_input(plain), bcrypt.gensalt()).decode()
-
-
-# ============================================================================
-# Certificates (Let's Encrypt via certbot --webroot)
-# ============================================================================
-
-def cert_name(host_id) -> str:
-    return f"madmin-{host_id}"
-
-
-def issue_certificate(
-    host_id, primary_domain: str, san_domains: List[str], email: Optional[str] = None
-) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
-    """
-    Request (or expand) a Let's Encrypt cert for the given domains via HTTP-01.
-
-    Returns (ok, message, cert_info). cert_info has cert_path/key_path/expires_at.
-    """
-    ACME_WEBROOT.mkdir(parents=True, exist_ok=True)
-    name = cert_name(host_id)
-
-    args = [
-        "certbot", "certonly",
-        "--webroot", "-w", str(ACME_WEBROOT),
-        "--cert-name", name,
-        "--non-interactive", "--agree-tos",
-        "--expand", "--keep-until-expiring",
-    ]
-    if email:
-        args += ["--email", email]
-    else:
-        args += ["--register-unsafely-without-email"]
-    args += ["-d", primary_domain]
-    for d in san_domains or []:
-        if d and d != primary_domain:
-            args += ["-d", d]
-
-    try:
-        r = subprocess.run(args, capture_output=True, text=True, timeout=180)
-    except FileNotFoundError:
-        return False, "certbot non installato", None
-    except subprocess.TimeoutExpired:
-        return False, "certbot timeout", None
-
-    if r.returncode != 0:
-        return False, (r.stderr or r.stdout).strip()[-2000:], None
-
-    live_dir = LETSENCRYPT_LIVE / name
-    cert_path = live_dir / "fullchain.pem"
-    key_path = live_dir / "privkey.pem"
-    if not cert_path.exists() or not key_path.exists():
-        return False, f"Certbot ok ma file mancanti in {live_dir}", None
-
-    info = {
-        "cert_path": str(cert_path),
-        "key_path": str(key_path),
-        "expires_at": _read_cert_expiry(cert_path),
-        "issued_at": utcnow(),
-    }
-    return True, "issued", info
-
-
-def revoke_certificate(host_id) -> Tuple[bool, str]:
-    name = cert_name(host_id)
-    live = LETSENCRYPT_LIVE / name / "fullchain.pem"
-    if not live.exists():
-        return True, "no cert"
-    try:
-        r = subprocess.run(
-            ["certbot", "revoke", "--non-interactive",
-             "--cert-path", str(live), "--reason", "cessationofoperation"],
-            capture_output=True, text=True, timeout=60,
-        )
-        if r.returncode != 0:
-            return False, (r.stderr or r.stdout).strip()[-2000:]
-        subprocess.run(
-            ["certbot", "delete", "--non-interactive", "--cert-name", name],
-            capture_output=True, text=True, timeout=30,
-        )
-        return True, "revoked"
-    except Exception as e:
-        return False, str(e)
-
-
-def _read_cert_expiry(cert_path: Path) -> Optional[datetime]:
-    try:
-        cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
-        try:
-            return cert.not_valid_after_utc
-        except AttributeError:
-            return as_utc(cert.not_valid_after)  # cryptography < 42
-    except Exception:
-        return None
 
 
 # ============================================================================

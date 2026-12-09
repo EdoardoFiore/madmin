@@ -8,6 +8,7 @@ through madmind after the commit (sync.apply); a host change is checked with
 """
 import asyncio
 import logging
+import socket
 import uuid
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Path as FastapiPath
@@ -92,17 +93,9 @@ _BACKEND_PORT = 8000  # uvicorn on 127.0.0.1 (scripts/setup-madmin.sh)
 
 def _local_addresses() -> set:
     """Every address configured on the gateway's interfaces."""
-    import json
-    import subprocess
-    addrs = set()
-    try:
-        out = subprocess.run(["ip", "-j", "addr", "show"], capture_output=True,
-                             text=True, timeout=10, check=True).stdout
-        addrs = {a["local"] for i in json.loads(out or "[]")
-                 for a in i.get("addr_info", []) if a.get("local")}
-    except Exception:
-        pass
-    return addrs
+    import psutil
+    return {a.address.split("%", 1)[0] for addrs in psutil.net_if_addrs().values()
+            for a in addrs if a.family in (socket.AF_INET, socket.AF_INET6)}
 
 
 async def _check_forward_target(forward_host: str, forward_port: int) -> None:
@@ -113,7 +106,6 @@ async def _check_forward_target(forward_host: str, forward_port: int) -> None:
     rate limit of the main nginx. Other local services stay allowed.
     """
     import ipaddress
-    import socket
     from core.settings.service import network_service
     try:
         panel_port = await network_service._get_current_port()
@@ -422,9 +414,11 @@ async def delete_host(
     _user: User = Depends(require_permission("reverseproxy.manage")),
 ):
     host = await _load_host(db, host_id)
-    # Best-effort revoke cert
     if host.certificate:
-        await asyncio.to_thread(svc.revoke_certificate, host.id)
+        try:
+            await proxysync.revoke_certificate(host.id)
+        except proxysync.ProxySyncError as e:
+            logger.warning(f"Reverse proxy host {host.name!r} deleted, its certificate is still there: {e}")
     await db.delete(host)
     await db.commit()
     await _apply(db)
@@ -476,11 +470,11 @@ async def issue_host_certificate(
 
     primary = host.domains[0].domain
     sans = [d.domain for d in host.domains[1:]]
-    # certbot is a blocking subprocess (up to ~180s) — run in thread pool
-    # to avoid blocking the entire FastAPI event loop
-    ok, msg, info = await asyncio.to_thread(svc.issue_certificate, host.id, primary, sans)
-    if not ok:
-        raise HTTPException(status_code=500, detail=f"certbot ha fallito: {msg}")
+    try:
+        expires_at = await proxysync.issue_certificate(host.id, [primary, *sans])
+    except proxysync.ProxySyncError as e:
+        raise HTTPException(status_code=500, detail=f"certbot ha fallito: {e}")
+    cert_path, key_path = proxysync.certificate_files(host.id)
 
     cert = host.certificate
     if cert is None:
@@ -489,10 +483,10 @@ async def issue_host_certificate(
             provider="letsencrypt",
             domain=primary,
             san_domains=sans,
-            cert_path=info["cert_path"],
-            key_path=info["key_path"],
-            issued_at=info["issued_at"],
-            expires_at=info["expires_at"],
+            cert_path=cert_path,
+            key_path=key_path,
+            issued_at=utcnow(),
+            expires_at=expires_at,
             last_renewal_status="issued",
             auto_renew=True,
         )
@@ -501,10 +495,10 @@ async def issue_host_certificate(
         cert.provider = "letsencrypt"
         cert.domain = primary
         cert.san_domains = sans
-        cert.cert_path = info["cert_path"]
-        cert.key_path = info["key_path"]
-        cert.issued_at = info["issued_at"]
-        cert.expires_at = info["expires_at"]
+        cert.cert_path = cert_path
+        cert.key_path = key_path
+        cert.issued_at = utcnow()
+        cert.expires_at = expires_at
         cert.last_renewal_status = "issued"
 
     await db.commit()
@@ -534,13 +528,16 @@ async def revoke_host_certificate(
     host = await _load_host(db, host_id)
     if not host.certificate:
         raise HTTPException(status_code=404, detail="Nessun certificato")
-    await asyncio.to_thread(svc.revoke_certificate, host.id)
+    try:
+        warning = await proxysync.revoke_certificate(host.id)
+    except proxysync.ProxySyncError as e:
+        raise HTTPException(status_code=500, detail=f"certbot ha fallito: {e}")
     await db.delete(host.certificate)
     # If force_https was on, drop it so vhost still works HTTP-only
     host.force_https = False
     await db.commit()
     await _apply(db)
-    return {"ok": True}
+    return {"ok": True, "warning": warning}
 
 
 # ============================================================================

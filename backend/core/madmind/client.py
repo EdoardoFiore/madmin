@@ -15,6 +15,7 @@ import itertools
 import json
 import logging
 import os
+import time
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -256,6 +257,8 @@ class MockMadmindClient(MadmindClient):
         # Reverse proxy: the last proxy_apply, nginx-revproxy running or not
         self.proxy: Optional[dict] = None
         self.proxy_up = False
+        self.certificates: dict[str, int] = {}      # host id -> unix time of its end
+        self.listeners: dict = {"nginx": [], "processes": []}
         # Events madmind would have recorded (events_read)
         self.events: list[dict] = []
         # Blocked packets madmind would have read from NFLOG (blocked_read)
@@ -265,7 +268,6 @@ class MockMadmindClient(MadmindClient):
 
     def mock_event(self, kind: str, message: str, *, category: str = "system", level: str = "info",
                    module: Optional[str] = None, obj: Optional[str] = None, data: Optional[dict] = None) -> None:
-        import time
         self.events.append({"seq": len(self.events) + 1, "ts": int(time.time() * 1000), "category": category,
                             "module": module, "level": level, "kind": kind, "object": obj, "message": message,
                             "data": dict(data or {})})
@@ -273,7 +275,6 @@ class MockMadmindClient(MadmindClient):
     def mock_blocked(self, rule: str, src: str, dst: str, *, proto: int = 6, sport: Optional[int] = None,
                      dport: Optional[int] = None, iif: Optional[str] = None, oif: Optional[str] = None,
                      tcp_flags: Optional[str] = None, length: int = 60) -> None:
-        import time
         p = {"seq": len(self.blocked) + 1, "ts": int(time.time() * 1000), "rule": rule, "family": 4,
              "proto": proto, "src": src, "dst": dst, "len": length}
         for k, v in (("sport", sport), ("dport", dport), ("iif", iif), ("oif", oif), ("tcp_flags", tcp_flags)):
@@ -284,7 +285,6 @@ class MockMadmindClient(MadmindClient):
     def mock_traffic(self, rule: int, src: str, dst: str, *, proto: int = 6, sport: Optional[int] = None,
                      dport: Optional[int] = None, snat: Optional[str] = None, dnat: Optional[str] = None,
                      bytes_out: int = 0, bytes_in: int = 0, seconds: float = 1.0) -> None:
-        import time
         end = int(time.time() * 1000)
         r = {"seq": len(self.traffic) + 1, "start": end - int(seconds * 1000), "end": end, "rule": rule,
              "proto": proto, "src": src, "dst": dst, "packets_out": 1, "bytes_out": bytes_out, "packets_in": 1,
@@ -297,7 +297,6 @@ class MockMadmindClient(MadmindClient):
     def _capture(self, method: str, p: dict) -> Any:
         """Two packets a second, so the panel can be tried without root."""
         import base64
-        import time
         if method == "capture_start":
             cid = len(self.captures) + 1
             self.captures[cid] = {**p, "started": time.monotonic(), "ended": None, "end": None}
@@ -327,17 +326,14 @@ class MockMadmindClient(MadmindClient):
         return None
 
     def _end(self, outcome: str, reason: str) -> None:
-        import time
         self.pending_until = None
         self.last_commit = {"outcome": outcome, "reason": reason, "at": int(time.time())}
 
     def _expire(self) -> None:
-        import time
         if self.pending_until is not None and time.time() >= self.pending_until:
             self._end("rolled_back", "timeout")
 
     async def call(self, method: str, params: Optional[dict] = None, timeout: Optional[float] = None) -> Any:
-        import time
         self._expire()
         if any(m == method for m, _, _ in SECRET_FIELDS) and params is not None:
             # madmind opens the sealed fields (a value not sealed is refused)
@@ -612,6 +608,19 @@ class MockMadmindClient(MadmindClient):
                     "reloaded": self.proxy_up and was and bool(changed), "without_certificate": []}
         if method == "proxy_check":
             return {"errors": []}
+        if method == "proxy_certificate":
+            host = params["host"]
+            if params["change"] == "revoke":
+                self.certificates.pop(host, None)
+                return {"expires_at": None, "warning": None}
+            if not params.get("domains"):
+                raise MadmindError("invalid", "domains: from 1 to 100")
+            self.certificates[host] = int(time.time()) + 90 * 86400
+            return {"expires_at": self.certificates[host], "warning": None}
+        if method == "proxy_certificates":
+            return {"certificates": [{"host": h, "expires_at": t} for h, t in sorted(self.certificates.items())]}
+        if method == "proxy_preflight":
+            return self.listeners
         if method == "proxy_status":
             return {"active": self.proxy_up, "state": "active" if self.proxy_up else "inactive"}
         if method == "firewall_status":

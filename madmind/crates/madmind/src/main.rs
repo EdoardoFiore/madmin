@@ -3,6 +3,7 @@
 //! Phase 1: the socket, protocol negotiation and health. Firewall, network,
 //! VPN and services move here in the next phases.
 
+mod acme;
 mod capture;
 mod cron;
 mod ct;

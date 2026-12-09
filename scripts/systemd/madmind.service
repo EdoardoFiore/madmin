@@ -57,8 +57,9 @@ Environment=RUST_LOG=info
 # which madmind does not have. Network (2.33.0): MADMIN's netplan files under
 # /etc/netplan (`netplan generate`/`apply` in a transient unit as well) and
 # the /32 addresses of the firewall's IP pools. The panel's nginx, root's
-# crontab and tcpdump (2.34.0) each run in a transient unit of their own with
-# what they need: this sandbox gets nothing more.
+# crontab and tcpdump (2.34.0), certbot and the reverse proxy's unit (2.35.0)
+# each run in a transient unit of their own with what they need: this sandbox
+# gets nothing more.
 User=root
 NoNewPrivileges=yes
 ProtectSystem=strict

@@ -1,12 +1,14 @@
 """Reverse proxy through madmind (2.25.0): hosts and access lists from the
 rows, every value checked as madmind-api's revproxy.rs checks it."""
 import asyncio
+import ipaddress
 import uuid
 from types import SimpleNamespace as NS
 
 import pytest
 
-from modules.reverseproxy import sync
+from core.madmind.client import MadmindError, MockMadmindClient
+from modules.reverseproxy import service, sync
 
 ACL_ID = uuid.UUID("1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed")
 
@@ -123,3 +125,83 @@ def test_mock_madmind_proxy():
     assert not r["changed"] and not r["reloaded"]
     assert asyncio.run(m.call("proxy_check", config)) == {"errors": []}
     assert asyncio.run(m.call("proxy_apply", {**config, "running": False}))["stopped"]
+
+
+# -- Certificates, ports and the conflict sentinel (2.35.0) ------------------------------
+
+class Rows:
+    """A session with the certificate rows (or the DNAT rules) only."""
+
+    def __init__(self, rows):
+        self.rows, self.commits = rows, 0
+
+    async def execute(self, _):
+        return NS(scalars=lambda: NS(all=lambda: self.rows))
+
+    async def commit(self):
+        self.commits += 1
+
+
+@pytest.fixture
+def mock(monkeypatch, tmp_path):
+    from config import get_settings
+    m = MockMadmindClient()
+    monkeypatch.setattr(sync, "get_client", lambda: m)
+    monkeypatch.setattr(get_settings(), "data_dir", str(tmp_path))
+    monkeypatch.setattr(service, "_OLD_SENTINEL", tmp_path / "old")
+    return m
+
+
+def test_certificate_issued_renewed_revoked(mock):
+    host = _host().id
+
+    async def run():
+        end = await sync.issue_certificate(host, ["a.lab", "b.lab", "a.lab"])
+        assert end.tzinfo and mock.certificates == {str(host): int(end.timestamp())}
+        rows = Rows([NS(host_id=host, expires_at=None), NS(host_id=ACL_ID, expires_at=None)])
+        assert await sync.refresh_expiry(rows) == 1 and rows.rows[0].expires_at == end
+        assert rows.rows[1].expires_at is None
+        assert await sync.refresh_expiry(rows) == 0 and rows.commits == 1
+        # renewed by certbot's own timer
+        mock.certificates[str(host)] += 86400
+        assert await sync.refresh_expiry(rows) == 1 and (rows.rows[0].expires_at - end).days == 1
+        assert await sync.revoke_certificate(host) is None and not mock.certificates
+        with pytest.raises(sync.ProxySyncError):
+            await sync.issue_certificate(host, [])
+    asyncio.run(run())
+    assert sync.certificate_files(host)[1] == f"/etc/letsencrypt/live/madmin-{host}/privkey.pem"
+
+
+def test_preflight(mock, monkeypatch):
+    check = lambda rules=(): asyncio.run(service.preflight_check(Rows(list(rules))))  # noqa: E731
+    assert check() == {"ok": True, "conflicts": [], "warnings": []}
+    mock.listeners = {"nginx": [{"port": 443, "by": "/etc/nginx/x.conf"}], "processes": [{"port": 80, "by": ""}]}
+    out = check([NS(id=1, port="80:90", to_destination="10.0.0.2")])
+    assert not out["ok"] and [c["type"] for c in out["conflicts"]] == ["firewall_dnat", "nginx_listen"]
+    assert "443" in out["conflicts"][1]["detail"] and [w["type"] for w in out["warnings"]] == ["process_listen"]
+
+    async def down(*_a, **_k):
+        raise MadmindError("failed", "no unit")
+    monkeypatch.setattr(mock, "call", down)
+    out = check()
+    assert out["ok"] and out["warnings"][0]["type"] == "madmind"
+
+
+def test_sentinel(mock, tmp_path):
+    assert service.is_blocked() == (False, "")
+    service.write_sentinel("port 80")
+    assert service.is_blocked() == (True, "port 80")
+    service.clear_sentinel()
+    service.clear_sentinel()
+    assert service.is_blocked() == (False, "")
+    # noted by a version before 2.35.0
+    (tmp_path / "old").write_text("busy")
+    assert service.is_blocked() == (True, "busy")
+
+
+def test_local_addresses():
+    from modules.reverseproxy.router import _local_addresses
+    addrs = _local_addresses()
+    assert "127.0.0.1" in addrs
+    for a in addrs:
+        assert "%" not in a and ipaddress.ip_address(a)     # no MAC address

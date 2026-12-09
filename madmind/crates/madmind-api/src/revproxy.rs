@@ -459,11 +459,97 @@ pub struct ProxyStatusReply {
     pub state: String,
 }
 
+// --- Certificates and ports ------------------------------------------------------
+
+/// The Let's Encrypt certificate of a host (certbot, HTTP-01 through the
+/// instance): its lineage is `madmin-<host id>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "change", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProxyCertificate {
+    /// Get it, or extend it to these domains; the first one names it.
+    Issue { host: String, domains: Vec<String> },
+    /// Revoke and delete it; nothing to do when there is none.
+    Revoke { host: String },
+}
+
+impl ProxyCertificate {
+    pub fn check(&self) -> Result<(), String> {
+        let (Self::Issue { host, .. } | Self::Revoke { host }) = self;
+        if !valid_id(host) {
+            return Err(format!("host {host:?}: not an id"));
+        }
+        if let Self::Issue { domains, .. } = self {
+            if domains.is_empty() || domains.len() > MAX_DOMAINS {
+                return Err(format!("domains: from 1 to {MAX_DOMAINS}"));
+            }
+            if let Some(d) = domains.iter().find(|d| !valid_domain(d)) {
+                return Err(format!("domain {d:?}: not valid"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProxyCertificateReply {
+    /// Unix time.
+    pub expires_at: Option<i64>,
+    /// Deleted, but not revoked: why.
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProxyHostCertificate {
+    pub host: String,
+    pub expires_at: i64,
+}
+
+/// The certificates as they are on disk (certbot renews them on its own).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProxyCertificatesReply {
+    pub certificates: Vec<ProxyHostCertificate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProxyListener {
+    pub port: u16,
+    /// The configuration file, or the processes as `ss` names them.
+    pub by: String,
+}
+
+/// What else holds ports 80 and 443.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProxyPreflightReply {
+    /// `listen` directives of the system's nginx (the panel's).
+    pub nginx: Vec<ProxyListener>,
+    /// Processes other than the instance.
+    pub processes: Vec<ProxyListener>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+    #[test]
+    fn certificates() {
+        let check = |v: serde_json::Value| {
+            serde_json::from_value::<ProxyCertificate>(v).map_err(|e| e.to_string()).and_then(|c| c.check())
+        };
+        use serde_json::json;
+        assert_eq!(check(json!({"change": "issue", "host": ID, "domains": ["a.lab"]})), Ok(()));
+        assert_eq!(check(json!({"change": "revoke", "host": ID})), Ok(()));
+        for bad in [
+            json!({"change": "issue", "host": ID, "domains": []}),
+            json!({"change": "issue", "host": ID, "domains": ["--server"]}),
+            json!({"change": "issue", "host": "../x", "domains": ["a.lab"]}),
+            json!({"change": "issue", "host": ID, "domains": ["a.lab"], "email": "x"}),
+            json!({"change": "revoke", "host": "example.org"}),
+        ] {
+            assert!(check(bad.clone()).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn values() {

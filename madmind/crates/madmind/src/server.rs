@@ -461,6 +461,21 @@ async fn handle(
             Ok(()) => Response::ok(request.id, &svc.proxy.check(req).await),
         },
         Call::ProxyStatus => Response::ok(request.id, &svc.proxy.status().await),
+        Call::ProxyCertificate(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => match crate::acme::certificate(req).await {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+            },
+        },
+        Call::ProxyCertificates => match crate::acme::certificates().await {
+            Ok(reply) => Response::ok(request.id, &reply),
+            Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+        },
+        Call::ProxyPreflight => match crate::acme::preflight().await {
+            Ok(reply) => Response::ok(request.id, &reply),
+            Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+        },
         Call::OvpnKill(req) => match req.check() {
             Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
             Ok(()) => match svc.ovpn.kill(req).await {
