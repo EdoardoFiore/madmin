@@ -348,6 +348,50 @@ async fn handle(
             Ok(reply) => Response::ok(request.id, &reply),
             Err(e) => Response::err(request.id, ErrorCode::Failed, e),
         },
+        Call::Panel(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => match crate::panel::run(req).await {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+            },
+        },
+        Call::Cron(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => match crate::cron::run(req).await {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+            },
+        },
+        Call::CaptureCheck(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => match crate::capture::check(req).await {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+            },
+        },
+        Call::CaptureStart(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => match crate::capture::captures().start(req).await {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+            },
+        },
+        Call::CaptureRead(req) => match crate::capture::captures().read(&req) {
+            Ok(reply) => Response::ok(request.id, &reply),
+            Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+        },
+        Call::CaptureStop(req) => match crate::capture::captures().stop(req).await {
+            Ok(reply) => Response::ok(request.id, &reply),
+            Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+        },
+        Call::CaptureFetch(req) => match crate::capture::captures().fetch(&req) {
+            Ok(reply) => Response::ok(request.id, &reply),
+            Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+        },
+        Call::CaptureDelete(req) => match crate::capture::captures().delete(req).await {
+            Ok(reply) => Response::ok(request.id, &reply),
+            Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+        },
         Call::WgApply(req) => match req.check() {
             Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
             Ok(()) => match svc.wg.apply(req).await {

@@ -458,6 +458,10 @@ async def lifespan(app: FastAPI):
 
     traffic_task = spawn_background(traffic_sample_task(), "firewall-traffic-sampling")
 
+    # The panel's certificate where madmind keeps it (once, after the update)
+    from core.settings.service import network_service
+    spawn_background(network_service.setup(), "panel-setup")
+
     # Traffic captures: none survives a restart; the pcap of an ended one is
     # removed once its download window is over
     from core.firewall import capture as fw_capture
@@ -467,7 +471,7 @@ async def lifespan(app: FastAPI):
         while True:
             try:
                 await asyncio.sleep(300)
-                fw_capture.cleanup_expired()   # on the loop: it edits the session registry
+                await fw_capture.cleanup_expired()
             except asyncio.CancelledError:
                 break
             except Exception:

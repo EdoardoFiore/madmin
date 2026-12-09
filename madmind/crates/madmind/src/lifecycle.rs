@@ -5,7 +5,7 @@
 //! `systemctl disable` rewrites the SysV links under /etc, and a purge empties
 //! directories madmind otherwise never writes. The task runs in a transient
 //! unit (systemd-run), where this same binary is started as `madmind
-//! module-task <module> <action>`: what it touches is fixed below, only the
+//! module-task`: what it touches is fixed below, only the
 //! names of the interfaces come from outside, checked twice.
 
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use std::time::Duration;
 use madmind_api::modules::{ManagedModule, ModuleAction, ModuleTask, ModuleTaskReply};
 use tracing::{info, warn};
 
-use crate::sysutil;
+use crate::{sysutil, transient};
 
 /// The whole task (stopping an OpenVPN or wg-quick unit can take a while).
 const TASK_TIMEOUT: Duration = Duration::from_secs(280);
@@ -51,9 +51,9 @@ charon-systemd {
 
 /// Run `task` in a transient unit.
 pub async fn run(task: ModuleTask) -> Result<ModuleTaskReply, String> {
-    let json = serde_json::to_string(&task).map_err(|e| e.to_string())?;
+    let unit = task.clone();
     let reply =
-        tokio::task::spawn_blocking(move || in_unit(&json)).await.map_err(|e| format!("module task: {e}"))??;
+        tokio::task::spawn_blocking(move || in_unit(&unit)).await.map_err(|e| format!("module task: {e}"))??;
     for d in &reply.done {
         info!("{:?} {:?}: {d}", task.module, task.action);
     }
@@ -63,10 +63,7 @@ pub async fn run(task: ModuleTask) -> Result<ModuleTaskReply, String> {
     Ok(reply)
 }
 
-fn in_unit(json: &str) -> Result<ModuleTaskReply, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("own path: {e}"))?;
-    let exe = exe.to_str().ok_or("own path: not UTF-8")?;
-    let max = format!("RuntimeMaxSec={}", TASK_TIMEOUT.as_secs() - 10);
+fn in_unit(task: &ModuleTask) -> Result<ModuleTaskReply, String> {
     // ProtectSystem=yes: /usr and /boot read-only, /etc is what it works on.
     // wg-quick down takes away addresses, routes and its nft table.
     let props = [
@@ -77,23 +74,13 @@ fn in_unit(json: &str) -> Result<ModuleTaskReply, String> {
         "NoNewPrivileges=yes",
         "RestrictAddressFamilies=AF_UNIX AF_NETLINK",
         "CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_NET_ADMIN",
-        max.as_str(),
     ];
-    let mut args = vec!["--wait", "--pipe", "--quiet", "--collect"];
-    for p in props {
-        args.extend(["-p", p]);
-    }
-    args.extend(["--", exe, "module-task", json]);
-    let out = sysutil::run(Path::new("/usr/bin/systemd-run"), &args, TASK_TIMEOUT)?;
-    if !out.success {
-        return Err(format!("module task: {}", if out.stderr.is_empty() { "failed" } else { &out.stderr }));
-    }
-    serde_json::from_str(&out.stdout).map_err(|e| format!("module task: unreadable answer: {e}"))
+    transient::run_self("module-task", task, &props, TASK_TIMEOUT)
 }
 
 /// The `module-task` command, inside the transient unit: the reply as JSON.
-pub fn command(json: &str) -> Result<String, String> {
-    let task: ModuleTask = serde_json::from_str(json).map_err(|e| e.to_string())?;
+pub fn command() -> Result<String, String> {
+    let task: ModuleTask = transient::read_task()?;
     task.check()?;
     serde_json::to_string(&System::default().perform(&task)).map_err(|e| e.to_string())
 }

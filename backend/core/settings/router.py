@@ -636,8 +636,9 @@ async def upload_ssl_certificate(
         if ca_file:
             ca_content = await ca_file.read()
 
-        info = await network_service.upload_custom_cert(cert_content, key_content, ca_content)
-        return info
+        return await network_service.upload_custom_cert(cert_content, key_content, ca_content)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"Error uploading SSL certificate: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Internal server error")

@@ -11,11 +11,12 @@ import logging
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 
 from core.auth.dependencies import require_permission
 from core.auth.models import User
 from core.http import get_client_ip
+from core.madmind.client import MadmindError
 from . import capture
 
 logger = logging.getLogger(__name__)
@@ -125,9 +126,21 @@ async def download_capture(
         raise HTTPException(status_code=409, detail="Cattura ancora in corso")
     if not sess.has_pcap():
         raise HTTPException(status_code=404, detail="Nessun pacchetto catturato")
+    pieces = capture.pcap(sess)
+    try:
+        # the first piece before the answer starts: no file, no 200
+        first = await anext(pieces, b"")
+    except MadmindError as e:
+        raise HTTPException(status_code=404, detail=f"Cattura non disponibile: {e.message}")
+
+    async def body():
+        yield first
+        async for piece in pieces:
+            yield piece
+
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(sess.started_at))
-    return FileResponse(
-        sess.pcap_path,
+    return StreamingResponse(
+        body(),
         media_type="application/vnd.tcpdump.pcap",
-        filename=f"capture-{sess.interface}-{stamp}.pcap",
+        headers={"Content-Disposition": f'attachment; filename="capture-{sess.interface}-{stamp}.pcap"'},
     )

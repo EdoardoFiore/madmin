@@ -20,6 +20,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub mod blocked;
+pub mod capture;
 pub mod dhcp;
 pub mod dns;
 pub mod events;
@@ -28,6 +29,7 @@ pub mod ipsec;
 pub mod modules;
 pub mod network;
 pub mod openvpn;
+pub mod panel;
 pub mod pki;
 pub mod revproxy;
 pub mod secrets;
@@ -170,6 +172,19 @@ pub enum Call {
     PoolAddresses(network::PoolAddresses),
     /// Restart MADMIN (and madmind with it).
     MadminRestart,
+    /// Port, public downloads and certificate of the panel's nginx ([`panel`]).
+    Panel(panel::PanelTask),
+    /// Root's crontab: jobs of the scripts directory ([`panel`]).
+    Cron(panel::CronTask),
+    /// Compile a capture filter ([`capture`]).
+    CaptureCheck(capture::CaptureCheck),
+    CaptureStart(capture::CaptureStart),
+    CaptureRead(capture::CaptureRead),
+    CaptureStop(capture::CaptureId),
+    /// A piece of an ended capture's pcap.
+    CaptureFetch(capture::CaptureFetch),
+    /// Forget a capture and its pcap.
+    CaptureDelete(capture::CaptureId),
     /// What is loaded, since when, how often it was put back.
     FirewallStatus,
     /// The events recorded after a cursor.
@@ -406,6 +421,11 @@ pub fn schema() -> serde_json::Value {
         ("netplan_delete", schemars::schema_for!(network::NetplanChangeReply)),
         ("netplan_read", schemars::schema_for!(network::NetplanReadReply)),
         ("pool_addresses", schemars::schema_for!(network::PoolAddressesReply)),
+        ("panel", schemars::schema_for!(panel::PanelReply)),
+        ("cron", schemars::schema_for!(panel::CronReply)),
+        ("capture_start", schemars::schema_for!(capture::CaptureId)),
+        ("capture_read", schemars::schema_for!(capture::CaptureReadReply)),
+        ("capture_fetch", schemars::schema_for!(capture::CaptureFetchReply)),
         ("wg_apply", schemars::schema_for!(wireguard::WgApplyReply)),
         ("wg_status", schemars::schema_for!(wireguard::WgStatusReply)),
         ("ipsec_apply", schemars::schema_for!(ipsec::IpsecApplyReply)),

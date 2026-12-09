@@ -29,6 +29,9 @@ RuntimeDirectoryMode=0750
 # pre-shared keys, password hashes
 StateDirectory=madmind
 StateDirectoryMode=0700
+# Packet captures (2.34.0), emptied at every start
+CacheDirectory=madmind
+CacheDirectoryMode=0700
 Environment=RUST_LOG=info
 
 # Root, with only what its subsystems need: the socket, and since 2.10.0 the
@@ -53,7 +56,9 @@ Environment=RUST_LOG=info
 # D-Bus to PID 1) with the network nginx needs to resolve upstream names,
 # which madmind does not have. Network (2.33.0): MADMIN's netplan files under
 # /etc/netplan (`netplan generate`/`apply` in a transient unit as well) and
-# the /32 addresses of the firewall's IP pools.
+# the /32 addresses of the firewall's IP pools. The panel's nginx, root's
+# crontab and tcpdump (2.34.0) each run in a transient unit of their own with
+# what they need: this sandbox gets nothing more.
 User=root
 NoNewPrivileges=yes
 ProtectSystem=strict

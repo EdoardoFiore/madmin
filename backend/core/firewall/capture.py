@@ -1,15 +1,16 @@
 """
 MADMIN traffic capture (tcpdump)
 
-Live packet capture for troubleshooting from the panel. One tcpdump process
-per capture writes the pcap and prints the packets at the same time
-(`-w <file> --print`, tcpdump >= 4.99): the lines are streamed to the browser,
-the file can be downloaded for Wireshark once the capture ends.
+Live packet capture for troubleshooting from the panel. madmind runs one
+tcpdump per capture (`capture_*`): its lines are read with a cursor and
+streamed to the browser, the pcap can be downloaded for Wireshark once the
+capture ends.
 
 Bounded on every side: duration, packet count, pcap size, lines per second
 sent to the browser (the rest is counted as dropped, the pcap keeps it all),
-captures running at once. The process is stopped when the stream ends (the
-browser left), on an explicit stop, by the limits, and at shutdown.
+captures running at once. tcpdump is stopped when the stream ends (the browser
+left), on an explicit stop, by the limits, at shutdown, and by madmind itself
+when nobody reads the capture any more.
 
 The streamed lines go back over HTTPS: capturing the management interface
 would capture its own stream, so the panel's own connection is excluded by
@@ -20,6 +21,7 @@ import ipaddress
 import logging
 import os
 import re
+import shutil
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -29,17 +31,16 @@ from typing import AsyncIterator, Dict, List, Optional
 from pydantic import BaseModel, field_validator
 
 from config import get_settings
+from core.concurrency import spawn_background
+from core.madmind.client import MadmindError, MadmindUnavailable, get_client
 
 logger = logging.getLogger(__name__)
-settings = get_settings()
 
 DEFAULT_DURATION = 60
 MAX_DURATION = 600
 DEFAULT_PACKETS = 1000
 MAX_PACKETS = 100_000
-MAX_PCAP_BYTES = 50 * 1024 * 1024
 LINES_PER_SECOND = 200          # sent to the browser; the pcap keeps everything
-MAX_LINE_CHARS = 2000
 MAX_RUNNING = 3                 # captures at once, one per user
 PCAP_TTL = 1800                 # an ended capture's pcap stays downloadable this long
 HEARTBEAT = 15                  # under nginx's proxy_read_timeout (300s)
@@ -58,10 +59,6 @@ class CaptureError(Exception):
 
 class CaptureBusy(CaptureError):
     pass
-
-
-def capture_dir() -> Path:
-    return Path(settings.data_dir) / "captures"
 
 
 def list_interfaces(include_loopback: bool = False) -> List[str]:
@@ -211,26 +208,16 @@ def build_filter(spec: CaptureSpec, panel_port: Optional[int], client_ip: Option
 
 async def validate_filter(interface: str, expr: str) -> None:
     """Compile the expression with tcpdump -d (nothing captured); CaptureError with its message."""
-    if settings.mock_iptables or not expr:
+    if not expr:
         return
     try:
-        proc = await asyncio.create_subprocess_exec(
-            "tcpdump", "-d", "-i", interface, "--", expr,
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
-        )
-        _, err = await asyncio.wait_for(proc.communicate(), timeout=10)
-    except FileNotFoundError:
-        raise CaptureError("tcpdump non è installato (apt install tcpdump)")
-    except asyncio.TimeoutError:
-        raise CaptureError("Verifica del filtro scaduta")
-    if proc.returncode != 0:
-        raise CaptureError(_tcpdump_message(err))
+        await get_client().call("capture_check", {"interface": interface, "filter": expr}, timeout=20.0)
+    except MadmindError as e:
+        raise CaptureError(_message(e))
 
 
-def _tcpdump_message(stderr: bytes) -> str:
-    lines = [l.strip() for l in stderr.decode(errors="replace").splitlines() if l.strip()]
-    msg = lines[-1] if lines else "errore sconosciuto"
-    return "tcpdump: " + msg.removeprefix("tcpdump: ")
+def _message(e: MadmindError) -> str:
+    return e.message if isinstance(e, MadmindUnavailable) else f"tcpdump: {e.message}"
 
 
 @dataclass
@@ -243,28 +230,19 @@ class CaptureSession:
     spec: CaptureSpec
     started: float = field(default_factory=time.monotonic)
     started_at: float = field(default_factory=time.time)
-    proc: Optional[asyncio.subprocess.Process] = None
+    remote: int = 0                 # madmind's id of it
     running: bool = True
     stop_reason: Optional[str] = None
     end_reason: Optional[str] = None
     ended_at: Optional[float] = None
     packets: int = 0
     dropped: int = 0
+    bytes: int = 0                  # of the pcap
     error: Optional[str] = None
-
-    @property
-    def pcap_path(self) -> Path:
-        return capture_dir() / f"{self.id}.pcap"
-
-    def pcap_size(self) -> int:
-        try:
-            return self.pcap_path.stat().st_size
-        except OSError:
-            return 0
 
     def has_pcap(self) -> bool:
         # 24 bytes = the pcap header alone (no packet)
-        return self.pcap_size() > 24
+        return self.bytes > 24
 
 
 _sessions: Dict[str, CaptureSession] = {}
@@ -278,60 +256,41 @@ def get_session(capture_id: str) -> Optional[CaptureSession]:
 async def start(spec: CaptureSpec, expr: str, owner_id: str, owner: str) -> CaptureSession:
     """Start tcpdump; a running capture of the same user is stopped first."""
     async with _start_lock:
-        cleanup_expired()
+        await cleanup_expired()
         for sess in list(_sessions.values()):
             if sess.running and sess.owner_id == owner_id:
                 await stop(sess, "replaced")
         if sum(1 for s in _sessions.values() if s.running) >= MAX_RUNNING:
             raise CaptureBusy(f"Già {MAX_RUNNING} catture in corso: riprovare più tardi")
 
+        request = {"interface": spec.interface, "filter": expr, "duration": spec.duration,
+                   "packets": spec.max_packets, "snaplen": spec.snaplen,
+                   "link_level": spec.link_level, "verbose": spec.verbose}
+        try:
+            remote = (await get_client().call("capture_start", request, timeout=20.0))["id"]
+        except MadmindError as e:
+            raise CaptureError(_message(e))
         sess = CaptureSession(id=uuid.uuid4().hex, owner_id=owner_id, owner=owner,
-                              interface=spec.interface, expr=expr, spec=spec)
-        if not settings.mock_iptables:
-            capture_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
-            cmd = ["tcpdump", "-i", spec.interface, "-nn", "-l", "-U",
-                   "-s", str(spec.snaplen), "-c", str(spec.max_packets),
-                   # without -Z tcpdump drops to the tcpdump user before creating
-                   # the file; the .pcap name is what AppArmor's profile allows
-                   "-Z", "root", "-w", str(sess.pcap_path), "--print"]
-            if spec.link_level:
-                cmd.append("-e")
-            if spec.verbose:
-                cmd.append("-v")
-            if expr:
-                cmd += ["--", expr]
-            try:
-                sess.proc = await asyncio.create_subprocess_exec(
-                    *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                    stdin=asyncio.subprocess.DEVNULL, limit=1 << 20,
-                )
-            except FileNotFoundError:
-                raise CaptureError("tcpdump non è installato (apt install tcpdump)")
+                              interface=spec.interface, expr=expr, spec=spec, remote=remote)
         _sessions[sess.id] = sess
         logger.info(f"Capture {sess.id} started by {owner} on {spec.interface}: {expr or '(all)'}")
         return sess
 
 
 async def stop(sess: CaptureSession, reason: str) -> None:
-    """Ask the capture to stop: tcpdump gets SIGTERM, flushes the pcap and exits."""
+    """Ask the capture to stop: tcpdump writes its pcap out and leaves."""
     if not sess.running:
         return
     sess.stop_reason = sess.stop_reason or reason
-    await _terminate(sess)
+    await _stop_remote(sess)
 
 
-async def _terminate(sess: CaptureSession) -> None:
-    proc = sess.proc
-    if proc is None or proc.returncode is not None:
-        return
+async def _stop_remote(sess: CaptureSession) -> None:
     try:
-        proc.terminate()
-        await asyncio.wait_for(proc.wait(), timeout=3)
-    except ProcessLookupError:
-        pass
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
+        await get_client().call("capture_stop", {"id": sess.remote}, timeout=20.0)
+    except MadmindError as e:
+        # madmind stops by itself a capture that nobody reads
+        logger.warning(f"Capture {sess.id} not stopped: {e}")
 
 
 def _finish(sess: CaptureSession, reason: str) -> None:
@@ -344,133 +303,96 @@ def _finish(sess: CaptureSession, reason: str) -> None:
 async def events(sess: CaptureSession) -> AsyncIterator[dict]:
     """
     The capture as stream events: start, pkt (line batches), stats, hb, end.
-    Whatever ends the stream (limits, stop, the browser leaving: the generator
-    is then cancelled), the process is stopped in the finally.
+    When the browser leaves the generator is cancelled: tcpdump is stopped
+    by a task of its own, nothing can be awaited here any more.
     """
-    reason = "error"
+    reason = None
     try:
         yield {"t": "start", "id": sess.id, "interface": sess.interface, "filter": sess.expr,
                "duration": sess.spec.duration, "max_packets": sess.spec.max_packets}
-        if sess.proc is None:
-            async for ev in _mock_events(sess):
+        async for ev in _read_events(sess):
+            if ev["t"] == "_reason":
+                reason = ev["reason"]
+            else:
                 yield ev
-            reason = sess.stop_reason or "duration"
-        else:
-            reason = None
-            async for ev in _process_events(sess):
-                if ev.get("t") == "_reason":
-                    reason = ev["reason"]
-                else:
-                    yield ev
     finally:
-        await _terminate(sess)
         if reason is None:
-            reason = sess.stop_reason or "client"
-        _finish(sess, reason)
+            spawn_background(_stop_remote(sess), "capture-stop")
+        _finish(sess, reason or sess.stop_reason or "client")
     yield {"t": "end", "reason": reason, "packets": sess.packets, "dropped": sess.dropped,
            "pcap": sess.has_pcap(), "error": sess.error}
 
 
-async def _process_events(sess: CaptureSession) -> AsyncIterator[dict]:
-    proc = sess.proc
-    deadline = sess.started + sess.spec.duration
-    batch: List[str] = []
-    last_flush = last_stats = last_sent = time.monotonic()
-    window, window_count = int(time.monotonic()), 0
-
-    def stats():
-        return {"t": "stats", "packets": sess.packets, "dropped": sess.dropped,
-                "bytes": sess.pcap_size(), "elapsed": round(time.monotonic() - sess.started)}
+async def _read_events(sess: CaptureSession) -> AsyncIterator[dict]:
+    after = 0
+    last_stats = last_sent = time.monotonic()
+    window, shown = int(time.monotonic()), 0
 
     while True:
         try:
-            raw = await asyncio.wait_for(proc.stdout.readline(), timeout=BATCH_INTERVAL)
-        except asyncio.TimeoutError:
-            raw = None
-        now = time.monotonic()
-        if raw == b"":
-            # tcpdump exited: packet count reached, stopped, or an error
-            await proc.wait()
-            if sess.stop_reason:
-                reason = sess.stop_reason
-            elif proc.returncode == 0:
-                reason = "count"
-            else:
-                reason = "error"
-                sess.error = _tcpdump_message(await proc.stderr.read())
-            if batch:
-                yield {"t": "pkt", "lines": batch}
-            yield stats()
-            yield {"t": "_reason", "reason": reason}
+            got = await get_client().call("capture_read", {"id": sess.remote, "after": after})
+        except MadmindError as e:
+            sess.error = _message(e)
+            yield {"t": "_reason", "reason": "error"}
             return
-        if raw:
-            line = raw.decode(errors="replace").rstrip("\n")[:MAX_LINE_CHARS]
-            # -v continuation lines start with whitespace: one packet, several lines
-            if line and not line[0].isspace():
-                sess.packets += 1
-            if int(now) != window:
-                window, window_count = int(now), 0
-            if window_count < LINES_PER_SECOND:
-                batch.append(line)
-                window_count += 1
-            elif line and not line[0].isspace():
-                sess.dropped += 1
-        if batch and now - last_flush >= BATCH_INTERVAL:
+        now = time.monotonic()
+        after = got["next"]
+        sess.packets, sess.bytes = got["packets"], got["bytes"]
+        if int(now) != window:
+            window, shown = int(now), 0
+        batch = got["lines"][:LINES_PER_SECOND - shown]
+        shown += len(batch)
+        # a packet is one line plus, with -v, some that start with a blank
+        sess.dropped += got["lost"] + sum(1 for l in got["lines"][len(batch):] if l and not l[0].isspace())
+        if batch:
             yield {"t": "pkt", "lines": batch}
-            batch, last_flush, last_sent = [], now, now
-        if now - last_stats >= 1:
-            yield stats()
+            last_sent = now
+        end = got.get("end")
+        if end or now - last_stats >= 1:
+            yield {"t": "stats", "packets": sess.packets, "dropped": sess.dropped, "bytes": sess.bytes,
+                   "elapsed": round(now - sess.started)}
             last_stats = last_sent = now
-            if sess.pcap_size() >= MAX_PCAP_BYTES:
-                sess.stop_reason = sess.stop_reason or "size"
-                await _terminate(sess)
-        if now >= deadline and not sess.stop_reason:
-            sess.stop_reason = "duration"
-            await _terminate(sess)
+        if end:
+            if got.get("error"):
+                sess.error = f"tcpdump: {got['error']}"
+            yield {"t": "_reason", "reason": sess.stop_reason or end}
+            return
         if now - last_sent >= HEARTBEAT:
             yield {"t": "hb"}
             last_sent = now
+        # a full answer: more is waiting
+        if len(got["lines"]) < 1000:
+            await asyncio.sleep(BATCH_INTERVAL)
 
 
-async def _mock_events(sess: CaptureSession) -> AsyncIterator[dict]:
-    """MOCK_IPTABLES: fake packets, so the panel can be tried without root."""
-    deadline = sess.started + sess.spec.duration
-    n = 0
-    while time.monotonic() < deadline and not sess.stop_reason and n < sess.spec.max_packets:
-        await asyncio.sleep(0.5)
-        n += 1
-        sess.packets = n
-        ts = time.strftime("%H:%M:%S")
-        yield {"t": "pkt", "lines": [
-            f"{ts}.{n:06d} IP 192.168.1.{10 + n % 5}.{40000 + n} > 1.1.1.1.443: Flags [P.], seq {n}, length 64"]}
-        yield {"t": "stats", "packets": n, "dropped": 0, "bytes": 0,
-               "elapsed": round(time.monotonic() - sess.started)}
-    if n >= sess.spec.max_packets:
-        sess.stop_reason = sess.stop_reason or "count"
+async def pcap(sess: CaptureSession) -> AsyncIterator[bytes]:
+    """The pcap of an ended capture, in pieces."""
+    import base64
+    offset = 0
+    while True:
+        got = await get_client().call("capture_fetch", {"id": sess.remote, "offset": offset}, timeout=20.0)
+        piece = base64.b64decode(got["data"])
+        if not piece:
+            return
+        yield piece
+        offset += len(piece)
 
 
-def cleanup_expired() -> None:
+async def cleanup_expired() -> None:
     """Forget ended captures older than PCAP_TTL and remove their pcap."""
     now = time.time()
     for sid, sess in list(_sessions.items()):
         if not sess.running and sess.ended_at and now - sess.ended_at > PCAP_TTL:
             _sessions.pop(sid, None)
             try:
-                sess.pcap_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+                await get_client().call("capture_delete", {"id": sess.remote}, timeout=20.0)
+            except MadmindError:
+                pass    # madmind forgets it too
 
 
 def purge_dir() -> None:
-    """At startup: no capture survives a restart, nor its file."""
-    d = capture_dir()
-    if not d.is_dir():
-        return
-    for f in d.glob("*.pcap"):
-        try:
-            f.unlink()
-        except OSError:
-            pass
+    """At startup: the pcaps of a version before 2.34.0, kept in the data directory."""
+    shutil.rmtree(Path(get_settings().data_dir) / "captures", ignore_errors=True)
 
 
 async def stop_all() -> None:

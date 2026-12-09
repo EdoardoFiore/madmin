@@ -3,6 +3,8 @@
 //! Phase 1: the socket, protocol negotiation and health. Firewall, network,
 //! VPN and services move here in the next phases.
 
+mod capture;
+mod cron;
 mod ct;
 mod ctlog;
 mod dhcp;
@@ -17,12 +19,14 @@ mod network;
 mod nflog;
 mod nl;
 mod ovpn;
+mod panel;
 mod pki;
 mod revproxy;
 mod server;
 mod sessions;
 mod shadow;
 mod sysutil;
+mod transient;
 mod vault;
 mod vici;
 mod wg;
@@ -46,7 +50,8 @@ usage: madmind serve  [--socket PATH] [--allow-uid UID]... [--allow-gid GID]... 
        madmind fw-compile [FILE]   (IR JSON from FILE or stdin, nft script on stdout)
        madmind fw-boot [--state FILE] [--nft PATH]
                                    (boot copy of the firewall, or the fail-closed table)
-       madmind module-task JSON    (what module_task runs in its transient unit)
+       madmind module-task | panel-task | cron-task
+                                   (what those calls run in a transient unit: JSON on stdin)
        madmind --version";
 
 struct Args {
@@ -87,9 +92,14 @@ fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args> {
 }
 
 fn main() -> ExitCode {
-    let mut argv = std::env::args().skip(1);
-    if argv.next().as_deref() == Some("module-task") {
-        return match lifecycle::command(&argv.next().unwrap_or_default()) {
+    let task = match std::env::args().nth(1).as_deref() {
+        Some("module-task") => Some(lifecycle::command()),
+        Some("panel-task") => Some(panel::command()),
+        Some("cron-task") => Some(cron::command()),
+        _ => None,
+    };
+    if let Some(result) = task {
+        return match result {
             Ok(reply) => {
                 println!("{reply}");
                 ExitCode::SUCCESS
@@ -222,6 +232,15 @@ async fn serve(args: Args) -> Result<()> {
     let services = server::Services { wg, ipsec, ovpn, dns, dhcp, proxy };
     let monitor = Arc::new(monitor::Monitor { net: PathBuf::from("/sys/class/net"), svc: services.clone() });
     tokio::spawn(monitor.run());
+    // Captures of before a restart are gone; later ones expire
+    capture::captures().clear();
+    tokio::spawn(async {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            capture::captures().expire();
+        }
+    });
     // Blocked packets: the firewall's NFLOG group
     nflog::spawn();
     // Traffic log: conntrack DESTROY of the connections a logging rule marked

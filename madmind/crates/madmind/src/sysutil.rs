@@ -56,16 +56,38 @@ pub struct Output {
 /// Run `bin args` with no environment but PATH, stdin closed, killed after
 /// `timeout`. Err only when it could not run or did not end in time.
 pub fn run(bin: &Path, args: &[&str], timeout: Duration) -> Result<Output, String> {
+    run_with_input(bin, args, None, timeout)
+}
+
+/// [`run`], with something on its standard input.
+pub fn run_with_input(bin: &Path, args: &[&str], input: Option<Vec<u8>>, timeout: Duration) -> Result<Output, String> {
     let name = bin.file_name().map_or_else(|| bin.display().to_string(), |n| n.to_string_lossy().into_owned());
-    let mut child = Command::new(bin)
+    let mut command = Command::new(bin);
+    command
         .args(args)
         .env_clear()
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("{name}: {e}"))?;
+        .stderr(Stdio::piped());
+    let mut tries = 0;
+    let mut child = loop {
+        match command.spawn() {
+            // a script the tests have just written, still open in the child
+            // another test is forking
+            Err(e) if cfg!(test) && e.kind() == io::ErrorKind::ExecutableFileBusy && tries < 100 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            r => break r.map_err(|e| format!("{name}: {e}"))?,
+        }
+    };
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        // on its own thread: a command may answer before it has read it all
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&text);
+        });
+    }
     // read both pipes while waiting: a chatty command must not block on a full pipe
     let mut out = child.stdout.take();
     let mut err = child.stderr.take();
@@ -128,6 +150,8 @@ mod tests {
         let o = run(sh, &["-c", "echo out; echo err >&2; exit 3"], Duration::from_secs(5))
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(!o.success && o.stdout == "out" && o.stderr == "err");
+        let o = run_with_input(sh, &["-c", "cat"], Some(b"in".to_vec()), Duration::from_secs(5));
+        assert!(o.is_ok_and(|o| o.success && o.stdout == "in"));
         assert!(run(sh, &["-c", "sleep 5"], Duration::from_millis(200)).is_err());
         assert!(run(Path::new("/nonexistent/x"), &[], Duration::from_secs(1)).is_err());
     }

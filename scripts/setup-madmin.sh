@@ -346,22 +346,29 @@ log_info "Step 5/7: Configuring Nginx..."
 # Detect public IP
 PUBLIC_IP=$(curl -s https://ifconfig.me 2>/dev/null || echo "localhost")
 
-# Create SSL directory
-mkdir -p $INSTALL_DIR/data/ssl
-chmod 700 $INSTALL_DIR/data/ssl
+# The panel's certificate: root's own directory, outside the data directory
+# (madmind replaces it when the panel asks: madmind/src/panel.rs)
+SSL_DIR=/etc/madmin/ssl
+mkdir -p $SSL_DIR
+chmod 755 /etc/madmin $SSL_DIR
 
+if [ ! -f "$SSL_DIR/server.crt" ] && [ -f "$INSTALL_DIR/data/ssl/server.crt" ]; then
+    # Kept by a version before 2.34.0
+    install -m 600 $INSTALL_DIR/data/ssl/server.key $SSL_DIR/server.key
+    install -m 644 $INSTALL_DIR/data/ssl/server.crt $SSL_DIR/server.crt
+fi
 # Generate self-signed certificate (10 years)
-if [ ! -f "$INSTALL_DIR/data/ssl/server.crt" ]; then
+if [ ! -f "$SSL_DIR/server.crt" ]; then
     log_info "Generating self-signed SSL certificate (10 years)..."
-    openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
-        -keyout $INSTALL_DIR/data/ssl/server.key \
-        -out $INSTALL_DIR/data/ssl/server.crt \
-        -subj "/C=IT/ST=Italy/L=Rome/O=MADMIN/OU=IT/CN=madmin.local" >/dev/null 2>&1
-    chmod 600 $INSTALL_DIR/data/ssl/server.key
+    (umask 077 && openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
+        -keyout $SSL_DIR/server.key -out $SSL_DIR/server.crt \
+        -subj "/C=IT/ST=Italy/L=Rome/O=MADMIN/OU=IT/CN=madmin.local" >/dev/null 2>&1)
+    chmod 600 $SSL_DIR/server.key
+    chmod 644 $SSL_DIR/server.crt
 fi
 
 # Security headers, shared by the admin server and the public download server
-# (backend/core/settings/service.py includes it when present). A location with
+# (madmind/src/panel.rs includes it when present). A location with
 # its own add_header does not inherit the server's, so those include it again.
 # No HSTS: with the self-signed certificate it would turn the certificate
 # warning into an error the browser does not let the user click through.
@@ -386,7 +393,7 @@ proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 proxy_set_header X-Forwarded-Proto $scheme;
 EOF
 
-# Note: Settings changes the management port by rewriting the first
+# Note: madmind changes the management port by rewriting the first
 # "listen <port>[ ssl];" line of this file, keep that form.
 cat > /etc/nginx/sites-available/madmin.conf << EOF
 # Login endpoints (password, 2FA, forced password change): a first brake per
@@ -397,8 +404,8 @@ server {
     listen 7443 ssl;
     server_name $PUBLIC_IP _;
 
-    ssl_certificate $INSTALL_DIR/data/ssl/server.crt;
-    ssl_certificate_key $INSTALL_DIR/data/ssl/server.key;
+    ssl_certificate $SSL_DIR/server.crt;
+    ssl_certificate_key $SSL_DIR/server.key;
 
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;

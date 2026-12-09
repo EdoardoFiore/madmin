@@ -1,30 +1,30 @@
 """
 MADMIN Settings Service
 
-Service layer for managing system settings, including Nginx network configuration.
+The panel's own nginx: management port, public download port, certificate.
+madmind writes its files and reloads it (`panel`); here the values are checked
+and the configuration is read.
 """
-import os
-import re
-import shutil
 import asyncio
 import logging
-from datetime import datetime
-from pathlib import Path
-from typing import Optional, Dict, Any, Tuple
+import re
+from datetime import timedelta
+from typing import List, Optional
 from urllib.parse import urlparse
 
-from config import get_settings
-from core.fsutil import ConfigSnapshot, atomic_write
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from core.madmind.client import MadmindError, get_client
 from .models import CertificateInfo, NetworkSettingsResponse
-from core.timeutil import as_utc, utcnow
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
-settings = get_settings()
 
 NGINX_CONF_PATH = "/etc/nginx/sites-available/madmin.conf"
-NGINX_PUBLIC_CONF_PATH = "/etc/nginx/sites-available/madmin-public.conf"
-NGINX_PUBLIC_CONF_ENABLED = "/etc/nginx/sites-enabled/madmin-public.conf"
-NGINX_SECURITY_HEADERS = "/etc/nginx/snippets/madmin-security-headers.conf"
+# nginx -t and a reload, in a unit of their own
+PANEL_TIMEOUT = 100.0
 
 # Porte fisse dei servizi dei moduli (DNS, reverse proxy HTTP, IPsec), non usabili
 # come porta admin o download pubblico. 443 è escluso deliberatamente: è
@@ -44,10 +44,56 @@ def reserved_ports(ssh_ports=(), extra_reserved_ports: set = None) -> set:
     ports.update(extra_reserved_ports or ())
     return ports
 
-SSL_DIR = Path(settings.data_dir) / "ssl"
 
-# Ensure SSL directory exists
-os.makedirs(SSL_DIR, exist_ok=True)
+async def _panel(task: dict) -> bool:
+    """One change of the panel's nginx; whether it changed anything."""
+    return bool((await get_client().call("panel", task, timeout=PANEL_TIMEOUT) or {}).get("changed"))
+
+
+def _public_der(key) -> bytes:
+    return key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+def check_certificate(crt: bytes, key: bytes, ca: Optional[bytes] = None) -> tuple:
+    """(chain, key) in PEM: the certificate first, then its chain. ValueError
+    when one cannot be read or the key is not the certificate's."""
+    try:
+        chain: List[x509.Certificate] = []
+        for cert in x509.load_pem_x509_certificates(crt) + (x509.load_pem_x509_certificates(ca) if ca else []):
+            if cert not in chain:
+                chain.append(cert)
+    except ValueError:
+        raise ValueError("Il certificato non è un file PEM valido")
+    try:
+        private = serialization.load_pem_private_key(key, password=None)
+    except TypeError:
+        raise ValueError("La chiave privata è protetta da password: caricarla senza")
+    except Exception:
+        raise ValueError("La chiave privata non è un file PEM valido")
+    if _public_der(private.public_key()) != _public_der(chain[0].public_key()):
+        raise ValueError("Il certificato non corrisponde alla chiave privata")
+    return "".join(c.public_bytes(serialization.Encoding.PEM).decode() for c in chain), _key_pem(private)
+
+
+def _key_pem(private) -> str:
+    return private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                 serialization.NoEncryption()).decode()
+
+
+def self_signed() -> tuple:
+    """A new certificate for madmin.local (10 years) and its key, PEM."""
+    from cryptography.x509.oid import NameOID
+    private = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.ORGANIZATION_NAME, "MADMIN"),
+                      x509.NameAttribute(NameOID.COMMON_NAME, "madmin.local")])
+    now = utcnow()
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(private.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=3650))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName("madmin.local")]), critical=False)
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .sign(private, hashes.SHA256()))
+    return cert.public_bytes(serialization.Encoding.PEM).decode(), _key_pem(private)
 
 
 class NetworkService:
@@ -75,44 +121,12 @@ class NetworkService:
 
     async def update_port(self, new_port: int, extra_reserved_ports: set = None) -> bool:
         """
-        Update management port in Nginx config.
-        Returns True if successful and Nginx reloaded; on failure the previous
-        config is put back (it would otherwise load at the next nginx restart).
+        Move the panel to another port. MadmindError when nginx refuses it
+        (the previous configuration is then back).
         """
         self.validate_new_port(new_port, extra_reserved_ports)
-            
-        try:
-            # Read config
-            content = await self._read_nginx_conf()
-            
-            # Regex to find listen directive
-            # Matches: listen 80; or listen 443 ssl;
-            pattern = r"listen\s+(\d+)(?:\s+ssl)?;"
-            
-            match = re.search(pattern, content)
-            if not match:
-                raise ValueError("Directive 'listen' not found in Nginx config")
-                
-            current_port = int(match.group(1))
-            full_match = match.group(0)
-            
-            if current_port == new_port:
-                return True
-                
-            # Replace port
-            new_directive = full_match.replace(str(current_port), str(new_port))
-            new_content = content.replace(full_match, new_directive)
-            
-            snapshot = ConfigSnapshot([NGINX_CONF_PATH])
-            await self._write_nginx_conf(new_content)
-            if await self._reload_nginx():
-                return True
-            snapshot.restore()
-            return False
-            
-        except Exception as e:
-            logger.error(f"Error updating port: {e}")
-            raise
+        await _panel({"change": "port", "port": new_port})
+        return True
 
     def get_public_download_port(self, url: str) -> int:
         """
@@ -132,21 +146,8 @@ class NetworkService:
         Crea, aggiorna o rimuove il blocco nginx per il download pubblico dei moduli.
         extra_reserved_ports: porte aggiuntive in uso (istanze VPN, etc.) passate dal router.
         """
-        if settings.mock_iptables:
-            logger.debug(f"[MOCK] public download nginx block: {url}")
-            return
-
-        # --- Disabilita/rimuovi ---
         if not url or not url.strip():
-            removed = False
-            if os.path.islink(NGINX_PUBLIC_CONF_ENABLED):
-                os.remove(NGINX_PUBLIC_CONF_ENABLED)
-                removed = True
-            if os.path.exists(NGINX_PUBLIC_CONF_PATH):
-                os.remove(NGINX_PUBLIC_CONF_PATH)
-                removed = True
-            if removed:
-                await self._reload_nginx()
+            await _panel({"change": "public", "port": None})
             return
 
         # --- Valida porta ---
@@ -163,223 +164,43 @@ class NetworkService:
         if port == admin_port:
             raise ValueError(f"Port {port} is already used by the administration panel")
 
-        # --- Genera blocco nginx ---
-        ssl_crt = str(SSL_DIR / "server.crt")
-        ssl_key = str(SSL_DIR / "server.key")
-
-        # Written by setup-madmin.sh; an install that predates it has no snippet,
-        # and including a missing file would fail `nginx -t`.
-        headers = (
-            f"    include {NGINX_SECURITY_HEADERS};\n"
-            if os.path.exists(NGINX_SECURITY_HEADERS) else ""
-        )
-
-        nginx_block = f"""server {{
-    listen {port} ssl;
-    server_name _;
-
-    ssl_certificate {ssl_crt};
-    ssl_certificate_key {ssl_key};
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_ciphers HIGH:!aNULL:!MD5;
-    server_tokens off;
-{headers}
-    location / {{ return 403; }}
-
-    # Download configurazioni moduli (magic token, qualsiasi modulo): only the
-    # landing page, its file/QR and nothing else under /download
-    location ~* ^/api/modules/[a-z0-9_-]+/download(/|$) {{
-        proxy_pass http://127.0.0.1:8000;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }}
-}}
-"""
-
-        atomic_write(NGINX_PUBLIC_CONF_PATH, nginx_block)
-
-        # Symlink in sites-enabled (sovrascrive se esiste)
-        if os.path.islink(NGINX_PUBLIC_CONF_ENABLED):
-            os.remove(NGINX_PUBLIC_CONF_ENABLED)
-        os.symlink(NGINX_PUBLIC_CONF_PATH, NGINX_PUBLIC_CONF_ENABLED)
-
-        # Test e reload — rollback su errore
-        if not await self._reload_nginx():
-            if os.path.islink(NGINX_PUBLIC_CONF_ENABLED):
-                os.remove(NGINX_PUBLIC_CONF_ENABLED)
-            if os.path.exists(NGINX_PUBLIC_CONF_PATH):
-                os.remove(NGINX_PUBLIC_CONF_PATH)
-            raise RuntimeError("Invalid Nginx configuration. Check the port and try again.")
-
-    async def renew_self_signed_cert(self) -> CertificateInfo:
-        """
-        Regenerate self-signed certificate.
-        """
         try:
-            key_path = SSL_DIR / "server.key"
-            crt_path = SSL_DIR / "server.crt"
-            
-            # Backup existing
-            if key_path.exists():
-                shutil.copy(key_path, str(key_path) + ".bak")
-            if crt_path.exists():
-                shutil.copy(crt_path, str(crt_path) + ".bak")
-            
-            # Generate new cert (10 years)
-            cmd = [
-                "openssl", "req", "-x509", "-nodes", "-days", "3650",
-                "-newkey", "rsa:2048",
-                "-keyout", str(key_path),
-                "-out", str(crt_path),
-                "-subj", "/C=IT/ST=Italy/L=Rome/O=MADMIN/OU=IT/CN=madmin.local"
-            ]
-            
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            stdout, stderr = await proc.communicate()
-            
-            if proc.returncode != 0:
-                raise RuntimeError(f"OpenSSL failed: {stderr.decode()}")
-                
-            # Set permissions
-            os.chmod(key_path, 0o600)
-            
-            # Reload Nginx to apply
-            await self._reload_nginx()
-            
-            return await self._get_certificate_info()
-            
-        except Exception as e:
-            logger.error(f"Error renewing cert: {e}")
-            raise
+            await _panel({"change": "public", "port": port})
+        except MadmindError as e:
+            logger.error(f"Public download port {port}: {e}")
+            raise RuntimeError(f"Porta per i download pubblici non applicata: {e.message}")
 
-    async def upload_custom_cert(self, crt_content: bytes, key_content: bytes, ca_content: Optional[bytes] = None) -> CertificateInfo:
-        """
-        Upload custom certificate and key.
-        Optionally append CA chain to the certificate file.
-        Verifies the certificate matches the private key before applying.
-        """
+    async def setup(self) -> None:
+        """At startup: the certificate in madmind's directory (before 2.34.0
+        it was under the data directory). Changes nothing once done."""
         try:
-            key_path = SSL_DIR / "server.key"
-            crt_path = SSL_DIR / "server.crt"
-            
-            # Temp paths for validation
-            temp_key_path = SSL_DIR / "server.key.tmp"
-            temp_crt_path = SSL_DIR / "server.crt.tmp"
-            
-            # Write temp files
-            with open(temp_crt_path, "wb") as f:
-                f.write(crt_content)
-                # Append CA chain if provided
-                if ca_content:
-                    f.write(b"\n")
-                    f.write(ca_content)
-            
-            with open(temp_key_path, "wb") as f:
-                f.write(key_content)
-                
-            # Set permissions on temp key
-            os.chmod(temp_key_path, 0o600)
-            
-            # Verify certificate matches key
-            if not await self._verify_certificate_match(temp_crt_path, temp_key_path):
-                # Cleanup temp files
-                if temp_crt_path.exists(): os.remove(temp_crt_path)
-                if temp_key_path.exists(): os.remove(temp_key_path)
-                raise ValueError("The certificate does not match the provided private key.")
-            
-            # Backup existing
-            if key_path.exists():
-                shutil.copy(key_path, str(key_path) + ".bak")
-            if crt_path.exists():
-                shutil.copy(crt_path, str(crt_path) + ".bak")
-            
-            # Move temp to production
-            shutil.move(str(temp_crt_path), str(crt_path))
-            shutil.move(str(temp_key_path), str(key_path))
-            
-            # Reload Nginx
-            if not await self._reload_nginx():
-                # Rollback if Nginx fails
-                if os.path.exists(str(key_path) + ".bak"):
-                    shutil.move(str(key_path) + ".bak", key_path)
-                if os.path.exists(str(crt_path) + ".bak"):
-                    shutil.move(str(crt_path) + ".bak", crt_path)
-                await self._reload_nginx()
-                raise RuntimeError("Configurazione Nginx non valida con il nuovo certificato")
-                
-            return await self._get_certificate_info()
-            
-        except Exception as e:
-            logger.error(f"Error uploading cert: {e}")
-            # Ensure cleanup
-            if (SSL_DIR / "server.crt.tmp").exists(): os.remove(SSL_DIR / "server.crt.tmp")
-            if (SSL_DIR / "server.key.tmp").exists(): os.remove(SSL_DIR / "server.key.tmp")
-            raise
+            if await _panel({"change": "setup"}):
+                logger.info("The panel's certificate is now kept by madmind")
+        except MadmindError as e:
+            logger.error(f"The panel's certificate stays where it is: {e}")
+
+    async def renew_self_signed_cert(self) -> Optional[CertificateInfo]:
+        """Replace the certificate with a new self-signed one."""
+        certificate, key = await asyncio.to_thread(self_signed)
+        await _panel({"change": "certificate", "certificate": certificate, "key": key})
+        return await self._get_certificate_info()
+
+    async def upload_custom_cert(self, crt_content: bytes, key_content: bytes,
+                                 ca_content: Optional[bytes] = None) -> Optional[CertificateInfo]:
+        """A certificate (with its chain, if given) and its key. ValueError
+        when they cannot be read or do not belong together."""
+        certificate, key = check_certificate(crt_content, key_content, ca_content)
+        await _panel({"change": "certificate", "certificate": certificate, "key": key})
+        return await self._get_certificate_info()
 
     # --- Private Helpers ---
 
-    async def _verify_certificate_match(self, crt_path: Path, key_path: Path) -> bool:
-        """Verify that certificate public key matches private key modulus."""
-        try:
-            # Get modulus of certificate
-            proc_crt = await asyncio.create_subprocess_exec(
-                'openssl', 'x509', '-noout', '-modulus', '-in', str(crt_path),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            stdout_crt_raw, _ = await proc_crt.communicate()
-
-            proc_crt_md5 = await asyncio.create_subprocess_exec(
-                'openssl', 'md5',
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            stdout_crt, _ = await proc_crt_md5.communicate(input=stdout_crt_raw)
-
-            # Get modulus of private key
-            proc_key = await asyncio.create_subprocess_exec(
-                'openssl', 'rsa', '-noout', '-modulus', '-in', str(key_path),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            stdout_key_raw, _ = await proc_key.communicate()
-
-            proc_key_md5 = await asyncio.create_subprocess_exec(
-                'openssl', 'md5',
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            stdout_key, _ = await proc_key_md5.communicate(input=stdout_key_raw)
-
-            if proc_crt.returncode != 0 or proc_key.returncode != 0:
-                logger.error("OpenSSL verification failed")
-                return False
-
-            match = stdout_crt.strip() == stdout_key.strip()
-            if not match:
-                logger.warning("Certificate/key modulus mismatch")
-            return match
-
-        except Exception as e:
-            logger.error(f"Error verifying cert match: {e}")
-            return False
-
     async def _read_nginx_conf(self) -> str:
-        if not os.path.exists(NGINX_CONF_PATH):
+        try:
+            with open(NGINX_CONF_PATH, "r") as f:
+                return f.read()
+        except FileNotFoundError:
             return ""
-        with open(NGINX_CONF_PATH, "r") as f:
-            return f.read()
-
-    async def _write_nginx_conf(self, content: str):
-        atomic_write(NGINX_CONF_PATH, content)
 
     async def _get_current_port(self) -> int:
         content = await self._read_nginx_conf()
@@ -390,71 +211,25 @@ class NetworkService:
         content = await self._read_nginx_conf()
         return "ssl" in content and "listen" in content
 
-    async def _reload_nginx(self) -> bool:
-        """Test config and reload Nginx."""
-        # Test config
-        for argv in (["nginx", "-t"], ["systemctl", "reload", "nginx"]):
-            proc = await asyncio.create_subprocess_exec(
-                *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-            try:
-                await asyncio.wait_for(proc.communicate(), timeout=60)
-            except asyncio.TimeoutError:
-                proc.kill()
-                return False
-            if proc.returncode != 0:
-                return False
-        return True
-
     async def _get_certificate_info(self) -> Optional[CertificateInfo]:
-        """Parse certificate info using openssl."""
-        crt_path = SSL_DIR / "server.crt"
-        if not crt_path.exists():
+        """The certificate nginx serves."""
+        match = re.search(r"^\s*ssl_certificate\s+([^;]+);", await self._read_nginx_conf(), re.M)
+        if not match:
             return None
-            
         try:
-            cmd = ["openssl", "x509", "-in", str(crt_path), "-noout", "-dates", "-issuer", "-subject"]
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            stdout, _ = await proc.communicate()
-            
-            if proc.returncode != 0:
-                return None
-                
-            output = stdout.decode()
-            info = {}
-            for line in output.splitlines():
-                if "=" in line:
-                    key, val = line.split("=", 1)
-                    info[key.strip()] = val.strip()
-            
-            # Parse dates
-            fmt = "%b %d %H:%M:%S %Y %Z"
-            valid_from = as_utc(datetime.strptime(info.get("notBefore", ""), fmt))
-            valid_to = as_utc(datetime.strptime(info.get("notAfter", ""), fmt))
-            now = utcnow()
-            days_remaining = (valid_to - now).days
-            
-            # Check if self-signed (issuer == subject roughly)
-            # OpenSSL output format varies, usually subject=... issuer=...
-            # For self-signed, they are identical
-            is_self_signed = info.get("issuer") == info.get("subject")
-            
-            return CertificateInfo(
-                issuer=info.get("issuer", "Unknown"),
-                subject=info.get("subject", "Unknown"),
-                valid_from=valid_from,
-                valid_to=valid_to,
-                days_remaining=days_remaining,
-                is_self_signed=is_self_signed
-            )
-            
-        except Exception as e:
-            logger.error(f"Error parsing cert info: {e}")
+            with open(match.group(1).strip(), "rb") as f:
+                cert = x509.load_pem_x509_certificate(f.read())
+        except (OSError, ValueError) as e:
+            logger.error(f"Certificate of the panel not readable: {e}")
             return None
+        return CertificateInfo(
+            issuer=cert.issuer.rfc4514_string(),
+            subject=cert.subject.rfc4514_string(),
+            valid_from=cert.not_valid_before_utc,
+            valid_to=cert.not_valid_after_utc,
+            days_remaining=(cert.not_valid_after_utc - utcnow()).days,
+            is_self_signed=cert.issuer == cert.subject,
+        )
 
 
 network_service = NetworkService()

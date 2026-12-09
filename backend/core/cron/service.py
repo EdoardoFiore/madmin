@@ -3,6 +3,9 @@ MADMIN Crontab Service
 
 Provides crontab management for the system.
 
+madmind reads and writes root's crontab (`cron`) and builds each job's command
+line; here its lines are parsed and described.
+
 Scheduled jobs run as root, so the command is not free text: a job may only
 invoke a script that already exists in CRON_SCRIPTS_DIR. MADMIN never writes to
 that directory — scripts are placed there by an operator with shell access.
@@ -11,21 +14,15 @@ an HTTP front end.
 """
 import os
 import re
-import shlex
-import subprocess
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import List, Dict, Optional, Tuple
+from typing import Dict, List, Optional
 
 from config import get_settings
+from core.madmind.client import get_client
 
 logger = logging.getLogger(__name__)
-
-# Every crontab MADMIN manages belongs to root. Previously the owner was a free
-# query parameter, which let any caller read and rewrite any system user's
-# crontab.
-CRON_USER = "root"
 
 # cron treats '%' as a newline separator: it terminates the command and feeds the
 # rest to the job's stdin. shlex.quote does not protect against it, so reject it.
@@ -123,23 +120,6 @@ class CronService:
         path = CronService.resolve_script(name)
         return path.read_text(encoding="utf-8", errors="replace")
 
-    @staticmethod
-    def build_command(script: str, args: List[str]) -> str:
-        """
-        Build the command line for a crontab entry.
-
-        The resolved path and every argument are quoted for /bin/sh, which is
-        what cron uses to run the job.
-        """
-        path = CronService.resolve_script(script)
-
-        for arg in args:
-            if any(c in arg for c in _FORBIDDEN_CHARS):
-                raise ValueError("Arguments cannot contain '%' or line breaks")
-
-        parts = [shlex.quote(str(path))] + [shlex.quote(a) for a in args]
-        return " ".join(parts)
-
     # ── Crontab I/O ────────────────────────────────────────────────────
 
     @staticmethod
@@ -222,166 +202,50 @@ class CronService:
         }
 
     @staticmethod
-    def get_crontab() -> Tuple[bool, List[Dict]]:
-        """
-        Get root's crontab entries.
-
-        Returns:
-            Tuple of (success, entries)
-        """
-        try:
-            result = subprocess.run(
-                ["crontab", "-u", CRON_USER, "-l"],
-                capture_output=True, text=True, timeout=10
-            )
-
-            # crontab -l returns 1 if no crontab exists
-            if result.returncode != 0:
-                if "no crontab" in result.stderr.lower():
-                    return True, []
-                return False, []
-
-            entries = []
-            for line in result.stdout.split('\n'):
-                # Index by position in the returned list, not by source line
-                # number: blank lines are skipped, and delete/toggle address
-                # entries by list position.
-                entry = CronService._parse_crontab_line(line, len(entries))
-                if entry is not None:
-                    entries.append(entry)
-
-            return True, entries
-
-        except subprocess.TimeoutExpired:
-            logger.error("Timeout reading crontab")
-            return False, []
-        except FileNotFoundError:
-            logger.error("crontab command not found")
-            return False, []
-        except Exception as e:
-            logger.error(f"Error reading crontab: {e}")
-            return False, []
+    async def _lines(task: Dict) -> List[str]:
+        """One change of root's crontab (MadmindError when refused); its lines."""
+        return (await get_client().call("cron", task, timeout=45.0))["lines"]
 
     @staticmethod
-    def set_crontab(entries: List[Dict]) -> Tuple[bool, str]:
-        """
-        Replace root's crontab with the given entries.
-
-        Returns:
-            Tuple of (success, message)
-        """
-        try:
-            # Build crontab content
-            lines = []
-            for entry in entries:
-                if entry.get("enabled", True):
-                    if entry.get("schedule") and entry.get("command"):
-                        lines.append(f"{entry['schedule']} {entry['command']}")
-                    elif entry.get("raw"):
-                        # Env assignments and lines we could not parse survive untouched
-                        lines.append(entry["raw"])
-                else:
-                    # Disabled entry - add as comment
-                    if entry.get("schedule") and entry.get("command"):
-                        lines.append(f"# {entry['schedule']} {entry['command']}")
-                    elif entry.get("comment"):
-                        lines.append(f"# {entry['comment']}")
-
-            crontab_content = '\n'.join(lines) + '\n'
-
-            # Write to crontab via stdin
-            result = subprocess.run(
-                ["crontab", "-u", CRON_USER, "-"],
-                input=crontab_content, capture_output=True, text=True, timeout=10
-            )
-
-            if result.returncode != 0:
-                return False, f"Failed to set crontab: {result.stderr}"
-
-            return True, "Crontab updated successfully"
-
-        except subprocess.TimeoutExpired:
-            return False, "Timeout setting crontab"
-        except FileNotFoundError:
-            return False, "crontab command not found"
-        except Exception as e:
-            return False, str(e)
+    async def _line(entry_id: int) -> Dict:
+        """An existing line as madmind wants it named: position and content."""
+        lines = await CronService._lines({"change": "read"})
+        if not 0 <= entry_id < len(lines):
+            raise ValueError("Invalid entry ID")
+        return {"index": entry_id, "line": lines[entry_id]}
 
     @staticmethod
-    def add_entry(schedule: str, script: str, args: List[str]) -> Tuple[bool, str]:
-        """
-        Add a new crontab entry running an allowlisted script.
-
-        Raises ValueError if the script is not in the allowed directory.
-        """
-        command = CronService.build_command(script, args)
-
-        success, entries = CronService.get_crontab()
-        if not success:
-            return False, "Failed to read current crontab"
-
-        entries.append({
-            "id": len(entries),
-            "enabled": True,
-            "schedule": schedule,
-            "command": command
-        })
-
-        return CronService.set_crontab(entries)
+    def _job(schedule: str, script: str, args: List[str]) -> Dict:
+        """ValueError when the script is not in the allowed directory."""
+        if any(c in arg for arg in args for c in _FORBIDDEN_CHARS):
+            raise ValueError("Arguments cannot contain '%' or line breaks")
+        return {"schedule": " ".join(schedule.split()), "script": CronService.resolve_script(script).name,
+                "args": args}
 
     @staticmethod
-    def update_entry(entry_id: int, schedule: str, script: str, args: List[str]) -> Tuple[bool, str]:
-        """
-        Replace an existing entry's schedule and command.
-
-        Keeps the entry's position and enabled state: editing a job should not
-        silently re-enable one the operator had switched off.
-
-        Raises ValueError if the script is not in the allowed directory.
-        """
-        command = CronService.build_command(script, args)
-
-        success, entries = CronService.get_crontab()
-        if not success:
-            return False, "Failed to read current crontab"
-
-        if entry_id < 0 or entry_id >= len(entries):
-            return False, "Invalid entry ID"
-
-        entry = entries[entry_id]
-        entry["schedule"] = schedule
-        entry["command"] = command
-        entry.pop("raw", None)  # stale: it still holds the pre-edit line
-
-        return CronService.set_crontab(entries)
+    async def get_crontab() -> List[Dict]:
+        """Root's crontab entries; `id` is the position among the lines."""
+        entries = [CronService._parse_crontab_line(line, i)
+                   for i, line in enumerate(await CronService._lines({"change": "read"}))]
+        return [e for e in entries if e is not None]
 
     @staticmethod
-    def delete_entry(entry_id: int) -> Tuple[bool, str]:
-        """Delete a crontab entry by index."""
-        success, entries = CronService.get_crontab()
-        if not success:
-            return False, "Failed to read current crontab"
-
-        if entry_id < 0 or entry_id >= len(entries):
-            return False, "Invalid entry ID"
-
-        del entries[entry_id]
-
-        return CronService.set_crontab(entries)
+    async def add_entry(schedule: str, script: str, args: List[str]) -> None:
+        await CronService._lines({"change": "add", **CronService._job(schedule, script, args)})
 
     @staticmethod
-    def toggle_entry(entry_id: int) -> Tuple[bool, str]:
-        """Toggle enabled/disabled state of a crontab entry."""
-        success, entries = CronService.get_crontab()
-        if not success:
-            return False, "Failed to read current crontab"
+    async def update_entry(entry_id: int, schedule: str, script: str, args: List[str]) -> None:
+        """Replace a job, which keeps its position and stays off when it was."""
+        job = CronService._job(schedule, script, args)
+        await CronService._lines({"change": "update", **await CronService._line(entry_id), **job})
 
-        if entry_id < 0 or entry_id >= len(entries):
-            return False, "Invalid entry ID"
+    @staticmethod
+    async def delete_entry(entry_id: int) -> None:
+        await CronService._lines({"change": "delete", **await CronService._line(entry_id)})
 
-        entries[entry_id]["enabled"] = not entries[entry_id].get("enabled", True)
-
-        return CronService.set_crontab(entries)
+    @staticmethod
+    async def toggle_entry(entry_id: int) -> None:
+        await CronService._lines({"change": "toggle", **await CronService._line(entry_id)})
 
     @staticmethod
     def validate_schedule(schedule: str) -> bool:

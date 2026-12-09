@@ -202,6 +202,30 @@ def mock_netplan(params: dict) -> dict:
     return out
 
 
+def mock_cron(lines: list, task: dict) -> list:
+    """One change of root's crontab (madmind cron.rs), on a list."""
+    import shlex
+    change = task["change"]
+    if change in ("update", "delete", "toggle"):
+        i, line = task["index"], task["line"]
+        if i >= len(lines) or lines[i] != line:
+            raise MadmindError("failed", "the crontab has changed meanwhile: reload it")
+    if change in ("add", "update"):
+        job = " ".join([task["schedule"], shlex.quote(f"/opt/madmin/cron-scripts/{task['script']}"),
+                        *map(shlex.quote, task["args"])])
+    if change == "add":
+        lines.append(job)
+    elif change == "update":
+        lines[i] = f"# {job}" if line.startswith("#") else job
+    elif change == "delete":
+        del lines[i]
+    elif change == "toggle":
+        if len(line.lstrip("# ").split()) < 6:
+            raise MadmindError("failed", "this line is not a job")
+        lines[i] = line[1:].strip() if line.startswith("#") else f"# {line}"
+    return list(lines)
+
+
 class MockMadmindClient(MadmindClient):
     """The daemon's replies, in process (MOCK_MADMIND=true). Commit-confirm
     is kept (pending, confirm, rollback, expiry when read) without a kernel."""
@@ -214,6 +238,10 @@ class MockMadmindClient(MadmindClient):
         self.wg: dict[str, dict] = {}
         # Netplan files by name
         self.netplan: dict[str, str] = {}
+        # Panel changes (`panel`), root's crontab, captures by id
+        self.panel: list[dict] = []
+        self.crontab: list[str] = []
+        self.captures: dict[int, dict] = {}
         # IPsec: the connections of the last ipsec_apply, by name; initiated ones
         self.ipsec: dict[str, dict] = {}
         self.ipsec_up: set[str] = set()
@@ -265,6 +293,38 @@ class MockMadmindClient(MadmindClient):
             if v is not None:
                 r[k] = v
         self.traffic.append(r)
+
+    def _capture(self, method: str, p: dict) -> Any:
+        """Two packets a second, so the panel can be tried without root."""
+        import base64
+        import time
+        if method == "capture_start":
+            cid = len(self.captures) + 1
+            self.captures[cid] = {**p, "started": time.monotonic(), "ended": None, "end": None}
+            return {"id": cid}
+        c = self.captures.get(p["id"])
+        if c is None:
+            raise MadmindError("failed", "no such capture")
+        elapsed = min((c["ended"] or time.monotonic()) - c["started"], c["duration"])
+        packets = min(int(elapsed * 2) + 1, c["packets"])
+        if c["end"] is None:
+            c["end"] = ("count" if packets == c["packets"] else "duration" if elapsed >= c["duration"]
+                        else "stopped" if method in ("capture_stop", "capture_delete") else None)
+            c["ended"] = time.monotonic() if c["end"] else None
+        pcap = b"\xd4\xc3\xb2\xa1".ljust(24, b"\0") + b"\0" * packets
+        if method == "capture_delete":
+            self.captures.pop(p["id"])
+        if method == "capture_read":
+            new = range(min(p["after"], packets) + 1, packets + 1)
+            return {"lines": [f"12:00:00.{n:06d} IP 192.168.1.{10 + n % 5}.{40000 + n} > 1.1.1.1.443: "
+                              f"Flags [P.], seq {n}, length 64" for n in new],
+                    "next": packets, "lost": 0, "packets": packets, "bytes": len(pcap), "end": c["end"],
+                    "error": None}
+        if method == "capture_fetch":
+            if not c["end"]:
+                raise MadmindError("failed", "the capture is still running")
+            return {"data": base64.b64encode(pcap[p["offset"]:][:1 << 20]).decode(), "size": len(pcap)}
+        return None
 
     def _end(self, outcome: str, reason: str) -> None:
         import time
@@ -432,6 +492,17 @@ class MockMadmindClient(MadmindClient):
             return None
         if method == "pool_addresses":
             return {"failed": []}
+        if method == "panel":
+            changed = params["change"] != "setup"
+            if changed:
+                self.panel.append(params)
+            return {"changed": changed}
+        if method == "cron":
+            return {"lines": mock_cron(self.crontab, params)}
+        if method == "capture_check":
+            return None
+        if method.startswith("capture_"):
+            return self._capture(method, params)
         if method == "sessions_list":
             return {"total": 0, "truncated": False, "sessions": []}
         if method == "sessions_select":
