@@ -8,6 +8,29 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.35.0] - 2026-12-09
+
+Phase 4, third block: what was left of the reverse proxy (module 1.7.0) goes through madmind. No module runs a privileged command any more.
+
+### Changed
+- The dedicated nginx instance's systemd unit, log rotation, directories and certbot's renewal hook are written and removed by madmind (`module_task`).
+- Certificates: madmind runs certbot in a unit of its own, from the host's id and domains (`proxy_certificate`).
+- The check of ports 80 and 443 (the panel's nginx, other processes) goes through madmind (`proxy_preflight`); when it cannot be done the view says so.
+- The note of a port conflict is in the data directory, no longer in `/etc/madmin/reverseproxy`.
+
+### Fixed
+- The end of a certificate stayed the one of its first issue after certbot had renewed it, so the view and the "certificate expiring" events were wrong: it is read again from the files at every start and once a day.
+- Revoking an expired certificate did nothing but remove it from the list, and certbot went on renewing it: it is now deleted all the same. When certbot cannot delete it the API says so and the certificate stays in the list.
+- An nginx site listening on an address with port 80 or 443 (`listen 10.0.0.1:443`), or with its whole `server` block on one line, was not seen as a conflict.
+- The first certificate issued for a host was not served until another change applied the configuration again.
+
+### Removed
+- The move from the layout before the dedicated instance (1.x): a 2.x installation never had it.
+- The packages `apache2-utils`, Jinja2 and MarkupSafe: nothing used them any more.
+
+### Tests
+- madmind: certificates issued, listed and revoked with a fake certbot, the instance set up and removed, who holds the ports. Unit: the hooks, certificates and their end, the port check, the conflict's note. e2e: a certificate served on 443, renewed, refused and revoked, a conflicting site, the module deactivated and activated again.
+
 ## [2.34.0] - 2026-12-09
 
 Phase 4, second block: the panel's nginx, root's crontab and packet captures go through madmind.
