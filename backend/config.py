@@ -12,10 +12,10 @@ from typing import List
 from functools import lru_cache
 
 # Versione MADMIN (usata per export/import config cross-versione)
-MADMIN_VERSION = "2.32.0"
+MADMIN_VERSION = "2.33.0"
 # Oldest installed version a release can update in place (release manifest
 # min_from): older instances are reinstalled
-MIN_UPGRADE_FROM = "2.0.0"
+MIN_UPGRADE_FROM = "2.11.0"
 
 _BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 # Next to backend/: written by the release build (or by madmin-update

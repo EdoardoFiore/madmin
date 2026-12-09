@@ -8,6 +8,26 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.33.0] - 2026-12-09
+
+Phase 4 (the backend without privileges), first block: the system's own network and MADMIN's restart.
+
+### Changed
+- Netplan: MADMIN's files (`/etc/netplan/99-madmin-<interface>.yaml`) are written by madmind from typed values (`netplan_set`, `netplan_delete`), checked with `netplan generate` and put back when netplan refuses them; `netplan apply` too goes through madmind. The other netplan files are read through it as well: one that holds credentials (Wi-Fi, 802.1X, tunnels) is not given to the backend, so its interfaces show no configuration on the Network page.
+- IP pools: the /32 addresses for the ARP replies are added and removed by madmind (`pool_addresses`). One it could not remove is still remembered as MADMIN's and tried again at the next apply.
+- The panel's restart of MADMIN goes through madmind (`madmin_restart`).
+- `MIN_UPGRADE_FROM` is 2.11.0: an instance on an earlier 2.x installs a release from 2.11 to 2.32 first.
+
+### Removed
+- `POST /api/services/{name}/start` and `/stop` (nothing used them: stopping MADMIN from its own panel leaves no way to start it again), and `nginx-revproxy` from the services that can be restarted there.
+- The removal of MADMIN's iptables chains and ipsets left by a version before 2.11.0. At every start it also set iptables' INPUT and FORWARD policies to ACCEPT, whoever had closed them: on a machine where Docker runs next to MADMIN, Docker's `FORWARD DROP` now stays in force and blocks forwarded traffic until it is opened there.
+
+### Fixed
+- Traffic log: a connection opened right after the first rule that logs traffic was loaded could be missed.
+
+### Tests
+- madmind: netplan files written, refused and put back, files with credentials withheld, pool addresses one by one. Unit: the network service, the pools' state after a partial failure, the restart. e2e: a netplan file through the API, one refused because of another broken file, the addresses of a pool on a real interface, the restart from the panel.
+
 ## [2.32.0] - 2026-12-09
 
 ### Added
