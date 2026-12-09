@@ -17,6 +17,7 @@ import uuid
 
 import json
 
+from .editlock import lock_edits
 from .literals import literals_to_objects
 from .models import (
     MachineFirewallRule, ModuleChain,
@@ -536,6 +537,7 @@ class FirewallOrchestrator:
         Create a new firewall rule.
         Automatically assigns order (appends to end of chain).
         """
+        await lock_edits(session)
         chain = rule_data.get("chain", "INPUT")
         table_name = rule_data.get("table_name", "filter")
 
@@ -619,6 +621,7 @@ class FirewallOrchestrator:
         rule_data: Dict
     ) -> Optional[MachineFirewallRule]:
         """Update an existing firewall rule."""
+        await lock_edits(session)
         rule = await self.get_rule_by_id(session, rule_id)
         if not rule:
             return None
@@ -695,12 +698,15 @@ class FirewallOrchestrator:
         rule_id: uuid.UUID
     ) -> bool:
         """Delete a firewall rule."""
+        await lock_edits(session)
         rule = await self.get_rule_by_id(session, rule_id)
         if not rule:
             return False
         
         chain = rule.chain
         table_name = rule.table_name
+        if not await self.lock_rules(session, [rule_id]):
+            return False  # deleted by someone else meanwhile
         # Remove the rule's object/group references and counter row first
         # (no DB-level cascade)
         await session.execute(
@@ -718,6 +724,20 @@ class FirewallOrchestrator:
         # Apply rules
         return await self.apply_rules(session)
         
+    @staticmethod
+    async def lock_rules(session: AsyncSession, rule_ids=None) -> list:
+        """
+        Lock rules (all of them without `rule_ids`) about to be deleted, before
+        their counter rows are: a counters snapshot running meanwhile (every 5
+        minutes, or the firewall page open) would otherwise add the counter
+        row again in between, and the rule could not be deleted. Their ids.
+        """
+        await lock_edits(session)
+        query = select(MachineFirewallRule.id).order_by(MachineFirewallRule.id).with_for_update()
+        if rule_ids is not None:
+            query = query.where(MachineFirewallRule.id.in_(rule_ids))
+        return list((await session.execute(query)).scalars().all())
+
     async def chain_rules_ordered(
         self, session: AsyncSession, table_name: str, chain: str
     ) -> List[MachineFirewallRule]:
@@ -750,6 +770,7 @@ class FirewallOrchestrator:
         Delete ALL firewall rules.
         Used for full config restore/replace.
         """
+        await self.lock_rules(session)
         await session.execute(delete(FirewallRuleAddress))
         await session.execute(delete(RuleCounter))
         await session.execute(delete(MachineFirewallRule))
@@ -773,6 +794,7 @@ class FirewallOrchestrator:
         Args:
             orders: List of {"id": str, "order": int}
         """
+        await lock_edits(session)
         for item in orders:
             rule_id = uuid.UUID(item["id"]) if isinstance(item["id"], str) else item["id"]
             await session.execute(
@@ -1037,6 +1059,7 @@ class FirewallOrchestrator:
         from core.versions.service import record_quietly
         if confirm is None:
             confirm = commit.wants_confirm(version_kind)
+        await lock_edits(session)
         async with resource_lock("firewall:apply"):
             reply = await self._apply_rules(session, confirm=confirm)
             pending_until = commit.deadline(reply)
@@ -1088,7 +1111,11 @@ class FirewallOrchestrator:
         """The kernel counters were just zeroed (nftables table replaced):
         the next snapshot counts from 0."""
         async with resource_lock("firewall:counters"):
-            for counter in (await session.execute(select(RuleCounter))).scalars().all():
+            # A row locked belongs to a rule being deleted by a request, which
+            # may wait for this apply to end: never waited for
+            rows = await session.execute(
+                select(RuleCounter).order_by(RuleCounter.rule_id).with_for_update(skip_locked=True))
+            for counter in rows.scalars().all():
                 counter.last_packets = 0
                 counter.last_bytes = 0
             await session.flush()
@@ -1098,8 +1125,12 @@ class FirewallOrchestrator:
         if not live:
             return
 
-        result = await session.execute(select(RuleCounter))
+        # Rows locked by someone else are left to the next round (a rule being
+        # deleted, see rebaseline_counters), never waited for
+        result = await session.execute(
+            select(RuleCounter).order_by(RuleCounter.rule_id).with_for_update(skip_locked=True))
         existing = {c.rule_id: c for c in result.scalars().all()}
+        counted = set((await session.execute(select(RuleCounter.rule_id))).scalars().all())
 
         # A rule_id read from the (pre-flush) kernel may no longer have a
         # MachineFirewallRule: this runs from apply_rules() *after* delete_rule()
@@ -1109,7 +1140,12 @@ class FirewallOrchestrator:
         # still exist may get a fresh counter row (the FK would reject one
         # for a vanished rule_id); a delta for a since-deleted rule is simply
         # dropped, which is correct — nothing left in the UI to show it on.
-        valid_ids = set((await session.execute(select(MachineFirewallRule.id))).scalars().all())
+        # The key share lock is the one the FK takes: a rule being deleted is
+        # skipped, and none can be deleted before this row is committed.
+        valid_ids = set((await session.execute(
+            select(MachineFirewallRule.id).where(MachineFirewallRule.id.not_in(counted))
+            .with_for_update(read=True, key_share=True, skip_locked=True)
+        )).scalars().all())
 
         now = utcnow()
         for rule_id_str, (pkts, byte_count) in live.items():

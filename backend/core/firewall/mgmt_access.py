@@ -135,6 +135,8 @@ async def retire_old(session: AsyncSession, rules: List[MachineFirewallRule], ol
 async def delete_rules(session: AsyncSession, rule_ids: List[uuid.UUID]) -> None:
     from sqlalchemy import delete
     from .models import RuleCounter
+    from .orchestrator import firewall_orchestrator
+    await firewall_orchestrator.lock_rules(session, rule_ids)
     await session.execute(delete(FirewallRuleAddress).where(FirewallRuleAddress.rule_id.in_(rule_ids)))
     await session.execute(delete(RuleCounter).where(RuleCounter.rule_id.in_(rule_ids)))
     await session.execute(delete(MachineFirewallRule).where(MachineFirewallRule.id.in_(rule_ids)))

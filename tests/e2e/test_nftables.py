@@ -79,6 +79,37 @@ def test_module_change_reaches_the_table(token):
     wait_for(lambda: "udp dport 500" not in listing(), timeout=20, what="IPsec ports gone")
 
 
+def test_rules_deleted_while_counters_are_stored(token):
+    """Storing the counters adds a row for each rule that has none: done while
+    the rule is being deleted it made the deletion fail, and two deletions at
+    once could wait for each other for ever (2.38.0)."""
+    from concurrent.futures import ThreadPoolExecutor
+    stop = []
+
+    def poll():
+        while not stop:
+            assert request("GET", "/api/firewall/counters", token=token)[0] == 200
+
+    def add(n):
+        return request("POST", "/api/firewall/rules", {
+            "table_name": "filter", "chain": "FORWARD", "action": "DROP", "protocol": "tcp", "port": str(20000 + n),
+            "enabled": True, "comment": "e2e-delete"}, token=token)
+
+    with ThreadPoolExecutor(8) as pool:
+        polls = [pool.submit(poll) for _ in range(3)]
+        try:
+            for _ in range(4):
+                rules = list(pool.map(add, range(4)))
+                assert all(s in (200, 201) for s, _ in rules), rules
+                gone = list(pool.map(lambda r: request("DELETE", f"/api/firewall/rules/{r[1]['id']}", token=token),
+                                     rules))
+                assert [s for s, _ in gone] == [204] * 4, gone
+        finally:
+            stop.append(True)
+        for p in polls:
+            p.result(timeout=60)
+
+
 def test_counters(token):
     sh("curl", "-sk", "-o", "/dev/null", "https://127.0.0.1:7443/api/health")
     out = sh("nft", "-j", "list", "table", "inet", "madmin").stdout

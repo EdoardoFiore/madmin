@@ -1,6 +1,7 @@
 """Firewall commit-confirm (core/firewall/commit.py): which changes go on
 trial, who is asked to confirm, and the mock daemon's pending state."""
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 import pytest
@@ -167,6 +168,11 @@ def _trial(monkeypatch, sessions):
     async def resolved(outcome):
         return 1
 
+    @asynccontextmanager
+    async def editing():
+        yield None
+
+    monkeypatch.setattr(commit, "_editing", editing)
     monkeypatch.setattr(madmind, "get_client", lambda: daemon)
     monkeypatch.setattr(network_service, "_get_current_port", port)
     monkeypatch.setattr(versions, "resolve_pending", resolved)

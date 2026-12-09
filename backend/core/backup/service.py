@@ -1487,7 +1487,9 @@ async def _import_firewall_rules(session: AsyncSession, firewall_file: Optional[
     # machine_firewall_rule with no DB-level cascade (models.RuleCounter), so it
     # must go first or the delete below raises ForeignKeyViolationError — the
     # counters exist on any real install as soon as traffic hits a rule. Same
-    # FK-safe order orchestrator.delete_all_rules() uses.
+    # FK-safe order orchestrator.delete_all_rules() uses, the rules locked first.
+    from core.firewall.orchestrator import firewall_orchestrator
+    await firewall_orchestrator.lock_rules(session)
     await session.execute(delete(FirewallRuleAddress))
     await session.execute(delete(RuleCounter))
     await session.execute(delete(MachineFirewallRule))

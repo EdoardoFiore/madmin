@@ -28,10 +28,12 @@ import asyncio
 import ipaddress
 import json
 import logging
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional
 
 from core.concurrency import resource_lock
+from .editlock import lock_edits
 
 logger = logging.getLogger(__name__)
 
@@ -134,13 +136,22 @@ async def guard() -> None:
 
 # --- Settle -------------------------------------------------------------------
 
+@asynccontextmanager
+async def _editing():
+    """A session that may rewrite the rules, with the locks in the order every
+    change takes them (editlock.py)."""
+    from core.database import async_session_maker
+    async with async_session_maker() as session:
+        await lock_edits(session)
+        async with resource_lock("firewall:apply"):
+            yield session
+
+
 async def settle() -> Optional[str]:
     """Bring the database in line with madmind: pending, confirmed,
     rolled_back, or None when there was nothing to settle."""
-    from core.database import async_session_maker
-    async with resource_lock("firewall:apply"):
-        async with async_session_maker() as session:
-            return await _settle_locked(session)
+    async with _editing() as session:
+        return await _settle_locked(session)
 
 
 async def _settle_locked(session) -> Optional[str]:
@@ -254,11 +265,10 @@ async def confirm(client_ip: Optional[str] = None, force: bool = False) -> dict:
     """Keep the pending change. With `client_ip`, only if that client could
     still connect to the panel (ConfirmRefused otherwise), unless `force`."""
     global _awaiting
-    from core.database import async_session_maker
     from core.madmind import MadmindError, get_client
     from core.versions import service as versions
     from .naming import FirewallError
-    async with resource_lock("firewall:apply"):
+    async with _editing() as session:
         try:
             if client_ip and not force and (await madmind_status()).get("pending_until"):
                 await _check_client(client_ip)
@@ -273,21 +283,18 @@ async def confirm(client_ip: Optional[str] = None, force: bool = False) -> dict:
                         data={"versions": count, "forced": force})
             return {"outcome": "confirmed", "versions": count}
         # Nothing pending in madmind any more: settle with what happened
-        async with async_session_maker() as session:
-            return {"outcome": await _settle_locked(session)}
+        return {"outcome": await _settle_locked(session)}
 
 
 async def rollback() -> dict:
-    from core.database import async_session_maker
     from core.madmind import MadmindError, get_client
     from .naming import FirewallError
-    async with resource_lock("firewall:apply"):
+    async with _editing() as session:
         try:
             await get_client().call("firewall_rollback", timeout=120.0)
         except MadmindError as e:
             raise FirewallError(f"nftables: {e.message}")
-        async with async_session_maker() as session:
-            return {"outcome": await _settle_locked(session)}
+        return {"outcome": await _settle_locked(session)}
 
 
 async def state(session) -> dict:

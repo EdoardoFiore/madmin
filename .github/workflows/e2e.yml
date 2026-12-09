@@ -71,11 +71,11 @@ jobs:
         if: ${{ failure() }}
         run: |
           mkdir -p /tmp/e2e-results/logs
-          sudo journalctl -u madmin --no-pager -n 2000 > /tmp/e2e-results/logs/madmin.log || true
+          sudo journalctl -u madmin --no-pager | grep -v sqlalchemy.engine | tail -n 10000 > /tmp/e2e-results/logs/madmin.log || true
           sudo journalctl -b --no-pager -p warning -n 500 > /tmp/e2e-results/logs/warnings.log || true
           sudo cp /var/log/nginx/error.log /tmp/e2e-results/logs/nginx-error.log || true
           sudo nft list ruleset > /tmp/e2e-results/logs/nft.txt || true
-          sudo journalctl -u madmind --no-pager -n 1000 > /tmp/e2e-results/logs/madmind.log || true
+          sudo journalctl -u madmind --no-pager -n 10000 > /tmp/e2e-results/logs/madmind.log || true
           sudo chmod -R a+r /tmp/e2e-results
 
       - uses: actions/upload-artifact@v4
