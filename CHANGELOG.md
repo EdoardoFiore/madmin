@@ -8,6 +8,23 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.36.0] - 2026-12-09
+
+Phase 4, fourth block: the machine itself. What the manager agent does on the OS goes through madmind (`host_task`, `host_query`, `host_state`); the core runs no privileged command any more.
+
+### Changed
+- MADMIN's update from the manager: the release is downloaded to the data directory; madmind takes it by its id, checks hash and signature on a copy only root can write, and starts the updater on that copy.
+- `os.refresh`, `os.upgrade`, `os.reboot`, the kernel's confirmation, the restart of services with outdated libraries and the time of the automatic updates: an action with typed values, never a package or a command. madmind itself checks that a service to restart is one needrestart lists.
+- Support SSH (the manager's CA, the principals of an open grant) is written by madmind, which puts the files back when sshd refuses them.
+- The SSH ports, needrestart and apt's simulation of an upgrade are read through madmind. Without its answer port 22 is taken as protected.
+- The restart after a configuration restore goes through madmind.
+
+### Removed
+- The agent no longer installs the release's `/etc` files itself: every updater an instance can come from (2.11.0 and later) does it.
+
+### Tests
+- madmind: release taken, refused and started, OS actions, support SSH with sshd refusing. Unit: the agent's commands on the mock, SSH ports. e2e: an SSH login with a manager certificate accepted only while the grant is open, the automatic updates' time, releases refused (link, hash, signature).
+
 ## [2.35.0] - 2026-12-09
 
 Phase 4, third block: what was left of the reverse proxy (module 1.7.0) goes through madmind. No module runs a privileged command any more.
