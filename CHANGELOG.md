@@ -8,6 +8,25 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.37.0] - 2026-12-09
+
+Phase 4, fifth block: the files a configuration backup carries. The backend no longer reads or writes a module's certificates and keys (openvpn 1.13.0, strongswan 1.10.0, reverseproxy 1.8.0).
+
+### Changed
+- strongSwan's certificates and keys and the reverse proxy's certificates are read and written by madmind, by name and never by path (`module_files_read`, `module_files_write`). A private key is in the archive only sealed, as the VPN secrets already were: without a passphrase it restores only on the same machine. Archives from earlier versions still restore.
+- Restoring strongSwan's certificates or keys restarts its service, which loads them only when it starts.
+- A restored proxy certificate is kept apart from certbot's directories and served until certbot has its own. Those that earlier versions restored inside certbot's directories are moved at the first start.
+- A server's easy-rsa folder from before 2.27.0 is read by madmind and then removed: at once when an earlier release had already taken it over, after 30 days otherwise (a rollback to a version before 2.27.0 needs it). From an old archive the PKI goes straight into the database, the folder is no longer put back on disk.
+
+### Fixed
+- A proxy certificate restored on another machine was never renewed, and asking for a new one failed because certbot found a directory it did not know: it is now issued again when it has less than 30 days left, or on request.
+
+### Removed
+- `irrecoverable_files` and `legacy_files` in the modules' manifests: `config_export.files` says that a module has files.
+
+### Tests
+- madmind: files read, sealed and written, easy-rsa folders read and removed, restored certificates served, replaced, revoked and moved. Unit: export and restore of the files, keys of another instance, old archives, the PKI from disk and from an archive. e2e: a backup restored after its files are lost, an archive in the old layout with an easy-rsa server.
+
 ## [2.36.0] - 2026-12-09
 
 Phase 4, fourth block: the machine itself. What the manager agent does on the OS goes through madmind (`host_task`, `host_query`, `host_state`); the core runs no privileged command any more.
