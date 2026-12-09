@@ -12,7 +12,8 @@ instance whose status is "running":
   OVPN_<id>_FWD: group jumps (groups by order), the clients' remote LANs,
   site-to-site accepts, then routes + DROP (split tunnel with ACCEPT policy)
   or the default policy on the tunnel.
-  OVPN_<id>_NAT: site-to-site exemptions, MASQUERADE.
+  OVPN_<id>_NAT: site-to-site exemptions, MASQUERADE (towards the WAN;
+  private networks only with the instance's nat_lan).
 
 The remote LAN accepts are there for every client that is not revoked.
 """

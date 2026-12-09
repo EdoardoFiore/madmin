@@ -342,3 +342,19 @@ async def migrate_from_wg_quick(interfaces: list[str]) -> None:
         marker.write_text("WireGuard interfaces are madmind's (wg_apply)\n")
     except OSError as e:
         logger.warning(f"WireGuard: {marker}: {e}")
+
+
+async def settle_nat_lan(session: AsyncSession) -> int:
+    """nat_lan of the instances from before 2.32.0 (core.firewall.ir_vpn):
+    clients with overrides or remote LANs had a NAT of their own, LANs included."""
+    from core.firewall import ir_vpn
+    from core.network.utils import get_default_interface
+    from modules.wireguard.models import WgClient, WgInstance
+    from modules.wireguard.service import WireGuardService
+
+    async def client_nat(inst) -> bool:
+        clients = (await session.execute(select(WgClient).where(WgClient.instance_id == inst.id))).scalars().all()
+        return any(c.remote_lans or WireGuardService.get_effective_client_config(c, inst)["has_overrides"]
+                   for c in clients)
+
+    return await ir_vpn.settle_nat_lan(session, WgInstance, client_nat, get_default_interface() or "eth0")

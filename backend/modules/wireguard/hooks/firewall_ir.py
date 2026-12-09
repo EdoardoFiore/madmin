@@ -12,7 +12,8 @@ instance whose status is "running":
   WG_<id>_FWD: group jumps (groups by order), clients with overrides (and
   their remote LANs), site-to-site accepts, then routes + DROP (split tunnel
   with ACCEPT policy) or the default policy.
-  WG_<id>_NAT: clients' NAT jumps, site-to-site exemptions, MASQUERADE.
+  WG_<id>_NAT: clients' NAT jumps, site-to-site exemptions, MASQUERADE
+  (towards the WAN; private networks only with the instance's nat_lan).
 """
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -80,9 +81,8 @@ async def run(session: AsyncSession) -> dict:
                     out.add(cnat, lambda: ir.rule(action=ir.verdict("ACCEPT"), destination=lan,
                                                   comment=f"s2s_{client.name}"), f"s2s exemption of {client.name}")
                 for network in nat_networks:
-                    out.add(cnat, lambda: ir.rule(action={"type": "masquerade"}, destination=network,
-                                                  out_interface=iface, out_not=True),
-                            f"NAT of {client.name} to {network}")
+                    if nat := ir_vpn.nat_to(network, None, bool(inst.nat_lan), iface, wan):
+                        out.chain(cnat).append(nat)
                 sources = [f"{ip}/32"] + [n for n in (ir_vpn.v4(l) for l in remote_lans) if n]
                 client_nat_jumps += [(src, cnat) for src in sources]
 

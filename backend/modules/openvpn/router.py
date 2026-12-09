@@ -170,6 +170,7 @@ async def create_instance(
         cipher=data.cipher,
         cert_duration_days=data.cert_duration_days,
         endpoint=data.endpoint,
+        nat_lan=data.nat_lan,
         status="stopped"
     )
     # CA, server certificate, tls-crypt-v2 key and CRL made by madmind (2.27.0)
@@ -226,6 +227,7 @@ class OvpnInstanceUpdate(VpnInstanceValidators):
     """Schema for updating instance settings."""
     name: Optional[str] = None
     endpoint: Optional[str] = None
+    nat_lan: Optional[bool] = None  # the firewall follows the commit
 
 
 @router.patch("/instances/{instance_id}")
@@ -235,7 +237,7 @@ async def update_instance(
     db: AsyncSession = Depends(get_session),
     _user: User = Depends(require_permission("openvpn.manage"))
 ):
-    """Update instance settings (name, endpoint)."""
+    """Update instance settings (name, endpoint, NAT towards the LANs)."""
     result = await db.execute(select(OvpnInstance).where(OvpnInstance.id == instance_id))
     instance = result.scalar_one_or_none()
     if not instance:
@@ -246,6 +248,10 @@ async def update_instance(
         instance.name = data.name
     if data.endpoint is not None:
         instance.endpoint = data.endpoint if data.endpoint else None
+    if data.nat_lan is not None:
+        if instance.direction != "server":
+            raise HTTPException(400, "NAT verso le LAN valido solo per istanze in modalità server")
+        instance.nat_lan = data.nat_lan
     
     instance.updated_at = utcnow()
     await db.commit()

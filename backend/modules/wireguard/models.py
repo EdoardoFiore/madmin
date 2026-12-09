@@ -74,6 +74,9 @@ class WgInstance(SQLModel, table=True):
     # Server-only: enable bidirectional LAN<->VPN routing without MASQUERADE
     site_to_site: bool = Field(default=False)
     site_to_site_lans: List[str] = Field(default=[], sa_column=Column(JSON))
+    # Server-only: NAT of the VPN traffic towards the internal networks too, not
+    # just the WAN. None = row from before 2.32.0, settled at startup/restore
+    nat_lan: Optional[bool] = Field(default=None)
     status: str = Field(default="stopped")
     # Desired runtime state (persisted). True = should be UP; restored on app startup.
     enabled: bool = Field(default=False)
@@ -214,6 +217,7 @@ class WgInstanceCreate(VpnInstanceValidators):
     dns_servers: List[str] = ["8.8.8.8", "1.1.1.1"]
     default_allowed_ips: str = "0.0.0.0/0, ::/0"  # Default routes for clients
     endpoint: Optional[str] = None  # Public IP/domain for client configs
+    nat_lan: bool = False
 
     @field_validator('default_allowed_ips')
     @classmethod
@@ -236,6 +240,7 @@ class WgInstanceRead(SQLModel):
     firewall_default_policy: str
     site_to_site: bool = False
     site_to_site_lans: List[str] = []
+    nat_lan: Optional[bool] = None
     status: str
     endpoint: Optional[str] = None
     client_count: int = 0

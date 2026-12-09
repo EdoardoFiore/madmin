@@ -691,3 +691,73 @@ def test_confirm_refused_to_a_client_that_would_be_locked_out(token):
         if left:
             delete_rule(token, {"id": left})
         confirm_pending()
+
+
+# -- NAT of the VPN towards the LANs (2.32.0) -------------------------------
+
+def _put_key(name, value):
+    subprocess.run(["sudo", "-n", "tee", f"/etc/wireguard/{name}"], input=value + "\n", text=True,
+                   capture_output=True, check=True)
+    sh("chmod", "600", f"/etc/wireguard/{name}")
+
+
+def test_vpn_nat_towards_the_lan(token):
+    """A WireGuard client in wan reaches a server in lan: with its own address
+    by default, with MADMIN's when the instance has NAT towards the LANs. An
+    instance from before 2.32.0 keeps the NAT it had."""
+    base = "/api/modules/wireguard/instances"
+    status, inst = request("POST", base, {"name": "e2enat", "port": 51993, "subnet": "10.194.0.0/24",
+                                          "tunnel_mode": "split",
+                                          "routes": [{"network": "10.77.1.0/24", "interface": "e2elan"}]},
+                           token=token)
+    assert status == 201 and inst["nat_lan"] is False, inst
+    path = f"{base}/{inst['id']}"
+    url = f"http://{LAN_HOST}:18083/"
+
+    def seen():
+        return fetch("wan", url)
+    try:
+        status, out = request("PATCH", path, {"endpoint": WAN}, token=token)
+        assert status == 200, out
+        status, out = request("POST", f"{path}/start", token=token)
+        assert status == 200 and out["status"] == "running", out
+        status, client = request("POST", f"{path}/clients", {"name": "nat1"}, token=token)
+        assert status == 201, client
+        status, text = request("GET", f"{path}/clients/nat1/config", token=token)
+        assert status == 200, text
+        prof = {k.strip(): v.strip() for k, _, v in (line.partition("=") for line in text.splitlines()) if v}
+        _put_key("e2enat.key", prof["PrivateKey"])
+        _put_key("e2enat.psk", prof["PresharedKey"])
+        for cmd in (["ip", "link", "add", "wgnat", "type", "wireguard"],
+                    ["wg", "set", "wgnat", "private-key", "/etc/wireguard/e2enat.key", "peer", prof["PublicKey"],
+                     "preshared-key", "/etc/wireguard/e2enat.psk", "endpoint", prof["Endpoint"],
+                     "allowed-ips", "10.194.0.0/24,10.77.1.0/24", "persistent-keepalive", "1"],
+                    ["ip", "addr", "add", prof["Address"], "dev", "wgnat"],
+                    ["ip", "link", "set", "wgnat", "up"],
+                    ["ip", "route", "add", "10.77.1.0/24", "dev", "wgnat"]):
+            sh("ip", "netns", "exec", "wan", *cmd)
+        address = prof["Address"].split("/")[0]
+
+        wait_for(lambda: seen() == address, timeout=40, what="lan sees the VPN client's address")
+
+        status, out = request("PATCH", path, {"nat_lan": True}, token=token)
+        assert status == 200, out
+        wait_for(lambda: seen() == LAN, timeout=20, what="lan sees MADMIN's address")
+        status, out = request("PATCH", path, {"nat_lan": False}, token=token)
+        assert status == 200, out
+        wait_for(lambda: seen() == address, timeout=20, what="NAT towards the LAN off again")
+
+        # upgrade from a release without the column: the step adds it, the
+        # instance (split, with a LAN route) keeps the NAT it had
+        for query in ("ALTER TABLE wg_instance DROP COLUMN nat_lan",
+                      "DELETE FROM schema_version WHERE component = 'wireguard'"):
+            sh("runuser", "-u", "postgres", "--", "psql", "-v", "ON_ERROR_STOP=1", "-d", "madmin", "-c", query)
+        restart_madmin()
+        wait_healthy()
+        status, out = request("GET", path, token=token)
+        assert status == 200 and out["nat_lan"] is True, out
+        wait_for(lambda: seen() == LAN, timeout=40, what="the NAT of the old instance kept")
+    finally:
+        sh("ip", "netns", "exec", "wan", "ip", "link", "del", "wgnat", check=False)
+        sh("rm", "-f", "/etc/wireguard/e2enat.key", "/etc/wireguard/e2enat.psk", check=False)
+        request("DELETE", path, token=token)

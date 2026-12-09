@@ -65,6 +65,9 @@ class OvpnInstance(SQLModel, table=True):
     # Server-only: enable bidirectional LAN<->VPN routing without MASQUERADE
     site_to_site: bool = Field(default=False)
     site_to_site_lans: List[str] = Field(default=[], sa_column=Column(JSON))
+    # Server-only: NAT of the VPN traffic towards the internal networks too, not
+    # just the WAN. None = row from before 2.32.0, settled at startup/restore
+    nat_lan: Optional[bool] = Field(default=None)
 
     # Status
     status: str = Field(default="stopped")  # "stopped", "running"
@@ -216,6 +219,7 @@ class OvpnInstanceCreate(VpnInstanceValidators):
     cipher: str = "AES-256-GCM"
     cert_duration_days: int = 3650
     endpoint: Optional[str] = None
+    nat_lan: bool = False
 
 
 class OvpnInstanceRead(SQLModel):
@@ -234,6 +238,7 @@ class OvpnInstanceRead(SQLModel):
     firewall_default_policy: str
     site_to_site: bool = False
     site_to_site_lans: List[str] = []
+    nat_lan: Optional[bool] = None
     status: str
     endpoint: Optional[str] = None
     ca_cert_expiry: Optional[datetime] = None

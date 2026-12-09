@@ -136,6 +136,15 @@ export async function renderOvpnList(container, canManage) {
                                 <input type="text" class="form-control" id="new-instance-dns-split" placeholder="${t('openvpn.optionalDnsPlaceholder')}">
                             </div>
                         </div>
+                        <div class="mb-3">
+                            <label class="form-check form-switch mb-0">
+                                <input class="form-check-input" type="checkbox" id="new-instance-nat-lan">
+                                <span class="form-check-label">${t('openvpn.natLanLabel')}
+                                    <i class="ti ti-info-circle text-muted ms-1" data-bs-toggle="tooltip" title="${escapeHtml(t('openvpn.natLanInfo'))}"></i>
+                                </span>
+                            </label>
+                            <small class="form-hint">${t('openvpn.natLanDesc')}</small>
+                        </div>
                         <details class="mb-3">
                             <summary class="text-muted cursor-pointer">
                                 <i class="ti ti-settings me-1"></i>${t('openvpn.advancedOptions')}
@@ -406,6 +415,8 @@ function setupCreateForm() {
     });
 
     document.querySelector('.btn-add-route')?.addEventListener('click', addRouteInput);
+    const natInfo = document.querySelector('#modal-new-instance [data-bs-toggle="tooltip"]');
+    if (natInfo) new bootstrap.Tooltip(natInfo);
     document.getElementById('btn-create-instance')?.addEventListener('click', createInstance);
 }
 
@@ -454,7 +465,8 @@ async function createInstance() {
         await apiPost(`${MODULE_API}/instances`, {
             name, port, protocol, subnet, endpoint,
             tunnel_mode: tunnelMode, dns_servers: dnsServers,
-            routes, cipher, cert_duration_days: certDays
+            routes, cipher, cert_duration_days: certDays,
+            nat_lan: document.getElementById('new-instance-nat-lan').checked
         });
         showToast(t('openvpn.instanceCreated'), 'success');
         bootstrap.Modal.getInstance(document.getElementById('modal-new-instance'))?.hide();

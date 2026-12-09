@@ -87,6 +87,13 @@ async def run(session: AsyncSession):
         logger.error(f"OpenVPN: PKI not taken over from easy-rsa: {e}", exc_info=True)
         await session.rollback()
 
+    # The NAT an instance from before 2.32.0 had becomes its nat_lan
+    try:
+        await sync.settle_nat_lan(session)
+    except Exception as e:
+        logger.error(f"OpenVPN on_startup: NAT towards the LANs not settled: {e}", exc_info=True)
+        await session.rollback()
+
     # Profiles and passwords still plain (before 2.26.0, an old archive) sealed
     from core import vault
     try:

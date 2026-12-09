@@ -142,19 +142,88 @@ def forward_policy(out: Chains, fwd_chain: str, inst, policy_iface: Optional[str
                                            in_interface=policy_iface), f"default policy of {inst.id}")
 
 
+# Internal networks: what a VPN client reaches there sees the client's address,
+# unless the instance asks for NAT towards the LANs (nat_lan).
+PRIVATE_NETWORKS = tuple(ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"))
+
+
+def is_private(network: str) -> bool:
+    """The whole IPv4 network lies in private space (0.0.0.0/0 does not)."""
+    net = ip_network(network, strict=False)
+    return any(net.subnet_of(p) for p in PRIVATE_NETWORKS)
+
+
+def _auto_route_natted(network: str, wan: str) -> bool:
+    """Before 2.32.0 a route without an interface was NATed only when it left
+    from the WAN. True as well when the kernel does not say (NAT kept)."""
+    import subprocess
+    try:
+        net = ip_network(network, strict=False)
+        res = subprocess.run(["ip", "-4", "route", "get", str(net.network_address + (net.num_addresses > 1))],
+                             capture_output=True, text=True, timeout=10)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return True
+    words = res.stdout.split()
+    if res.returncode != 0 or "dev" not in words[:-1]:
+        return True
+    return words[words.index("dev") + 1] == wan
+
+
+def legacy_nat_lan(inst, client_nat: bool, wan: str) -> bool:
+    """What an instance from before 2.32.0 did: NAT towards the routes of a
+    split tunnel, and for clients with a NAT of their own (client_nat)."""
+    if client_nat:
+        return True
+    if inst.tunnel_mode != "split":
+        return False
+    return any(v4(network) and is_private(network) and (bool(iface) or _auto_route_natted(network, wan))
+               for network, iface in route_networks(inst.routes))
+
+
+async def settle_nat_lan(session, Instance, client_nat, wan: str) -> int:
+    """Once per instance from before 2.32.0 (upgrade, restored archive): the NAT
+    it had becomes its nat_lan. client_nat: async (instance) -> bool."""
+    from sqlalchemy import select
+    rows = (await session.execute(
+        select(Instance).where(Instance.nat_lan.is_(None))
+    )).scalars().all()
+    for inst in rows:
+        inst.nat_lan = inst.direction != "client" and legacy_nat_lan(inst, await client_nat(inst), wan)
+        logger.info(f"VPN instance {inst.id}: NAT towards the LANs {'kept' if inst.nat_lan else 'off'}")
+    if rows:
+        await session.commit()
+    return len(rows)
+
+
+def nat_to(network: str, source: Optional[str], nat_lan: bool, tunnel: str, wan: str,
+           iface: Optional[str] = None) -> Optional[dict]:
+    """MASQUERADE of VPN traffic towards one network, None when it gets none:
+    a private network is reached with the client's own address unless nat_lan."""
+    if is_private(network) and not nat_lan:
+        return None
+    anywhere = nat_lan and not iface  # the routing decides where it leaves from
+    return ir.rule(action={"type": "masquerade"}, source=source, destination=network,
+                   out_interface=tunnel if anywhere else iface or wan, out_not=anywhere)
+
+
 def subnet_nat(out: Chains, nat_chain: str, inst, wan: str) -> None:
-    """MASQUERADE of the tunnel subnet: towards each route (split) or the WAN."""
+    """MASQUERADE of the tunnel subnet. Towards the WAN only, or towards the
+    LANs as well with nat_lan; a split tunnel per route."""
     from core.validation import valid_ifaces
     if not inst.subnet:
         return
+    nat_lan = bool(inst.nat_lan)
     routes = route_networks(inst.routes)
     if inst.tunnel_mode == "split" and routes:
         for network, route_iface in routes:
-            if route_iface and not valid_ifaces([route_iface]):
+            if not v4(network) or (route_iface and not valid_ifaces([route_iface])):
                 continue
-            out.add(nat_chain, lambda: ir.rule(action={"type": "masquerade"}, source=inst.subnet,
-                                               destination=network, out_interface=route_iface or wan),
-                    f"NAT {inst.subnet} -> {network}")
+            rule = nat_to(network, inst.subnet, nat_lan, inst.interface, wan, route_iface)
+            if rule:
+                out.chain(nat_chain).append(rule)
+    elif nat_lan:
+        out.add(nat_chain, lambda: ir.rule(action={"type": "masquerade"}, source=inst.subnet,
+                                           out_interface=inst.interface, out_not=True), f"NAT of {inst.subnet}")
     else:
         out.add(nat_chain, lambda: ir.rule(action={"type": "masquerade"}, source=inst.subnet, out_interface=wan),
                 f"NAT of {inst.subnet}")

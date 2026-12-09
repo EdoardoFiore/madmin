@@ -145,7 +145,7 @@ async def create_instance(
         subnet=data.subnet, interface=interface_name,
         private_key=private_key, public_key=public_key,
         tunnel_mode=data.tunnel_mode, routes=data.routes,
-        dns_servers=data.dns_servers
+        dns_servers=data.dns_servers, nat_lan=data.nat_lan
     )
     db.add(instance)
     # Brought up by /start (madmind, wg_apply): nothing on the system yet
@@ -176,6 +176,7 @@ async def get_instance(
 class WgInstanceUpdate(VpnInstanceValidators):
     """Schema for updating instance settings."""
     endpoint: Optional[str] = None
+    nat_lan: Optional[bool] = None  # the firewall follows the commit
 
 
 @router.patch("/instances/{instance_id}")
@@ -194,6 +195,10 @@ async def update_instance(
     # Update endpoint if provided (allow setting to None)
     if "endpoint" in data.model_dump(exclude_unset=True):
         instance.endpoint = data.endpoint
+    if data.nat_lan is not None:
+        if instance.direction != "server":
+            raise HTTPException(400, "NAT verso le LAN valido solo per istanze in modalità server")
+        instance.nat_lan = data.nat_lan
     
     instance.updated_at = utcnow()
     await db.commit()

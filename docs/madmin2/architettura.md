@@ -108,6 +108,8 @@ Gli aggiornamenti automatici dei dati (set FQDN/geo) sono operazioni sui dati. N
 
 I moduli Python sono produttori di spec. Ogni modulo ha un `modules/<id>/sync.py` che costruisce dal DB l'insieme voluto, ricontrolla ogni valore e lo invia a madmind (`*_apply`); lo chiamano i router dopo ogni scrittura e gli hook `on_startup` e `post_restore`. Non esiste un'interfaccia generica nel loader: ogni servizio ha il suo tipo di richiesta e di risposta.
 
+**NAT dei server VPN (2.32.0, WireGuard e OpenVPN, `core/firewall/ir_vpn.py`)**: il traffico dei client verso le reti interne (RFC 1918 e 100.64.0.0/10 tra le rotte dell'istanza o gli AllowedIPs di un client) esce con l'indirizzo del client VPN; il MASQUERADE si applica solo verso la WAN. `nat_lan` (per istanza, spento sulle nuove) estende il NAT alle LAN. Le istanze precedenti alla 2.32.0 hanno `nat_lan` NULL finché `sync.settle_nat_lan` (avvio e ripristino) non vi scrive il comportamento che avevano. Con site-to-site le esenzioni vengono sempre prima. IPsec non fa mai NAT verso le LAN.
+
 Attivazione, presa in carico da una versione precedente e disattivazione (2.31.0) passano da `module_task` (`lifecycle.rs`): il modulo indica solo il proprio nome e il momento (`setup`, `migrate`, `purge`), mai un percorso o un comando. La sandbox di madmind non si allarga: il lavoro gira in un'unità transitoria (`systemd-run`, `/etc` scrivibile, solo `CAP_DAC_OVERRIDE` e `CAP_NET_ADMIN`) che esegue lo stesso binario come `madmind module-task`. Fuori da madmind restano solo comandi non privilegiati (`qrencode`, `dig`) e, fino alla Fase 4, il reverse proxy (unit, logrotate, hook di rinnovo, certbot, preflight). Router e UI restano dove sono.
 
 ## Versioni

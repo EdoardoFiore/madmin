@@ -445,3 +445,15 @@ async def migrate_from_files(session: AsyncSession) -> None:
         marker.write_text("OpenVPN configurations are madmind's (ovpn_apply)\n")
     except OSError as e:
         logger.warning(f"OpenVPN: {marker}: {e}")
+
+
+async def settle_nat_lan(session: AsyncSession) -> int:
+    """nat_lan of the instances from before 2.32.0 (core.firewall.ir_vpn)."""
+    from core.firewall import ir_vpn
+    from modules.openvpn.models import OvpnInstance
+    from modules.openvpn.service import OpenVPNService
+
+    async def client_nat(_inst) -> bool:
+        return False
+
+    return await ir_vpn.settle_nat_lan(session, OvpnInstance, client_nat, OpenVPNService._get_default_interface())

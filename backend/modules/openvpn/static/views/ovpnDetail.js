@@ -505,6 +505,9 @@ async function renderInstanceDetail(container, canManage, canClients) {
         // Inject site-to-site panel before tabs (server mode)
         const tabsEl = container.querySelector('.nav.nav-tabs');
         if (tabsEl) {
+            const natPanel = createNatLanPanel(instance, canManage);
+            tabsEl.parentNode.insertBefore(natPanel, tabsEl);
+            setupNatLanHandler(instance);
             const s2sPanel = createS2SPanel(instance, canManage);
             tabsEl.parentNode.insertBefore(s2sPanel, tabsEl);
             setupS2SHandlers(instance, canManage, canClients);
@@ -1083,6 +1086,46 @@ async function renderClientModeDetail(container, instance, canManage) {
             window.location.hash = '#openvpn';
         } catch (err) { showToast(err.message, 'error'); }
     };
+}
+
+// ============================================================
+//  NAT TOWARDS THE LANS (server mode)
+// ============================================================
+
+function createNatLanPanel(instance, canManage) {
+    const panel = document.createElement('div');
+    panel.className = 'card mb-3';
+    panel.id = 'nat-lan-panel';
+    panel.innerHTML = `
+        <div class="card-body d-flex align-items-start">
+            <div class="form-check form-switch me-3 mt-1">
+                <input class="form-check-input" type="checkbox" id="nat-lan-enabled" ${instance.nat_lan ? 'checked' : ''} ${!canManage ? 'disabled' : ''}>
+            </div>
+            <div>
+                <label for="nat-lan-enabled"><strong>${t('openvpn.natLanLabel')}</strong></label>
+                <i class="ti ti-info-circle text-muted ms-1" data-bs-toggle="tooltip" title="${escapeHtml(t('openvpn.natLanInfo'))}"></i><br>
+                <small class="text-muted">${t('openvpn.natLanDesc')}</small>
+            </div>
+        </div>
+    `;
+    new bootstrap.Tooltip(panel.querySelector('[data-bs-toggle="tooltip"]'));
+    return panel;
+}
+
+function setupNatLanHandler(instance) {
+    document.getElementById('nat-lan-enabled')?.addEventListener('change', async (e) => {
+        const box = e.currentTarget;
+        box.disabled = true;
+        try {
+            await apiPatch(`${MODULE_API}/instances/${instance.id}`, { nat_lan: box.checked });
+            showToast(t('openvpn.natLanUpdated'), 'success');
+        } catch (err) {
+            box.checked = !box.checked;
+            showToast(err.message, 'error');
+        } finally {
+            box.disabled = false;
+        }
+    });
 }
 
 // ============================================================
