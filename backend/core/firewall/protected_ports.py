@@ -32,7 +32,7 @@ ProtectedPort = Tuple[str, int, str]
 
 _LOOPBACK_LITERALS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "::", ""}
 
-# Backend uvicorn port — hardcoded in main.py / systemd, bound to 127.0.0.1.
+# The backend's health check (serve.py), bound to 127.0.0.1.
 BACKEND_PORT = 8000
 
 
@@ -125,7 +125,7 @@ def is_loopback_host(value: Optional[str]) -> bool:
 # --------------------------------------------------------------------------- #
 def localhost_ports() -> List[ProtectedPort]:
     """Localhost-only services that Guard B must keep unreachable via NAT."""
-    ports: List[ProtectedPort] = [("tcp", BACKEND_PORT, "backend MADMIN (uvicorn)")]
+    ports: List[ProtectedPort] = [("tcp", BACKEND_PORT, "backend MADMIN")]
     try:
         from urllib.parse import urlparse
         parsed = urlparse(get_settings().database_url)

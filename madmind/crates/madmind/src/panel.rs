@@ -233,7 +233,7 @@ impl Panel {
              \x20   location / {{ return 403; }}\n\n\
              \x20   # Module downloads (magic token): the landing page, its file and QR\n\
              \x20   location ~* ^/api/modules/[a-z0-9_-]+/download(/|$) {{\n\
-             \x20       proxy_pass http://127.0.0.1:8000;\n        proxy_http_version 1.1;\n\
+             \x20       proxy_pass http://madmin_backend;\n        proxy_http_version 1.1;\n\
              \x20       proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n\
              \x20       proxy_set_header X-Forwarded-Proto $scheme;\n    }}\n}}\n",
             self.crt().display(),

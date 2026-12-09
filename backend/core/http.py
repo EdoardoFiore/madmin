@@ -11,14 +11,14 @@ def get_client_ip(request: Request) -> str:
     """
     Real client IP behind the Nginx reverse proxy.
 
-    Nginx sets X-Real-IP (and X-Forwarded-For) on every proxied request, while
-    uvicorn listens on 127.0.0.1 only — so request.client.host is the proxy, not
-    the caller. Reading it directly makes every request look like it came from
-    127.0.0.1, which turns per-IP rate limiting into a single shared bucket that
-    any unauthenticated caller can fill to lock out the whole instance.
+    Nginx sets X-Real-IP (and X-Forwarded-For) on every proxied request; the
+    peer of MADMIN's socket is nginx, not the caller. Without the header every
+    request would look like it came from the same place, which turns per-IP
+    rate limiting into a single shared bucket that any unauthenticated caller
+    can fill to lock out the whole instance.
 
-    The headers cannot be spoofed from outside: Nginx overwrites X-Real-IP, and
-    nothing else can reach the backend socket.
+    The headers cannot be spoofed: Nginx overwrites X-Real-IP, and only nginx
+    and root can reach the backend's socket (serve.py).
 
     Falls back to request.client.host for direct connections (development).
     """

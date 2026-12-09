@@ -5,6 +5,9 @@ Documentation=file:///opt/madmin/current/docs/madmin2/architettura.md
 # release). From phase 2 it starts on its own, before the network.
 PartOf=madmin.service
 Before=madmin.service
+# Creates the user the backend runs as
+Wants=madmin-prepare.service
+After=madmin-prepare.service
 
 [Service]
 Type=notify
@@ -15,11 +18,12 @@ NotifyAccess=main
 # madmind reports both settings in traffic_read.
 ExecStartPre=+-/usr/sbin/modprobe -q nf_conntrack
 ExecStartPre=+-/usr/sbin/sysctl -qw net.netfilter.nf_conntrack_acct=1 net.netfilter.nf_conntrack_timestamp=1
-ExecStart=/opt/madmin/current/native/madmind serve --socket /run/madmind/madmind.sock
+ExecStart=/opt/madmin/current/native/madmind serve --socket /run/madmind/madmind.sock --allow-user madmin
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=15
-# The socket lives here: 0750, root only until the backend runs unprivileged
+# The socket lives here, root:madmin (Group= below) 0660 in a 0750 directory.
+# Besides root, only the user `madmin` is answered (peer credentials)
 RuntimeDirectory=madmind
 RuntimeDirectoryMode=0750
 # Boot copy of the firewall (firewall.nft), loaded by madmin-firewall-boot;
@@ -61,6 +65,7 @@ Environment=RUST_LOG=info
 # each run in a transient unit of their own with what they need: this sandbox
 # gets nothing more.
 User=root
+Group=madmin
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

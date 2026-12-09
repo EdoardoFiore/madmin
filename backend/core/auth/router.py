@@ -226,15 +226,15 @@ async def init_first_user(
     Crea il primo utente superuser. Funziona solo se non esistono ancora utenti.
     Chiamato dallo script di installazione — non richiede autenticazione.
 
-    Accepted only from a direct loopback call: the installer talks to
-    127.0.0.1:8000, while anything through nginx carries X-Real-IP (and, with
-    uvicorn's --proxy-headers, the real client address). Without this, anyone
-    on the network could claim an instance in the window between nginx
+    Accepted only from a direct call on MADMIN's socket, which the installer
+    makes as root (no client address, see serve.py), or from the loopback in
+    development; anything through nginx carries X-Real-IP. Without this,
+    anyone on the network could claim an instance in the window between nginx
     starting and the installer creating the account.
     """
-    peer = request.client.host if request.client else ""
     via_proxy = "x-real-ip" in request.headers or "x-forwarded-for" in request.headers
-    if peer not in ("127.0.0.1", "::1") or via_proxy:
+    direct = request.client is None or request.client.host in ("127.0.0.1", "::1")
+    if via_proxy or not direct:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed")
 
     ok, msg = service.validate_username(data.username)

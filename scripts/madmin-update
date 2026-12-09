@@ -40,7 +40,7 @@ Layout (layout 1):
     /opt/madmin/current          -> releases/<id>   (what runs)
     /opt/madmin/previous         -> releases/<id>   (what a rollback returns to)
     /opt/madmin/etc/madmin.env   settings (DATABASE_URL, SECRET_KEY, ...)
-    /opt/madmin/data/            DATA_DIR, never inside a release
+    /opt/madmin/data/            DATA_DIR (the user madmin's, as backups/ and uploads/), never inside a release
     /opt/madmin/updater/         this file, madmin-rescue, keys/*.pem (release keys)
     /opt/madmin/state/           update.json (journal), snapshots/, downloads/
 
@@ -74,6 +74,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -101,6 +102,9 @@ KEY_DIRS = (f"{UPDATER}/keys", "/etc/madmin/release-keys.d")
 SERVICE = "madmin.service"
 SYSTEMD_DIR = "/etc/systemd/system"
 UNITS_BACKUP = f"{STATE}/units"
+# Where the backend answers: its socket from 2.38.0, the address in the
+# versions before (after a rollback to one)
+BACKEND_SOCKET = "/run/madmin/uvicorn.sock"
 HEALTH_URL = "http://127.0.0.1:8000/api/health"
 LAYOUT = 1
 DEFAULT_DEADLINE = 300
@@ -484,6 +488,14 @@ def restarts() -> int:
 
 
 def healthy() -> bool:
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(5)
+            s.connect(BACKEND_SOCKET)
+            s.sendall(b"GET /api/health HTTP/1.0\r\nHost: localhost\r\n\r\n")
+            return re.match(rb"HTTP/1\.[01] 200 ", s.recv(64)) is not None
+    except OSError:
+        pass
     try:
         with urllib.request.urlopen(HEALTH_URL, timeout=5) as r:
             return r.status == 200

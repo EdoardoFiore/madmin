@@ -66,7 +66,8 @@ echo ""
 log_warning "This will REMOVE the MADMIN installation:"
 echo "  - systemd services: madmin, madmin-firewall-boot, madmin-update-recover, madmin-rescue,"
 echo "    nginx-revproxy.service (reverse proxy module instance, if present)"
-echo "  - Nginx site: /etc/nginx/sites-available/madmin.conf"
+echo "  - Nginx site: /etc/nginx/sites-available/madmin.conf and the way to the backend"
+echo "  - system user: madmin"
 echo "  - reverse proxy instance config: /etc/nginx-revproxy and its certbot"
 echo "    renewal hook (logs and certificates are kept)"
 echo "  - the firewall: nftables table inet madmin and its boot copy"
@@ -96,7 +97,7 @@ log_info "Step 1/7: Removing systemd services..."
 
 # Units of the installed release (an update may have added some) and the known ones
 RELEASE_UNITS=$(ls /opt/madmin/current/scripts/systemd/ 2>/dev/null | grep -E '\.(service|timer)$' || true)
-for svc in $RELEASE_UNITS madmin.service madmin-firewall-boot.service madmin-update-recover.service \
+for svc in $RELEASE_UNITS madmin.service madmin-prepare.service madmin-firewall-boot.service madmin-update-recover.service \
            madmin-rescue.timer madmin-rescue.service nginx-revproxy.service; do
     systemctl stop "$svc" 2>/dev/null || true
     systemctl disable "$svc" 2>/dev/null || true
@@ -124,6 +125,8 @@ log_info "Step 2/7: Removing Nginx site configuration..."
 
 rm -f /etc/nginx/sites-enabled/madmin.conf
 rm -f /etc/nginx/sites-available/madmin.conf
+rm -f /etc/nginx/sites-enabled/madmin-public.conf /etc/nginx/sites-available/madmin-public.conf
+rm -f /etc/nginx/conf.d/madmin-backend.conf /etc/nginx/snippets/madmin-proxy.conf
 
 # setup-madmin.sh deletes the default site; restore it if the sample exists
 # and no other enabled site remains, so nginx still has something to serve.
@@ -199,7 +202,11 @@ fi
 
 # --- Step 6: Remove the install directory ---
 log_info "Step 6/7: Removing $INSTALL_DIR..."
-rm -rf "$INSTALL_DIR"
+rm -rf "$INSTALL_DIR" /run/madmin
+# The backend's user (only the system account MADMIN created)
+if MADMIN_UID="$(id -u madmin 2>/dev/null)" && [ "$MADMIN_UID" -lt 1000 ]; then
+    userdel madmin 2>/dev/null || log_warning "Could not remove the user madmin."
+fi
 log_success "Install directory removed."
 
 # --- Step 7: Optionally purge apt packages ---

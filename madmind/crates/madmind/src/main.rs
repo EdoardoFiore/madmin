@@ -46,7 +46,7 @@ use tokio::sync::watch;
 use tracing::{error, info};
 
 const USAGE: &str = "\
-usage: madmind serve  [--socket PATH] [--allow-uid UID]... [--allow-gid GID]... [--state FILE] [--nft PATH]
+usage: madmind serve  [--socket PATH] [--allow-uid UID]... [--allow-gid GID]... [--allow-user NAME]... [--state FILE] [--nft PATH]
                       [--wg-state FILE]
        madmind health [--socket PATH]
        madmind schema
@@ -65,6 +65,14 @@ struct Args {
     state: PathBuf,
     nft: PathBuf,
     wg_state: PathBuf,
+}
+
+/// The uid of a local account in the text of /etc/passwd.
+fn uid_of(passwd: &str, name: &str) -> Option<u32> {
+    passwd.lines().find_map(|l| {
+        let mut f = l.split(':');
+        if f.next() == Some(name) { f.nth(1)?.parse().ok() } else { None }
+    })
 }
 
 fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args> {
@@ -87,6 +95,14 @@ fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args> {
             "--wg-state" => args.wg_state = PathBuf::from(value()?),
             "--allow-uid" => args.access.uids.push(value()?.parse().context("--allow-uid: not a number")?),
             "--allow-gid" => args.access.gids.push(value()?.parse().context("--allow-gid: not a number")?),
+            "--allow-user" => {
+                // Read here, not refused when missing: root still has to be answered
+                let name = value()?;
+                match uid_of(&std::fs::read_to_string("/etc/passwd").unwrap_or_default(), &name) {
+                    Some(uid) => args.access.uids.push(uid),
+                    None => eprintln!("madmind: no user {name}: only root is answered"),
+                }
+            }
             other if !other.starts_with('-') && args.file.is_none() => args.file = Some(PathBuf::from(other)),
             other => bail!("unknown option {other}"),
         }
@@ -340,4 +356,18 @@ async fn health(args: Args) -> Result<()> {
         Ok(())
     };
     tokio::time::timeout(std::time::Duration::from_secs(5), call).await.context("no answer within 5s")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uid_of;
+
+    #[test]
+    fn account_uid() {
+        let passwd =
+            "root:x:0:0:root:/root:/bin/bash\nmadmin-x:x:990:1::/:\nmadmin:x:998:997:MADMIN:/opt:/bin/false\nbad:x\n";
+        assert_eq!(uid_of(passwd, "madmin"), Some(998));
+        assert_eq!(uid_of(passwd, "root"), Some(0));
+        assert_eq!((uid_of(passwd, "mad"), uid_of(passwd, "bad"), uid_of("", "madmin")), (None, None, None));
+    }
 }

@@ -12,7 +12,8 @@ Obiettivi, in ordine:
 
 | Processo | Linguaggio | Utente | Ruolo |
 |---|---|---|---|
-| `madmin` | Python (FastAPI) | `madmin`, sandbox systemd | UI/API, DB, configurazione candidate, utenti/RBAC, audit applicativo, agente del manager. Non accede a `/etc` e non esegue comandi di sistema. Legge gli input non fidati (archivi, `.ovpn`, certificati). |
+| `madmin` | Python (FastAPI) | `madmin`, sandbox systemd | UI/API, DB, configurazione candidate, utenti/RBAC, audit applicativo, agente del manager. Non scrive in `/etc` e non esegue comandi privilegiati. Legge gli input non fidati (archivi, `.ovpn`, certificati). Dalla 2.38.0 gira davvero così: nessuna capability, filesystem in sola lettura tranne `data`, `backups` e `uploads`, ascolto su `/run/madmin/uvicorn.sock` (raggiungibile solo da nginx e root; `127.0.0.1:8000` risponde solo all'health check, per l'updater delle versioni precedenti). |
+| `madmin-prepare` | Python (oneshot, sola libreria standard) | root | Gira prima di ogni avvio di `madmin` (e nell'installer): crea l'utente `madmin`, gli assegna le sue cartelle senza seguire link, rende `madmin.env` leggibile al gruppo, prepara `/run/madmin` (2750 `madmin:www-data`) e l'upstream nginx `madmin_backend` (socket, con `127.0.0.1:8000` di riserva dopo un rollback). Un account personale chiamato `madmin` (uid ≥ 1000) lo fa fallire. |
 | `madmind` | Rust | root, `ProtectSystem=strict` con `ReadWritePaths` dichiarati, nessuna porta di rete | È l'unico a riconciliare lo stato privilegiato. Ascolta su `/run/madmind/madmind.sock` (0660 root:madmin) e identifica il chiamante con SO_PEERCRED. `unsafe` è vietato, salvo nei crate FFI. |
 | `madmind-boot` | Rust (oneshot) | root | Gira prima di `network-pre.target`. Applica l'ultima versione confermata oppure un ruleset fail-closed. |
 

@@ -1,0 +1,203 @@
+#!/usr/bin/python3
+"""
+madmin-prepare: what MADMIN needs from root before it starts (2.38.0).
+
+MADMIN's backend runs as the unprivileged user `madmin`; this script, run as
+root by madmin-prepare.service before every start of madmin.service and by the
+installer, makes sure of:
+
+- the system user and group `madmin` (no login, no shell);
+- its own directories: data, backups, uploads (everything inside belongs to
+  madmin: an instance coming from a version that ran as root, or rolled back
+  to one and updated again, holds root's files);
+- the settings, /opt/madmin/etc/madmin.env: root's, readable by the group;
+- /run/madmin, where the backend opens its socket, reachable by nginx only;
+- nginx's way to the backend: upstream `madmin_backend` in conf.d, used by the
+  panel's proxy snippet and by the public downloads site.
+
+Idempotent, standard library only, nothing is written when nothing changes.
+"""
+import grp
+import os
+import pwd
+import stat
+import subprocess
+import sys
+
+ROOT = "/opt/madmin"
+USER = "madmin"
+# Directories of the backend and their mode
+OWNED = {f"{ROOT}/data": 0o750, f"{ROOT}/backups": 0o700, f"{ROOT}/uploads": 0o755}
+ETC = f"{ROOT}/etc"
+RUN = "/run/madmin"
+WEB_GROUP = "www-data"
+
+NGINX = "/etc/nginx"
+UPSTREAM = f"{NGINX}/conf.d/madmin-backend.conf"
+# Where a version before 2.38.0 wrote the backend's address
+PROXIES = (f"{NGINX}/snippets/madmin-proxy.conf", f"{NGINX}/sites-available/madmin-public.conf")
+OLD_PASS = "proxy_pass http://127.0.0.1:8000;"
+NEW_PASS = "proxy_pass http://madmin_backend;"
+UPSTREAM_TEXT = """\
+# Written by MADMIN (madmin-prepare): any change here is overwritten.
+# The backend answers on its socket. The address is the one of the versions
+# before 2.38.0: used only after a rollback to one of them.
+upstream madmin_backend {
+    server unix:/run/madmin/uvicorn.sock max_fails=0;
+    server 127.0.0.1:8000 backup max_fails=0;
+}
+"""
+
+
+class PrepareError(Exception):
+    pass
+
+
+def log(msg: str) -> None:
+    print(f"madmin-prepare: {msg}", flush=True)
+
+
+def run(*cmd) -> None:
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        raise PrepareError(f"{cmd[0]}: {(r.stderr or r.stdout).strip()[-500:]}")
+
+
+def user() -> tuple:
+    """uid and gid of `madmin`, created when missing."""
+    try:
+        u = pwd.getpwnam(USER)
+    except KeyError:
+        group = ["--gid", USER] if has_group(USER) else ["--user-group"]
+        run("useradd", "--system", *group, "--home-dir", f"{ROOT}/data", "--no-create-home",
+            "--shell", "/usr/sbin/nologin", "--comment", "MADMIN backend", USER)
+        u = pwd.getpwnam(USER)
+        log(f"user {USER} created")
+    if u.pw_uid == 0 or u.pw_uid >= 1000:
+        # A person's account would get MADMIN's data and its access to madmind
+        raise PrepareError(f"the account '{USER}' (uid {u.pw_uid}) is not a system account: MADMIN needs that name "
+                           f"for its service. Rename it (usermod -l) and start MADMIN again")
+    return u.pw_uid, grp.getgrnam(USER).gr_gid
+
+
+def has_group(name: str) -> bool:
+    try:
+        grp.getgrnam(name)
+        return True
+    except KeyError:
+        return False
+
+
+def own(top: str, mode: int, uid: int, gid: int) -> int:
+    """`top` and all it holds to uid:gid; how many entries changed. Every entry
+    is changed through its open directory and links are never followed: the
+    tree belongs to the unprivileged user, who may have put anything in it."""
+    top = os.path.realpath(top)   # root's own link to another disk, if any
+    os.makedirs(top, mode=mode, exist_ok=True)
+    changed = 0
+    for _path, dirs, files, fd in os.fwalk(top, follow_symlinks=False):
+        here = os.fstat(fd)
+        if (here.st_uid, here.st_gid) != (uid, gid):
+            os.fchown(fd, uid, gid)
+            changed += 1
+        for name in files + dirs:
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if (st.st_uid, st.st_gid) == (uid, gid) or stat.S_ISDIR(st.st_mode):
+                    continue   # a directory is changed when it is visited
+                if st.st_nlink > 1 and stat.S_ISREG(st.st_mode):
+                    log(f"{_path}/{name}: several links, owner left as it is")
+                    continue
+                os.chown(name, uid, gid, dir_fd=fd, follow_symlinks=False)
+                changed += 1
+            except FileNotFoundError:
+                continue
+    if stat.S_IMODE(os.stat(top).st_mode) != mode:
+        os.chmod(top, mode)
+    return changed
+
+
+def settings(gid: int) -> None:
+    """etc/ and madmin.env: root's, readable by MADMIN."""
+    for path, mode in ((ETC, 0o750), (f"{ETC}/madmin.env", 0o640)):
+        if not os.path.exists(path):
+            continue
+        st = os.stat(path)
+        if (st.st_uid, st.st_gid) != (0, gid):
+            os.chown(path, 0, gid)
+        if stat.S_IMODE(st.st_mode) != mode:
+            os.chmod(path, mode)
+
+
+def socket_dir(uid: int) -> None:
+    """/run/madmin: set-group-id, so the socket opened there is nginx's group's."""
+    os.makedirs(RUN, exist_ok=True)
+    os.chown(RUN, uid, grp.getgrnam(WEB_GROUP).gr_gid)
+    os.chmod(RUN, 0o2750)
+
+
+def read(path: str):
+    try:
+        with open(path) as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def write(path: str, text: str) -> None:
+    with open(path + ".new", "w") as f:
+        f.write(text)
+    os.chmod(path + ".new", 0o644)
+    os.replace(path + ".new", path)
+
+
+def nginx() -> bool:
+    """The upstream and the files that use it; files put back when nginx
+    refuses them. Whether anything changed."""
+    if not os.path.isdir(os.path.dirname(UPSTREAM)):
+        return False
+    wanted = {UPSTREAM: UPSTREAM_TEXT}
+    for path in PROXIES:
+        text = read(path)
+        if text is not None:
+            wanted[path] = text.replace(OLD_PASS, NEW_PASS)
+    before = {p: read(p) for p in wanted}
+    changed = [p for p in wanted if before[p] != wanted[p]]
+    if not changed:
+        return False
+    for path in changed:
+        write(path, wanted[path])
+    try:
+        run("nginx", "-t", "-q")
+    except PrepareError as e:
+        for path in changed:
+            if before[path] is None:
+                os.unlink(path)
+            else:
+                write(path, before[path])
+        raise PrepareError(f"nginx refused the way to the backend, files put back: {e}") from e
+    if subprocess.run(["systemctl", "is-active", "-q", "nginx.service"], timeout=30).returncode == 0:
+        run("systemctl", "reload", "nginx.service")
+    log("nginx reaches the backend through its socket")
+    return True
+
+
+def main() -> None:
+    if os.geteuid() != 0:
+        sys.exit("madmin-prepare: to be run as root")
+    os.umask(0o022)
+    uid, gid = user()
+    for top, mode in OWNED.items():
+        n = own(top, mode, uid, gid)
+        if n:
+            log(f"{top}: {n} entries given to {USER}")
+    settings(gid)
+    socket_dir(uid)
+    nginx()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (PrepareError, OSError, KeyError, subprocess.SubprocessError) as e:
+        sys.exit(f"madmin-prepare: {e}")

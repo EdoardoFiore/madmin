@@ -385,7 +385,7 @@ EOF
 # Proxy settings shared by every location that forwards to the backend.
 # X-Real-IP is what the login rate limiter and the audit log key on.
 cat > /etc/nginx/snippets/madmin-proxy.conf << 'EOF'
-proxy_pass http://127.0.0.1:8000;
+proxy_pass http://madmin_backend;
 proxy_http_version 1.1;
 proxy_set_header Host $host;
 proxy_set_header X-Real-IP $remote_addr;
@@ -452,7 +452,7 @@ server {
     }
 
     # First-user bootstrap is for the installer only, which calls the backend
-    # directly on 127.0.0.1:8000 (the backend refuses proxied calls as well)
+    # directly on its socket (the backend refuses proxied calls as well)
     location = /api/auth/init {
         return 404;
     }
@@ -491,10 +491,10 @@ server {
 }
 EOF
 
-# Create uploads directory
-mkdir -p $INSTALL_DIR/uploads
-chown -R www-data:www-data $INSTALL_DIR/uploads
-chmod 755 $INSTALL_DIR/uploads
+# The user `madmin` the backend runs as, its directories, its socket's
+# directory and the upstream used above (madmin-prepare.service does the same
+# before every start)
+python3 $INSTALL_DIR/current/scripts/madmin-prepare
 
 # Enable site
 rm -f /etc/nginx/sites-enabled/default
@@ -601,6 +601,10 @@ else
 fi
 
 # --- Start service ---
+# The backend's socket: root and nginx only (the installer talks to it directly)
+BACKEND_SOCKET="/run/madmin/uvicorn.sock"
+backend_curl() { curl --unix-socket "$BACKEND_SOCKET" "$@"; }
+
 log_info "Starting MADMIN service..."
 systemctl restart madmin.service 2>/dev/null || systemctl start madmin.service
 
@@ -609,7 +613,7 @@ systemctl restart madmin.service 2>/dev/null || systemctl start madmin.service
 log_info "Waiting for backend to start..."
 BACKEND_READY="false"
 for _ in $(seq 1 90); do
-    if curl -sf -o /dev/null http://localhost:8000/api/health; then
+    if backend_curl -sf -o /dev/null http://localhost/api/health; then
         BACKEND_READY="true"
         break
     fi
@@ -627,10 +631,10 @@ PROV_OUT=$(mktemp)
 trap 'rm -f "$INIT_OUT" "$PROV_OUT"; reenable_unattended_upgrades' EXIT
 
 # Create the initial administrator user. /init answers only to direct
-# loopback calls (not through nginx), and only while no user exists.
+# calls on its socket (not through nginx), and only while no user exists.
 log_info "Creating administrator user..."
 INIT_BODY=$(python3 -c "import json,sys; print(json.dumps({'username':sys.argv[1],'password':sys.argv[2]}))" "$ADMIN_USERNAME" "$ADMIN_PASSWORD")
-INIT_HTTP=$(curl -s -o "$INIT_OUT" -w "%{http_code}" -X POST http://localhost:8000/api/auth/init \
+INIT_HTTP=$(backend_curl -s -o "$INIT_OUT" -w "%{http_code}" -X POST http://localhost/api/auth/init \
     -H "Content-Type: application/json" \
     -d "$INIT_BODY")
 if [ "$INIT_HTTP" = "201" ]; then
@@ -647,14 +651,14 @@ fi
 # WAN = default route, LAN = other physical NICs). Names are NOT hardcoded.
 log_info "Applying default firewall rules (dynamic interface detection)..."
 LOGIN_BODY=$(python3 -c "import urllib.parse,sys; print(urllib.parse.urlencode({'username':sys.argv[1],'password':sys.argv[2],'grant_type':'password'}))" "$ADMIN_USERNAME" "$ADMIN_PASSWORD")
-TOKEN_RESPONSE=$(curl -s -X POST http://localhost:8000/api/auth/token \
+TOKEN_RESPONSE=$(backend_curl -s -X POST http://localhost/api/auth/token \
     -H "Content-Type: application/x-www-form-urlencoded" \
     -d "$LOGIN_BODY")
 JWT_TOKEN=$(python3 -c "import json,sys; print(json.loads(sys.argv[1]).get('access_token',''))" "$TOKEN_RESPONSE")
 
 if [ -n "$JWT_TOKEN" ]; then
-    DEF_HTTP=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
-        "http://localhost:8000/api/firewall/apply-defaults" \
+    DEF_HTTP=$(backend_curl -s -o /dev/null -w "%{http_code}" -X POST \
+        "http://localhost/api/firewall/apply-defaults" \
         -H "Authorization: Bearer $JWT_TOKEN")
     if [ "$DEF_HTTP" = "200" ]; then
         log_success "Default firewall rules applied."
@@ -676,14 +680,14 @@ if [ "$PROVISION_LAN" = "true" ]; then
         # is the managed LAN (DHCP/NAT), all are locked read-only.
         if [ -n "$PROVISION_LAN_IFACES" ]; then
             PROV_BODY=$(python3 -c "import json,sys; print(json.dumps({'interfaces':[s for s in sys.argv[1].split(',') if s.strip()]}))" "$PROVISION_LAN_IFACES")
-            PROV_HTTP=$(curl -s -o "$PROV_OUT" -w "%{http_code}" -X POST \
-                "http://localhost:8000/api/provisioning/managed-lan/enable" \
+            PROV_HTTP=$(backend_curl -s -o "$PROV_OUT" -w "%{http_code}" -X POST \
+                "http://localhost/api/provisioning/managed-lan/enable" \
                 -H "Authorization: Bearer $JWT_TOKEN" \
                 -H "Content-Type: application/json" \
                 -d "$PROV_BODY")
         else
-            PROV_HTTP=$(curl -s -o "$PROV_OUT" -w "%{http_code}" -X POST \
-                "http://localhost:8000/api/provisioning/managed-lan/enable" \
+            PROV_HTTP=$(backend_curl -s -o "$PROV_OUT" -w "%{http_code}" -X POST \
+                "http://localhost/api/provisioning/managed-lan/enable" \
                 -H "Authorization: Bearer $JWT_TOKEN")
         fi
         if [ "$PROV_HTTP" = "200" ]; then
@@ -713,8 +717,8 @@ fi
 if [ "$FORCE_PW_CHANGE" = "true" ]; then
     if [ -n "$JWT_TOKEN" ]; then
         log_info "Enabling forced password change at first login..."
-        PW_HTTP=$(curl -s -o /dev/null -w "%{http_code}" -X PATCH \
-            "http://localhost:8000/api/auth/users/$ADMIN_USERNAME" \
+        PW_HTTP=$(backend_curl -s -o /dev/null -w "%{http_code}" -X PATCH \
+            "http://localhost/api/auth/users/$ADMIN_USERNAME" \
             -H "Authorization: Bearer $JWT_TOKEN" \
             -H "Content-Type: application/json" \
             -d '{"must_change_password": true}')
@@ -732,8 +736,8 @@ fi
 if [ "$PROTECT_WAN" = "true" ]; then
     if [ -n "$JWT_TOKEN" ]; then
         log_info "Enabling WAN protection (eth0 editing read-only)..."
-        WAN_HTTP=$(curl -s -o /dev/null -w "%{http_code}" -X PATCH \
-            "http://localhost:8000/api/settings/system" \
+        WAN_HTTP=$(backend_curl -s -o /dev/null -w "%{http_code}" -X PATCH \
+            "http://localhost/api/settings/system" \
             -H "Authorization: Bearer $JWT_TOKEN" \
             -H "Content-Type: application/json" \
             -d '{"wan_protection_enabled": true}')
@@ -752,8 +756,8 @@ fi
 # would be undone after FIREWALL_CONFIRM_TIMEOUT or at the next restart. The
 # installer is the one who knows they are right: confirm them.
 if [ -n "$JWT_TOKEN" ]; then
-    CONFIRM_HTTP=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
-        "http://localhost:8000/api/firewall/commit/confirm" \
+    CONFIRM_HTTP=$(backend_curl -s -o /dev/null -w "%{http_code}" -X POST \
+        "http://localhost/api/firewall/commit/confirm" \
         -H "Authorization: Bearer $JWT_TOKEN")
     if [ "$CONFIRM_HTTP" != "200" ]; then
         log_warning "Firewall changes not confirmed (HTTP $CONFIRM_HTTP): confirm them from the banner in the UI within 2 minutes."

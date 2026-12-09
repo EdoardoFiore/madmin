@@ -81,6 +81,7 @@ def test_madmind_answers():
     assert '"status":"ok"' in out, out
     mode = sh("stat", "-c", "%a %U", "/run/madmind/madmind.sock").stdout.split()
     assert mode == ["660", "root"], mode
+    assert sh("stat", "-c", "%a %U:%G", "/run/madmind").stdout.split() == ["750", "root:madmin"]
     status, info = request("GET", "/api/system/madmind", token=login())
     assert status == 200 and info["available"] is True, info
 
@@ -90,6 +91,83 @@ def test_madmind_refuses_other_users():
     res = subprocess.run(["sudo", "-n", "-u", "nobody", "/opt/madmin/current/native/madmind", "health"],
                          capture_output=True, text=True)
     assert res.returncode != 0
+
+
+# -- the backend without privileges (2.38.0) -------------------------------
+
+def _as(user, *cmd):
+    return subprocess.run(["sudo", "-n", "-u", user, *cmd], capture_output=True, text=True)
+
+
+def test_backend_runs_without_privileges():
+    pid = sh("systemctl", "show", "-p", "MainPID", "--value", "madmin").stdout.strip()
+    status = dict(l.split(":", 1) for l in sh("cat", f"/proc/{pid}/status").stdout.splitlines() if ":" in l)
+    uid = sh("id", "-u", "madmin").stdout.strip()
+    assert 0 < int(uid) < 1000 and set(status["Uid"].split()) == {uid}
+    assert status["NoNewPrivs"].strip() == "1"
+    for caps in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"):
+        assert int(status[caps], 16) == 0, caps
+
+
+def test_backend_socket_only_for_nginx():
+    """The application answers nginx and root on the socket; another user is
+    refused, and the TCP port has the health check only."""
+    path = "/run/madmin/uvicorn.sock"
+    assert sh("stat", "-c", "%a %U:%G", path).stdout.split() == ["660", "madmin:www-data"]
+    assert sh("stat", "-c", "%a %U:%G", "/run/madmin").stdout.split() == ["2750", "madmin:www-data"]
+    curl = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}"]
+    for user, code in (("www-data", "200"), ("nobody", "000")):
+        assert _as(user, *curl, "--unix-socket", path, "http://localhost/api/health").stdout == code, user
+    for url, code in (("/api/health", "200"), ("/api/auth/token", "503"), ("/", "503")):
+        assert subprocess.run([*curl, f"http://127.0.0.1:8000{url}"], capture_output=True,
+                              text=True).stdout == code, url
+
+
+def test_files_of_the_backend():
+    for path, want in (("/opt/madmin/etc", "750 root:madmin"), ("/opt/madmin/etc/madmin.env", "640 root:madmin"),
+                       ("/opt/madmin/data", "750 madmin:madmin"), ("/opt/madmin/backups", "700 madmin:madmin"),
+                       ("/opt/madmin/uploads", "755 madmin:madmin"), ("/opt/madmin/state", "700 root:root")):
+        assert sh("stat", "-c", "%a %U:%G", path).stdout.strip() == want, path
+    assert _as("nobody", "cat", "/opt/madmin/etc/madmin.env").returncode != 0
+    # Nothing of the release, nor the updater, is the backend's to change
+    owned = sh("find", "-P", "/opt/madmin/releases", "/opt/madmin/updater", "/opt/madmin/cron-scripts",
+               "(", "-user", "madmin", "-o", "-group", "madmin", ")", "-print", "-quit").stdout
+    assert owned == ""
+
+
+def test_files_of_root_given_back_at_start():
+    """What a version running as root left in the data directory (an update, a
+    rollback and a new update) is the backend's after the next start; a link
+    is not followed."""
+    top = "/opt/madmin/data/e2e-owner"
+    sh("mkdir", "-p", f"{top}/sub")
+    try:
+        sh("touch", f"{top}/sub/file")
+        sh("ln", "-s", "/etc/hostname", f"{top}/link")
+        restart_madmin()
+        for path in (top, f"{top}/sub", f"{top}/sub/file", f"{top}/link"):
+            assert sh("stat", "-c", "%U:%G", path).stdout.strip() == "madmin:madmin", path
+        assert sh("stat", "-c", "%U:%G", "/etc/hostname").stdout.strip() == "root:root"
+    finally:
+        sh("rm", "-rf", top)
+
+
+def test_manager_cli_works_as_madmin():
+    """`python -m core.manager` is started by root and gives it up."""
+    res = sh("sh", "-c", "cd /opt/madmin/current/backend && ../venv/bin/python -m core.manager status", check=False)
+    assert "Non registrata" in res.stdout, res.stdout + res.stderr
+    assert sh("find", "/opt/madmin/data", "-user", "root", "-print", "-quit").stdout == ""
+
+
+def test_tools_work_in_the_sandbox(token):
+    """`ip` as the backend runs it: the fast path's devices come from it."""
+    assert "flowtable fastpath" in sh("nft", "list", "table", "inet", "madmin").stdout
+
+
+def test_system_log_readable(token):
+    """The journal, through the systemd-journal group."""
+    status, out = request("GET", "/api/logs/system?lines=20", token=token)
+    assert status == 200 and out, out
 
 
 def test_health():

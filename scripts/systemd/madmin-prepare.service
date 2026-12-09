@@ -1,0 +1,12 @@
+[Unit]
+Description=MADMIN - user, directories and nginx's way to the backend
+Documentation=file:///opt/madmin/current/docs/madmin2/architettura.md
+Before=madmind.service madmin.service
+After=local-fs.target madmin-update-recover.service
+ConditionPathExists=/opt/madmin/current/scripts/madmin-prepare
+
+# Required by madmin.service and not left active: it runs again at each start
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/madmin/current/scripts/madmin-prepare
+TimeoutStartSec=300

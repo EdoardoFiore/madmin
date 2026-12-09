@@ -87,7 +87,7 @@ def _block_if_disabled():
 
 
 _LOCAL_NAMES = {"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}
-_BACKEND_PORT = 8000  # uvicorn on 127.0.0.1 (scripts/setup-madmin.sh)
+_BACKEND_PORT = 8000  # the backend's health check on 127.0.0.1 (serve.py)
 
 
 def _local_addresses() -> set:

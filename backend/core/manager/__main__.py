@@ -7,6 +7,8 @@ Manager agent CLI (root only, run from the backend directory with the venv):
     python -m core.manager status
     python -m core.manager unenroll [--no-notify]
 
+Started as root (the instance's identity is root's to give), it works as the
+user MADMIN runs as, so what it writes in the data directory stays MADMIN's.
 The running service notices an enroll/unenroll within 30 s: no restart.
 """
 import argparse
@@ -17,10 +19,25 @@ import os
 import sys
 
 
+SERVICE_USER = "madmin"
+
+
+def _become_madmin() -> None:
+    """From root to the service's user, for good (a development machine
+    without it stays root)."""
+    import pwd
+    try:
+        user = pwd.getpwnam(SERVICE_USER)
+    except KeyError:
+        return
+    os.umask(0o027)
+    os.initgroups(SERVICE_USER, user.pw_gid)
+    os.setgid(user.pw_gid)
+    os.setuid(user.pw_uid)
+    os.environ["HOME"] = user.pw_dir
+
+
 def _token(args) -> str:
-    if args.token_file:
-        with open(args.token_file) as f:
-            return f.read().strip()
     if args.token:
         return args.token.strip()
     token = os.environ.get("MADMIN_MANAGER_TOKEN", "").strip()
@@ -128,6 +145,14 @@ def main() -> None:
     p = sub.add_parser("unenroll")
     p.add_argument("--no-notify", action="store_true", help="non avvisare il manager")
     args = parser.parse_args()
+    if getattr(args, "token_file", None):
+        # Root's file: read before giving root up
+        try:
+            with open(args.token_file) as f:
+                args.token = f.read().strip()
+        except OSError as e:
+            sys.exit(f"Token non leggibile: {e}")
+    _become_madmin()
 
     handler = {"enroll": _enroll, "register": _register, "status": _status,
                "unenroll": _unenroll}[args.cmd]
