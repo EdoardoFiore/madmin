@@ -20,7 +20,7 @@ async def run(session: AsyncSession):
     from modules.strongswan.models import IpsecTunnel
 
     try:
-        sync.migrate_from_swanctl()
+        await sync.migrate_from_swanctl()
     except Exception as e:
         logger.error(f"IPsec: swanctl files not removed: {e}", exc_info=True)
 

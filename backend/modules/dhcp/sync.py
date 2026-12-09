@@ -46,29 +46,25 @@ class DhcpSyncError(Exception):
 
 # --- Units ----------------------------------------------------------------------
 
-def migrate_units(force: bool = False) -> None:
+async def migrate_units(force: bool = False) -> bool:
     """isc-dhcp-server stopped and disabled, Kea's start at boot disabled
-    (madmind starts Kea). Once (marker DATA_DIR/dhcp/madmind), or always
-    with `force` (post_install). systemctl disable cannot run inside madmind's
-    sandbox (it rewrites the SysV links): the backend does it."""
-    import subprocess
+    (madmind starts Kea), by madmind. Once (marker DATA_DIR/dhcp/madmind), or
+    always with `force` (post_install, where the Kea the package started on
+    its sample configuration stops too)."""
     from config import get_settings
+    from core.madmind.modules import module_task
 
     marker = Path(get_settings().data_dir) / "dhcp" / "madmind"
     if marker.exists() and not force:
-        return
-    for args in (["disable", "--now", "isc-dhcp-server"], ["disable", "kea-dhcp4-server"]):
-        try:
-            r = subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=120)
-            if r.returncode != 0 and "not loaded" not in r.stderr and "does not exist" not in r.stderr:
-                logger.warning(f"DHCP: systemctl {' '.join(args)}: {r.stderr.strip()}")
-        except Exception as e:
-            logger.warning(f"DHCP: systemctl {' '.join(args)}: {e}")
+        return True
+    if not await module_task("dhcp", "setup" if force else "migrate"):
+        return False   # tried again at the next start
     try:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text("isc-dhcp-server disabled, Kea started by madmind\n")
     except OSError as e:
         logger.warning(f"DHCP: {marker}: {e}")
+    return True
 
 
 # --- Spec -----------------------------------------------------------------------

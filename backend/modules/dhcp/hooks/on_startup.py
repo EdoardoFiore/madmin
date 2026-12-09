@@ -18,7 +18,7 @@ logger = logging.getLogger("hook_on_startup")
 async def run(session: AsyncSession):
     from modules.dhcp import sync
 
-    sync.migrate_units()
+    await sync.migrate_units()
     try:
         reply = await sync.apply(session)
     except sync.DhcpSyncError as e:

@@ -400,6 +400,8 @@ class MockMadmindClient(MadmindClient):
             return {"removed": False}
         if method == "firewall_counters":
             return {"rules": []}
+        if method == "module_task":
+            return {"done": [], "warnings": []}
         if method == "sessions_list":
             return {"total": 0, "truncated": False, "sessions": []}
         if method == "sessions_select":

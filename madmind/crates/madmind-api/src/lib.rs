@@ -25,6 +25,7 @@ pub mod dns;
 pub mod events;
 pub mod firewall;
 pub mod ipsec;
+pub mod modules;
 pub mod openvpn;
 pub mod pki;
 pub mod revproxy;
@@ -154,6 +155,8 @@ pub enum Call {
     PkiTlsServer,
     /// A client's .ovpn of a server instance.
     OvpnProfile(pki::OvpnProfile),
+    /// A module's activation, takeover or deactivation on the system ([`modules`]).
+    ModuleTask(modules::ModuleTask),
     /// What is loaded, since when, how often it was put back.
     FirewallStatus,
     /// The events recorded after a cursor.
@@ -385,6 +388,7 @@ pub fn schema() -> serde_json::Value {
         ("sessions_close", schemars::schema_for!(sessions::SessionsCloseReply)),
         ("firewall_trace", schemars::schema_for!(trace::TraceReply)),
         ("firewall_shadow", schemars::schema_for!(shadow::ShadowReply)),
+        ("module_task", schemars::schema_for!(modules::ModuleTaskReply)),
         ("wg_apply", schemars::schema_for!(wireguard::WgApplyReply)),
         ("wg_status", schemars::schema_for!(wireguard::WgStatusReply)),
         ("ipsec_apply", schemars::schema_for!(ipsec::IpsecApplyReply)),

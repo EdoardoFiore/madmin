@@ -18,7 +18,7 @@ async def run(session: AsyncSession):
     from modules.wireguard import sync
 
     instances = (await session.execute(select(WgInstance))).scalars().all()
-    sync.migrate_from_wg_quick([i.interface for i in instances])
+    await sync.migrate_from_wg_quick([i.interface for i in instances])
     # Keys still plain (before 2.26.0, an old archive) sealed by madmind
     from core import vault
     try:

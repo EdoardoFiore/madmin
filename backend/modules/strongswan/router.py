@@ -3,7 +3,6 @@ IPsec VPN Module - API Router
 
 FastAPI endpoints for IPsec tunnel management.
 """
-import asyncio
 import logging
 from datetime import datetime
 from typing import List, Optional
@@ -337,36 +336,6 @@ async def get_tunnel_status(
         tunnel_id=tunnel.id,
         **status
     )
-
-
-@router.get("/tunnels/{tunnel_id}/logs")
-async def get_tunnel_logs(
-    tunnel_id: str,
-    lines: int = 100,
-    db: AsyncSession = Depends(get_session),
-    _user: User = Depends(require_permission("ipsec.view"))
-):
-    """Get StrongSwan logs filtered by tunnel with error detection."""
-    result = await db.execute(
-        select(IpsecTunnel).where(IpsecTunnel.id == tunnel_id)
-    )
-    tunnel = result.scalar_one_or_none()
-    
-    if not tunnel:
-        raise HTTPException(status_code=404, detail="Tunnel not found")
-    
-    logs_data = await asyncio.to_thread(
-        strongswan_service.get_tunnel_logs,
-        tunnel.id,
-        lines,
-        tunnel.remote_address
-    )
-    
-    return {
-        "tunnel_id": tunnel.id,
-        "tunnel_name": tunnel.name,
-        **logs_data
-    }
 
 
 @router.get("/tunnels/{tunnel_id}/traffic")

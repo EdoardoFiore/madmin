@@ -35,7 +35,7 @@ from core import vault
 from core.madmind.client import MadmindError, get_client
 from core.validation import check_client_name
 
-from .service import OPENVPN_BASE_DIR, OpenVPNService, check_instance_id, check_interface
+from .service import OpenVPNService, check_instance_id, check_interface
 
 logger = logging.getLogger(__name__)
 
@@ -409,11 +409,9 @@ def _marker() -> Path:
 
 
 def _unit_active(unit: str) -> bool:
-    import subprocess
-    try:
-        return subprocess.run(["systemctl", "is-active", "--quiet", unit], timeout=30).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+    """A running unit has its control group."""
+    template = unit.split("@")[0].replace("-", "\\x2d")
+    return Path("/sys/fs/cgroup/system.slice", f"system-{template}.slice", f"{unit}.service").is_dir()
 
 
 async def migrate_from_files(session: AsyncSession) -> None:
@@ -433,21 +431,15 @@ async def migrate_from_files(session: AsyncSession) -> None:
             unit = f"openvpn-{'client' if inst.direction == 'client' else 'server'}@{check_instance_id(inst.id)}"
         except ValueError:
             continue
-        if not inst.enabled and await asyncio.to_thread(_unit_active, unit):
+        if not inst.enabled and _unit_active(unit):
             inst.enabled = True
             logger.info(f"OpenVPN {inst.id}: running, now enabled (madmind starts it at boot)")
     await session.commit()
-    stale = []
-    if OPENVPN_BASE_DIR.is_dir():
-        # create_client wrote a second, unused copy inside the instance directory
-        stale += [p for p in OPENVPN_BASE_DIR.glob("*/*.conf") if p.stem == p.parent.name]
-    stale += list(Path("/var/log/openvpn").glob("status_*.log"))
-    for f in stale:
-        try:
-            f.unlink()
-            logger.info(f"OpenVPN: {f} removed (configurations are written by madmind)")
-        except OSError as e:
-            logger.warning(f"OpenVPN: {f}: {e}")
+    # what madmind does not write: a second copy of each client instance's
+    # configuration, the old status files
+    from core.madmind.modules import module_task
+    if not await module_task("openvpn", "migrate"):
+        return   # tried again at the next start
     try:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text("OpenVPN configurations are madmind's (ovpn_apply)\n")

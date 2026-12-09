@@ -406,32 +406,25 @@ def installed_children(reply: dict) -> set[tuple[str, str]]:
 
 # --- Migration -------------------------------------------------------------------
 
-SWANCTL_CONF_DIR = "/etc/swanctl/conf.d"
-
-
 def _marker():
     from pathlib import Path
     from config import get_settings
     return Path(get_settings().data_dir) / "strongswan" / "madmind"
 
 
-def migrate_from_swanctl() -> None:
-    """Once, on an instance upgraded from swanctl files (before 2.21.0): the
-    madmin_*.conf fragments and madmin_secrets.conf go, so swanctl (run by
-    strongswan.service when charon starts) does not load stale connections or
-    keys next to madmind's. Those it already loaded carry the same names
-    and ids: madmind replaces or unloads them at its first load."""
-    from pathlib import Path
+async def migrate_from_swanctl() -> None:
+    """Once, on an instance upgraded from swanctl files (before 2.21.0):
+    madmind removes the madmin_*.conf fragments and madmin_secrets.conf, so
+    swanctl (run by strongswan.service when charon starts) does not load stale
+    connections or keys next to madmind's. Those it already loaded carry the
+    same names and ids: madmind replaces or unloads them at its first load."""
+    from core.madmind.modules import module_task
 
     marker = _marker()
     if marker.exists():
         return
-    for f in Path(SWANCTL_CONF_DIR).glob("madmin_*.conf"):
-        try:
-            f.unlink()
-            logger.info(f"IPsec: {f} removed (connections are loaded by madmind)")
-        except OSError as e:
-            logger.warning(f"IPsec: {f}: {e}")
+    if not await module_task("strongswan", "migrate"):
+        return   # tried again at the next start
     try:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text("IPsec connections are madmind's (ipsec_apply)\n")

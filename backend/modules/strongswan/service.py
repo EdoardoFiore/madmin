@@ -5,7 +5,6 @@ Tunnel status, traffic statistics, the reconnect watchdog and logs. The
 connections themselves reach charon through madmind (sync.py, MADMIN 2.21.0).
 """
 import hashlib
-import subprocess
 import logging
 from typing import List, Dict, Any
 import uuid
@@ -53,7 +52,7 @@ def chain_name(tunnel_id, child_id, direction: str) -> str:
 
 class StrongSwanService:
     """
-    Tunnel status, traffic statistics, watchdog and logs. Loading,
+    Tunnel status, traffic statistics and watchdog. Loading,
     initiating and terminating: sync.py (madmind).
     (the firewall: hooks/firewall_ir.py)
     """
@@ -72,92 +71,6 @@ class StrongSwanService:
         from . import sync
         return sync.tunnel_status(await sync.status(), tunnel_id)
 
-    def get_tunnel_logs(self, tunnel_id, lines: int = 100, remote_address: str = None) -> Dict:
-        """
-        Get StrongSwan logs filtered by tunnel name with error detection.
-        
-        Args:
-            tunnel_id: Tunnel primary key (the connection name is derived from it)
-            lines: Number of log lines to fetch
-            remote_address: Optional remote peer address to filter by (IP or FQDN)
-            
-        Returns:
-            Dict with logs list and detected errors
-        """
-        conn = conn_name(tunnel_id)
-        
-        # Valid remote address for filtering (ignore empty or %any)
-        filter_remote = remote_address if remote_address and remote_address not in ['%any', '0.0.0.0/0'] else None
-        
-        # Known error patterns and their user-friendly descriptions
-        error_patterns = [
-            ("received AUTH_FAILED", "Autenticazione fallita - PSK errata o mismatch"),
-            ("no matching peer config found", "Configurazione peer non trovata - Controlla ID locale/remoto"),
-            ("received NO_PROPOSAL_CHOSEN", "Nessuna proposal accettata - Algoritmi non compatibili"),
-            ("establishing IKE_SA.*failed", "Connessione IKE fallita - Endpoint non raggiungibile"),
-            ("unable to resolve", "Impossibile risolvere hostname - Problema DNS"),
-            ("peer didn't accept", "Peer ha rifiutato - Verifica configurazione remota"),
-            ("connection timeout", "Timeout connessione - Endpoint non risponde"),
-            ("AUTHENTICATION_FAILED", "Autenticazione rifiutata dal peer"),
-            ("INVALID_KE_PAYLOAD", "Payload DH non valido - Gruppo DH non supportato"),
-            ("INVALID_SYNTAX", "Errore di sintassi nel messaggio IKE"),
-            ("TS_UNACCEPTABLE", "Traffic Selector rifiutato - Subnet non corrispondenti"),
-        ]
-        
-        logs = []
-        errors = []
-        
-        try:
-            # Fetch logs from journalctl for charon/strongswan
-            result = subprocess.run(
-                ['journalctl', '-u', 'strongswan', '-n', str(lines), '--no-pager', '-o', 'short-iso'],
-                capture_output=True,
-                text=True, timeout=30
-            )
-            
-            all_lines = result.stdout.strip().split('\n') if result.stdout else []
-            
-            # Filter lines containing our connection name or general charon messages
-            import re
-            for line in all_lines:
-                # Include lines mentioning our connection or general IKE messages
-                # Also include remote address matches if available (for initial negotiation)
-                # charon only ever prints the connection name, never the
-                # user-facing tunnel name, so match on that and on the peer.
-                if (conn in line) or (filter_remote and filter_remote in line):
-                    logs.append(line)
-                    
-                    # Check for error patterns
-                    for pattern, description in error_patterns:
-                        if re.search(pattern, line, re.IGNORECASE):
-                            error_entry = {
-                                "pattern": pattern,
-                                "description": description,
-                                "log_line": line[:200]  # Truncate long lines
-                            }
-                            # Avoid duplicates
-                            if error_entry not in errors:
-                                errors.append(error_entry)
-            
-            # If no filtered logs, include last N general charon lines
-            if not logs and all_lines:
-                for line in all_lines[-20:]:
-                    if 'charon' in line.lower() or 'ike' in line.lower():
-                        logs.append(line)
-            
-            return {
-                "logs": logs[-50:],  # Return last 50 relevant lines
-                "errors": errors,
-                "total_lines": len(logs)
-            }
-            
-        except FileNotFoundError:
-            logger.warning("journalctl not found")
-            return {"logs": [], "errors": [], "total_lines": 0}
-        except Exception as e:
-            logger.error(f"Failed to get tunnel logs: {e}")
-            return {"logs": [], "errors": [{"description": str(e)}], "total_lines": 0}
-    
     # --- Traffic Statistics Collection ---
     
     async def collect_traffic_stats(self, db) -> int:

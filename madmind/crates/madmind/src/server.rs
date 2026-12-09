@@ -308,6 +308,13 @@ async fn handle(
             Err(e) => Response::err(request.id, ErrorCode::Invalid, e.to_string()),
             Ok(()) => Response::ok(request.id, &crate::shadow::analyze(&req.ruleset)),
         },
+        Call::ModuleTask(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => match crate::lifecycle::run(req).await {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+            },
+        },
         Call::WgApply(req) => match req.check() {
             Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
             Ok(()) => match svc.wg.apply(req).await {

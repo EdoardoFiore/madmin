@@ -1,7 +1,7 @@
 {
     "id": "dhcp",
     "name": "DHCP Server",
-    "version": "1.3.0",
+    "version": "1.4.0",
     "description": "DHCP server (Kea, through madmind) with multi-interface subnets, pools, static reservations and live lease monitoring",
     "author": "MADMIN Team",
     "openapi_tag_description": "DHCP server (Kea DHCPv4) — subnets, pools, static reservations and live lease monitoring.",

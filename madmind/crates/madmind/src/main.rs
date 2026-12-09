@@ -11,6 +11,7 @@ mod eval;
 mod events;
 mod firewall;
 mod ipsec;
+mod lifecycle;
 mod monitor;
 mod nflog;
 mod nl;
@@ -44,6 +45,7 @@ usage: madmind serve  [--socket PATH] [--allow-uid UID]... [--allow-gid GID]... 
        madmind fw-compile [FILE]   (IR JSON from FILE or stdin, nft script on stdout)
        madmind fw-boot [--state FILE] [--nft PATH]
                                    (boot copy of the firewall, or the fail-closed table)
+       madmind module-task JSON    (what module_task runs in its transient unit)
        madmind --version";
 
 struct Args {
@@ -84,6 +86,19 @@ fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args> {
 }
 
 fn main() -> ExitCode {
+    let mut argv = std::env::args().skip(1);
+    if argv.next().as_deref() == Some("module-task") {
+        return match lifecycle::command(&argv.next().unwrap_or_default()) {
+            Ok(reply) => {
+                println!("{reply}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("madmind: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {

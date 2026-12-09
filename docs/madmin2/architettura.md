@@ -106,7 +106,9 @@ Gli aggiornamenti automatici dei dati (set FQDN/geo) sono operazioni sui dati. N
 
 ## Moduli
 
-I moduli Python diventano produttori di spec. Il manifest dichiara `spec_provider`, che espone `async def spec(session) -> ModuleSpec`. I moduli non scrivono più file e non eseguono più comandi. Router e UI restano dove sono.
+I moduli Python sono produttori di spec. Ogni modulo ha un `modules/<id>/sync.py` che costruisce dal DB l'insieme voluto, ricontrolla ogni valore e lo invia a madmind (`*_apply`); lo chiamano i router dopo ogni scrittura e gli hook `on_startup` e `post_restore`. Non esiste un'interfaccia generica nel loader: ogni servizio ha il suo tipo di richiesta e di risposta.
+
+Attivazione, presa in carico da una versione precedente e disattivazione (2.31.0) passano da `module_task` (`lifecycle.rs`): il modulo indica solo il proprio nome e il momento (`setup`, `migrate`, `purge`), mai un percorso o un comando. La sandbox di madmind non si allarga: il lavoro gira in un'unità transitoria (`systemd-run`, `/etc` scrivibile, solo `CAP_DAC_OVERRIDE` e `CAP_NET_ADMIN`) che esegue lo stesso binario come `madmind module-task`. Fuori da madmind restano solo comandi non privilegiati (`qrencode`, `dig`) e, fino alla Fase 4, il reverse proxy (unit, logrotate, hook di rinnovo, certbot, preflight). Router e UI restano dove sono.
 
 ## Versioni
 
@@ -123,7 +125,7 @@ I moduli Python diventano produttori di spec. Il manifest dichiara `spec_provide
 | 0 | Base 26.04: installer, Python 3.14, mTLS stretto, parser OS, Kea, wheels 26.04 | Installazione pulita, restore 1.5.x, re-enroll, update/rollback |
 | 1 | Fondamenta madmind: socket, health, client Python, commit/versioni nel DB | madmind nella release, health gate |
 | 2 | Firewall core e moduli su nftables insieme (IR tipizzato e compilatore Rust 2.8, moduli 2.9, applicazione con interruttore temporaneo 2.10, passaggio definitivo 2.11, commit-confirm 2.12, sessioni 2.15, flowtable 2.17: fatto) | Via iptables, ipset e iptables-persistent (2.11.0) |
-| 3 | Moduli come spec, VPN native, segreti in madmind | Nessun file né comando di sistema nei moduli |
+| 3 | Moduli come spec, VPN native, segreti in madmind (2.20-2.31: fatto) | Nessun file né comando privilegiato nei moduli (il reverse proxy si completa in Fase 4) |
 | 4 | Backend senza privilegi | GA |
 
 Dopo il GA:

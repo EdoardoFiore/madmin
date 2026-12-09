@@ -325,25 +325,18 @@ def _marker():
     return Path(get_settings().data_dir) / "wireguard" / "madmind"
 
 
-def migrate_from_wg_quick(interfaces: list[str]) -> None:
-    """Once, on an instance upgraded from wg-quick (before 2.20.0): each
-    interface it brought up goes down through it (its routes, rules and nft
-    table with it), so madmind starts from free names. The old .conf files
+async def migrate_from_wg_quick(interfaces: list[str]) -> None:
+    """Once, on an instance upgraded from wg-quick (before 2.20.0): madmind
+    takes each interface it brought up down through it (its routes, rules and
+    nft table with it), so it starts from free names. The old .conf files
     stay under /etc/wireguard: a rollback to the previous release uses them."""
-    import subprocess
-    from pathlib import Path
+    from core.madmind.modules import module_task
 
     marker = _marker()
     if marker.exists():
         return
-    for name in interfaces:
-        conf = Path("/etc/wireguard") / f"{name}.conf"
-        if conf.is_file() and Path("/sys/class/net", name).exists():
-            try:
-                subprocess.run(["wg-quick", "down", name], capture_output=True, timeout=60)
-                logger.info(f"WireGuard: {name} taken over from wg-quick")
-            except (OSError, subprocess.SubprocessError) as e:
-                logger.warning(f"WireGuard: wg-quick down {name}: {e}")
+    if interfaces and not await module_task("wireguard", "migrate", interfaces):
+        return   # tried again at the next start
     try:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text("WireGuard interfaces are madmind's (wg_apply)\n")

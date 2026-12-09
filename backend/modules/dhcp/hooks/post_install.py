@@ -1,21 +1,15 @@
 """
 DHCP Module - Post-install Hook
 
-Kea's package starts kea-dhcp4-server with its sample configuration: it is
-stopped and its start at boot disabled (madmind starts it, from the
-configuration it writes, when the service is enabled). isc-dhcp-server, used
-before 2.24.0, is stopped and disabled: never two DHCP servers.
+Kea's package starts kea-dhcp4-server with its sample configuration: madmind
+stops it and disables its start at boot (module_task); madmind starts it,
+from the configuration it writes, when the service is enabled.
+isc-dhcp-server, used before 2.24.0, is stopped and disabled: never two DHCP
+servers.
 """
-import logging
-
-logger = logging.getLogger(__name__)
 
 
-def run():
-    """Post-installation system configuration for DHCP."""
-    logger.info("Running DHCP post-install hook...")
+async def run():
+    """Post-install hook for DHCP module."""
     from modules.dhcp import sync
-
-    sync.migrate_units(force=True)
-    logger.info("DHCP post-install completed")
-    return True
+    return await sync.migrate_units(force=True)
