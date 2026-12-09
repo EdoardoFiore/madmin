@@ -188,6 +188,20 @@ def _wg_public(private_b64: str) -> str:
                                                           serialization.PublicFormat.Raw)).decode()
 
 
+def mock_netplan(params: dict) -> dict:
+    """The interface section madmind writes (madmind/src/network.rs), as JSON (valid YAML)."""
+    out: dict = {"dhcp4": params["dhcp4"]}
+    if params.get("addresses"):
+        out["addresses"] = params["addresses"]
+    if params.get("gateway"):
+        out["routes"] = [{"to": "default", "via": params["gateway"]}]
+    if params.get("dns_servers"):
+        out["nameservers"] = {"addresses": params["dns_servers"]}
+    if params.get("mtu"):
+        out["mtu"] = params["mtu"]
+    return out
+
+
 class MockMadmindClient(MadmindClient):
     """The daemon's replies, in process (MOCK_MADMIND=true). Commit-confirm
     is kept (pending, confirm, rollback, expiry when read) without a kernel."""
@@ -198,6 +212,8 @@ class MockMadmindClient(MadmindClient):
         self.last_commit: Optional[dict] = None
         # WireGuard: the interfaces of the last wg_apply, by name
         self.wg: dict[str, dict] = {}
+        # Netplan files by name
+        self.netplan: dict[str, str] = {}
         # IPsec: the connections of the last ipsec_apply, by name; initiated ones
         self.ipsec: dict[str, dict] = {}
         self.ipsec_up: set[str] = set()
@@ -402,6 +418,20 @@ class MockMadmindClient(MadmindClient):
             return {"rules": []}
         if method == "module_task":
             return {"done": [], "warnings": []}
+        if method == "netplan_set":
+            name = f"99-madmin-{params['interface']}.yaml"
+            content = json.dumps({"network": {"version": 2, "ethernets": {params["interface"]: mock_netplan(params)}}})
+            changed = self.netplan.get(name) != content
+            self.netplan[name] = content
+            return {"changed": changed}
+        if method == "netplan_delete":
+            return {"changed": self.netplan.pop(f"99-madmin-{params['interface']}.yaml", None) is not None}
+        if method == "netplan_read":
+            return {"files": [{"name": n, "content": c} for n, c in sorted(self.netplan.items())], "withheld": []}
+        if method in ("netplan_apply", "madmin_restart"):
+            return None
+        if method == "pool_addresses":
+            return {"failed": []}
         if method == "sessions_list":
             return {"total": 0, "truncated": False, "sessions": []}
         if method == "sessions_select":
@@ -495,7 +525,6 @@ class MockMadmindClient(MadmindClient):
                     "reloaded": self.dhcp_up and was and changed and not spec.get("restart"),
                     "restarted": self.dhcp_up and was and bool(spec.get("restart"))}
         if method == "dhcp_render":
-            import json
             return {"config": json.dumps({"Dhcp4": params or {}}, indent=2)}
         if method == "dhcp_status":
             return {"active": self.dhcp_up, "state": "active" if self.dhcp_up else "inactive"}

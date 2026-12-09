@@ -5,7 +5,6 @@ Reverse Proxy Module - Post Install Hook
 - Verifies that no other service/rule occupies ports 80/443.
 - Installs the dedicated nginx instance (systemd unit, logrotate, renewal
   hook).
-- Whitelists the instance for systemd control.
 - Idempotent: sends every DB-tracked host and access list to madmind on
   re-enable (sync.apply), which writes the configuration and starts the
   instance. On a first activation madmind may not write it yet (its sandbox
@@ -23,7 +22,6 @@ async def run():
 
     from modules.reverseproxy import service as svc
     from core.database import async_session_maker
-    from core.services.service import SystemdService
 
     # 1) Legacy layout: vhosts in the system nginx would hold ports 80/443
     if await asyncio.to_thread(svc.migrate_legacy_layout):
@@ -52,15 +50,10 @@ async def run():
         return False
     logger.info("Reverse Proxy post-install: instance %s installed", svc.SERVICE_NAME)
 
-    # 4) Whitelist the instance for systemd control
-    unit = f"{svc.SERVICE_NAME}.service"
-    if unit not in SystemdService.ALLOWED_SERVICES:
-        SystemdService.ALLOWED_SERVICES.append(unit)
-
-    # 5) Ports 80/443: hooks/firewall_ir.py, part of the ruleset while the
+    # 4) Ports 80/443: hooks/firewall_ir.py, part of the ruleset while the
     #    module is active
 
-    # 6) Every DB-tracked vhost/ACL (re-enable case) through madmind, instance started
+    # 5) Every DB-tracked vhost/ACL (re-enable case) through madmind, instance started
     from modules.reverseproxy import sync
     try:
         async with async_session_maker() as session:

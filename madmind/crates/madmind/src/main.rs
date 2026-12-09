@@ -13,6 +13,7 @@ mod firewall;
 mod ipsec;
 mod lifecycle;
 mod monitor;
+mod network;
 mod nflog;
 mod nl;
 mod ovpn;

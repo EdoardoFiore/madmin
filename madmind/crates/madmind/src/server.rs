@@ -315,6 +315,39 @@ async fn handle(
                 Err(e) => Response::err(request.id, ErrorCode::Failed, e),
             },
         },
+        Call::NetplanSet(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => match crate::network::set(req).await {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+            },
+        },
+        Call::NetplanDelete(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => match crate::network::delete(req).await {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+            },
+        },
+        Call::NetplanRead => match crate::network::read().await {
+            Ok(reply) => Response::ok(request.id, &reply),
+            Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+        },
+        Call::NetplanApply => match crate::network::apply().await {
+            Ok(reply) => Response::ok(request.id, &reply),
+            Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+        },
+        Call::PoolAddresses(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => match crate::network::pool_addresses(req).await {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+            },
+        },
+        Call::MadminRestart => match crate::network::restart_madmin().await {
+            Ok(reply) => Response::ok(request.id, &reply),
+            Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+        },
         Call::WgApply(req) => match req.check() {
             Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
             Ok(()) => match svc.wg.apply(req).await {

@@ -19,17 +19,12 @@ logger = logging.getLogger("hook_on_startup")
 async def run(session: AsyncSession):
     from modules.reverseproxy import service as svc
     from modules.reverseproxy import sync
-    from core.services.service import SystemdService
 
     blocked, reason = svc.is_blocked()
     if blocked:
         logger.info("Reverse Proxy on_startup: module blocked (%s), instance kept stopped", reason)
         await _apply(sync, session)
         return
-
-    unit = f"{svc.SERVICE_NAME}.service"
-    if unit not in SystemdService.ALLOWED_SERVICES:
-        SystemdService.ALLOWED_SERVICES.append(unit)
 
     if await asyncio.to_thread(svc.migrate_legacy_layout):
         logger.info("Reverse Proxy on_startup: legacy vhosts removed from system nginx")

@@ -26,6 +26,7 @@ pub mod events;
 pub mod firewall;
 pub mod ipsec;
 pub mod modules;
+pub mod network;
 pub mod openvpn;
 pub mod pki;
 pub mod revproxy;
@@ -157,6 +158,18 @@ pub enum Call {
     OvpnProfile(pki::OvpnProfile),
     /// A module's activation, takeover or deactivation on the system ([`modules`]).
     ModuleTask(modules::ModuleTask),
+    /// MADMIN's netplan file of an interface ([`network`]).
+    NetplanSet(network::NetplanSet),
+    /// Remove MADMIN's netplan file of an interface.
+    NetplanDelete(network::NetplanDelete),
+    /// Every netplan file (those with credentials named only).
+    NetplanRead,
+    /// `netplan apply`.
+    NetplanApply,
+    /// Add and remove the /32 addresses of the firewall's IP pools.
+    PoolAddresses(network::PoolAddresses),
+    /// Restart MADMIN (and madmind with it).
+    MadminRestart,
     /// What is loaded, since when, how often it was put back.
     FirewallStatus,
     /// The events recorded after a cursor.
@@ -389,6 +402,10 @@ pub fn schema() -> serde_json::Value {
         ("firewall_trace", schemars::schema_for!(trace::TraceReply)),
         ("firewall_shadow", schemars::schema_for!(shadow::ShadowReply)),
         ("module_task", schemars::schema_for!(modules::ModuleTaskReply)),
+        ("netplan_set", schemars::schema_for!(network::NetplanChangeReply)),
+        ("netplan_delete", schemars::schema_for!(network::NetplanChangeReply)),
+        ("netplan_read", schemars::schema_for!(network::NetplanReadReply)),
+        ("pool_addresses", schemars::schema_for!(network::PoolAddressesReply)),
         ("wg_apply", schemars::schema_for!(wireguard::WgApplyReply)),
         ("wg_status", schemars::schema_for!(wireguard::WgStatusReply)),
         ("ipsec_apply", schemars::schema_for!(ipsec::IpsecApplyReply)),

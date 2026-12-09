@@ -30,6 +30,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The runner's Docker sets iptables' FORWARD policy to DROP, and a packet
+      # must pass every table: a MADMIN gateway has no such firewall beside it
+      - name: A machine without Docker's firewall
+        run: |
+          sudo systemctl disable --now docker.service docker.socket || true
+          sudo iptables -P FORWARD ACCEPT
+
       - name: Install MADMIN
         run: sudo MADMIN_ADMIN_PASSWORD="$MADMIN_E2E_PASSWORD" bash scripts/setup-madmin.sh -u "$MADMIN_E2E_USER"
 

@@ -1054,7 +1054,7 @@ class FirewallOrchestrator:
         the previous ruleset stays in place. Returns madmind's reply.
         """
         pools = (await session.execute(select(NatPool))).scalars().all()
-        await asyncio.to_thread(natpool.reconcile, list(pools))
+        await natpool.reconcile(pools)
         await self.sync_forward_sections(session)
         # traffic log: every logging rule has its mark before the ruleset is built
         from core.traffic.service import ensure_traffic_ids

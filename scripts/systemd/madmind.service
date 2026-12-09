@@ -51,7 +51,9 @@ Environment=RUST_LOG=info
 # (2.25.0): the nginx-revproxy configuration under /etc/nginx-revproxy, the
 # unit through systemctl; `nginx -t` runs in a transient unit (systemd-run,
 # D-Bus to PID 1) with the network nginx needs to resolve upstream names,
-# which madmind does not have.
+# which madmind does not have. Network (2.33.0): MADMIN's netplan files under
+# /etc/netplan (`netplan generate`/`apply` in a transient unit as well) and
+# the /32 addresses of the firewall's IP pools.
 User=root
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -64,6 +66,7 @@ ReadWritePaths=-/etc/openvpn
 ReadWritePaths=-/etc/bind
 ReadWritePaths=-/etc/kea
 ReadWritePaths=-/etc/nginx-revproxy
+ReadWritePaths=-/etc/netplan
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes

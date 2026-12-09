@@ -4,19 +4,11 @@ MADMIN Network Service
 Provides network interface information using psutil and netplan management.
 """
 import logging
-import subprocess
-import os
-import re
-import glob
 from typing import List, Dict, Optional, Tuple
-from core.fsutil import ConfigSnapshot, atomic_write
+
+from core.madmind.client import MadmindError, get_client
 
 logger = logging.getLogger(__name__)
-
-# Linux interface name token (letters/digits/.-_, max 15). The name is interpolated
-# into the netplan filename, so this guards the file write against path traversal
-# even if a caller forgets to validate (defense in depth).
-_IFACE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,15}$")
 
 # Try to import psutil
 try:
@@ -33,8 +25,6 @@ try:
 except ImportError:
     YAML_AVAILABLE = False
     logger.warning("PyYAML not installed. Netplan management will be unavailable.")
-
-NETPLAN_DIR = "/etc/netplan"
 
 VIRTUAL_IFACE_PREFIXES = ('lo', 'wg', 'veth', 'docker', 'br-', 'virbr', 'tun', 'tap')
 
@@ -65,9 +55,6 @@ class NetworkService:
             # Get IO counters
             io_counters = psutil.net_io_counters(pernic=True)
             
-            # Get netplan configs for each interface
-            netplan_configs = NetplanService.get_all_interface_configs()
-
             # /32s MADMIN adds for the firewall's IP pools: not interface
             # addresses the admin configured (listed apart, never in netplan)
             from core.firewall.natpool import managed_ips
@@ -91,8 +78,7 @@ class NetworkService:
                     "packets_sent": 0,
                     "packets_recv": 0,
                     "errors_in": 0,
-                    "errors_out": 0,
-                    "netplan": netplan_configs.get(iface_name)
+                    "errors_out": 0
                 }
                 
                 # Parse addresses
@@ -154,61 +140,38 @@ class NetworkService:
 
 
 class NetplanService:
-    """Service class for netplan configuration management."""
-    
+    """Netplan configuration, read and written by madmind (2.33.0,
+    madmind/src/network.rs): /etc/netplan is root's."""
+
     @staticmethod
-    def get_netplan_files() -> List[str]:
-        """Get list of netplan YAML files."""
-        pattern = os.path.join(NETPLAN_DIR, "*.yaml")
-        return sorted(glob.glob(pattern))
-    
-    @staticmethod
-    def read_netplan_config() -> Dict:
-        """
-        Read and merge all netplan configurations.
-        
-        Returns:
-            Merged netplan configuration dict
-        """
+    async def read_netplan_config() -> Dict:
+        """Every netplan file merged, in netplan's order. Files holding
+        credentials (Wi-Fi, 802.1X) are not returned by madmind."""
         if not YAML_AVAILABLE:
             return {}
-        
         merged = {"network": {"version": 2, "ethernets": {}}}
-        
-        for filepath in NetplanService.get_netplan_files():
+        try:
+            reply = await get_client().call("netplan_read")
+        except MadmindError as e:
+            logger.error(f"Netplan files not read: {e}")
+            return merged
+        for entry in reply.get("files", []):
             try:
-                with open(filepath, 'r') as f:
-                    config = yaml.safe_load(f) or {}
-                    
-                if "network" in config:
-                    net = config["network"]
-                    if "ethernets" in net:
-                        merged["network"]["ethernets"].update(net["ethernets"])
-                    if "renderer" in net:
-                        merged["network"]["renderer"] = net["renderer"]
-                        
-            except Exception as e:
-                logger.error(f"Error reading {filepath}: {e}")
-        
+                net = (yaml.safe_load(entry["content"]) or {}).get("network") or {}
+                merged["network"]["ethernets"].update(net.get("ethernets") or {})
+                if "renderer" in net:
+                    merged["network"]["renderer"] = net["renderer"]
+            except (yaml.YAMLError, AttributeError, TypeError, ValueError) as e:
+                logger.error(f"Error reading {entry.get('name')}: {e}")
         return merged
-    
+
     @staticmethod
-    def get_all_interface_configs() -> Dict[str, Dict]:
-        """
-        Get netplan config for all interfaces.
-        
-        Returns:
-            Dict mapping interface name to its config
-        """
-        config = NetplanService.read_netplan_config()
+    async def get_all_interface_configs() -> Dict[str, Dict]:
+        """Interface name -> its netplan configuration, simplified."""
+        config = await NetplanService.read_netplan_config()
         ethernets = config.get("network", {}).get("ethernets", {})
-        
-        result = {}
-        for iface_name, iface_config in ethernets.items():
-            result[iface_name] = NetplanService._parse_interface_config(iface_config)
-        
-        return result
-    
+        return {name: NetplanService._parse_interface_config(c or {}) for name, c in ethernets.items()}
+
     @staticmethod
     def _parse_interface_config(config: Dict) -> Dict:
         """Parse netplan interface config into simplified format."""
@@ -242,13 +205,12 @@ class NetplanService:
         return result
     
     @staticmethod
-    def get_interface_config(interface: str) -> Optional[Dict]:
+    async def get_interface_config(interface: str) -> Optional[Dict]:
         """Get netplan config for a specific interface."""
-        configs = NetplanService.get_all_interface_configs()
-        return configs.get(interface)
-    
+        return (await NetplanService.get_all_interface_configs()).get(interface)
+
     @staticmethod
-    def set_interface_config(
+    async def set_interface_config(
         interface: str,
         dhcp4: bool = True,
         addresses: List[str] = None,
@@ -257,156 +219,43 @@ class NetplanService:
         mtu: int = None
     ) -> Tuple[bool, str]:
         """
-        Set netplan config for an interface.
-        
-        Creates/updates 99-madmin-{interface}.yaml in /etc/netplan/
-        
-        Args:
-            interface: Interface name (e.g., "eth0")
-            dhcp4: Use DHCP for IPv4
-            addresses: List of addresses with CIDR (e.g., ["192.168.1.100/24"])
-            gateway: Default gateway IP
-            dns_servers: List of DNS server IPs
-            mtu: MTU value
-            
+        madmind writes 99-madmin-{interface}.yaml and checks it with `netplan
+        generate`; a file netplan refuses is put back as it was.
+
         Returns:
             Tuple of (success, message)
         """
-        if not YAML_AVAILABLE:
-            return False, "PyYAML not installed"
-
-        if not _IFACE_NAME_RE.match(interface or ""):
-            return False, "Invalid interface name"
-
-        # Build interface config
-        iface_config = {}
-        
-        if dhcp4:
-            iface_config["dhcp4"] = True
-        else:
-            iface_config["dhcp4"] = False
-            
-            if addresses:
-                iface_config["addresses"] = addresses
-            
-            if gateway:
-                iface_config["routes"] = [{"to": "default", "via": gateway}]
-            
-            if dns_servers:
-                iface_config["nameservers"] = {"addresses": dns_servers}
-        
+        params: Dict = {"interface": interface, "dhcp4": bool(dhcp4)}
+        if not dhcp4:
+            params.update(addresses=addresses or [], gateway=gateway or None, dns_servers=dns_servers or [])
         if mtu:
-            iface_config["mtu"] = mtu
-        
-        # Build netplan config
-        config = {
-            "network": {
-                "version": 2,
-                "ethernets": {
-                    interface: iface_config
-                }
-            }
-        }
-        
-        # Write to file
-        filename = f"99-madmin-{interface}.yaml"
-        filepath = os.path.join(NETPLAN_DIR, filename)
-        
+            params["mtu"] = int(mtu)
         try:
-            snapshot = ConfigSnapshot([filepath])
-            atomic_write(filepath, yaml.dump(config, default_flow_style=False, sort_keys=False), mode=0o600)
-
-            # `netplan generate` parses every file: a config it rejects would
-            # break the next `netplan apply` (and the next boot), so put the
-            # previous one back now
-            ok, err = NetplanService.generate()
-            if not ok:
-                snapshot.restore()
-                return False, f"netplan rejected the configuration: {err}"
-
-            logger.info(f"Wrote netplan config to {filepath}")
-            return True, f"Configuration saved to {filename}"
-            
-        except PermissionError:
-            return False, "Permission denied. Run as root."
-        except Exception as e:
-            return False, str(e)
-    
-    @staticmethod
-    def generate() -> Tuple[bool, str]:
-        """Validate the netplan YAML (renders backend config, changes nothing live)."""
-        try:
-            result = subprocess.run(
-                ["netplan", "generate"], capture_output=True, text=True, timeout=60
-            )
-        except FileNotFoundError:
-            return False, "netplan command not found"
-        except subprocess.TimeoutExpired:
-            return False, "netplan generate timed out"
-        if result.returncode != 0:
-            return False, (result.stderr or result.stdout).strip()
-        return True, ""
+            await get_client().call("netplan_set", params, timeout=90.0)
+        except MadmindError as e:
+            return False, e.message
+        return True, f"Configuration saved to 99-madmin-{interface}.yaml"
 
     @staticmethod
-    def apply_netplan() -> Tuple[bool, str]:
-        """
-        Apply netplan configuration.
-        
-        Returns:
-            Tuple of (success, output/error message)
-        """
+    async def apply_netplan() -> Tuple[bool, str]:
+        """`netplan apply`, by madmind. Returns (success, message)."""
         try:
-            ok, err = NetplanService.generate()
-            if not ok:
-                return False, f"netplan generate failed: {err}"
-            result = subprocess.run(
-                ["netplan", "apply"],
-                capture_output=True,
-                text=True,
-                timeout=120
-            )
-            
-            if result.returncode != 0:
-                return False, f"netplan apply failed: {result.stderr}"
-            
-            return True, "Configuration applied successfully"
-            
-        except subprocess.TimeoutExpired:
-            return False, "netplan apply timed out"
-        except FileNotFoundError:
-            return False, "netplan command not found"
-        except Exception as e:
-            return False, str(e)
-    
+            await get_client().call("netplan_apply", timeout=220.0)
+        except MadmindError as e:
+            return False, e.message
+        return True, "Configuration applied successfully"
+
     @staticmethod
-    def delete_interface_config(interface: str) -> Tuple[bool, str]:
-        """
-        Delete MADMIN-managed netplan config for an interface.
-        
-        Only deletes 99-madmin-{interface}.yaml files.
-        
-        Returns:
-            Tuple of (success, message)
-        """
-        if not _IFACE_NAME_RE.match(interface or ""):
-            return False, "Invalid interface name"
-
-        filename = f"99-madmin-{interface}.yaml"
-        filepath = os.path.join(NETPLAN_DIR, filename)
-
-        if not os.path.exists(filepath):
+    async def delete_interface_config(interface: str) -> Tuple[bool, str]:
+        """Delete MADMIN's netplan file of an interface (never another's)."""
+        try:
+            reply = await get_client().call("netplan_delete", {"interface": interface})
+        except MadmindError as e:
+            return False, e.message
+        if not reply.get("changed"):
             return False, f"No MADMIN config found for {interface}"
-        
-        try:
-            os.remove(filepath)
-            logger.info(f"Deleted netplan config {filepath}")
-            return True, f"Deleted {filename}"
-        except PermissionError:
-            return False, "Permission denied"
-        except Exception as e:
-            return False, str(e)
+        return True, f"Deleted 99-madmin-{interface}.yaml"
 
 
 network_service = NetworkService()
 netplan_service = NetplanService()
-

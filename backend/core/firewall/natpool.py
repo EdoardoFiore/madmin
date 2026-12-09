@@ -23,6 +23,7 @@ subnet are left alone: the provider must route them to the machine.
 MADMIN owns only the /32s it added (state file): netplan addresses are never
 touched, and NetworkService hides the managed ones from the interface list.
 """
+import asyncio
 import ipaddress
 import json
 import logging
@@ -274,42 +275,46 @@ def plan_addresses(pools: Iterable, system: List[Dict], owned: Set[Tuple[str, st
     }
 
 
-def _ip(args: List[str]) -> bool:
-    try:
-        subprocess.run(["ip", "-4", *args], capture_output=True, text=True, timeout=10, check=True)
-        return True
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
-        logger.error(f"ip {' '.join(args)} failed: {getattr(e, 'stderr', '') or e}")
-        return False
-
-
-def reconcile(pools: Iterable) -> Dict:
-    """
-    Bring the /32s of the ARP-answered pools in line with the pools: add the
-    missing ones, remove those MADMIN added that no pool needs any more.
-    Blocking (run in a thread). No-op with MOCK_IPTABLES.
-    """
-    from config import get_settings
-    pools = list(pools)
-    if get_settings().mock_iptables:
-        return {"add": [], "remove": [], "routed": [], "conflicts": []}
+def _plan(pools: List) -> Optional[Tuple[Dict, Set[Tuple[str, str]], Set[Tuple[str, str]]]]:
+    """(plan, owned, present on the system). Blocking."""
     owned = {(e["ip"], e["dev"]) for e in _read_state()}
     try:
         system = _system_addresses()
     except (subprocess.SubprocessError, OSError, ValueError) as e:
         logger.error(f"NAT pool addresses not reconciled: {e}")
-        return {"add": [], "remove": [], "routed": [], "conflicts": []}
-    plan = plan_addresses(pools, system, owned)
-    kept = set(owned) & plan["desired"]
-    for ip, dev in plan["add"]:
-        if _ip(["addr", "add", f"{ip}/32", "dev", dev]):
-            kept.add((ip, dev))
-    for ip, dev in plan["remove"]:
-        if not _ip(["addr", "del", f"{ip}/32", "dev", dev]):
-            kept.add((ip, dev))   # still there: still ours
-    # owned entries already gone from the system are forgotten
-    present = {(a["ip"], a["dev"]) for a in system} | set(plan["add"])
-    _write_state([{"ip": ip, "dev": dev} for ip, dev in kept if (ip, dev) in present])
+        return None
+    return plan_addresses(pools, system, owned), owned, {(a["ip"], a["dev"]) for a in system}
+
+
+async def reconcile(pools: Iterable) -> Dict:
+    """
+    Bring the /32s of the ARP-answered pools in line with the pools: add the
+    missing ones, remove those MADMIN added that no pool needs any more
+    (madmind `pool_addresses`). No-op with MOCK_IPTABLES.
+    """
+    from config import get_settings
+    from core.madmind.client import MadmindError, get_client
+    nothing = {"add": [], "remove": [], "routed": [], "conflicts": []}
+    if get_settings().mock_iptables:
+        return nothing
+    planned = await asyncio.to_thread(_plan, list(pools))
+    if planned is None:
+        return nothing
+    plan, owned, present = planned
+    failed: Set[Tuple[str, str]] = set()
     if plan["add"] or plan["remove"]:
-        logger.info(f"NAT pool addresses: +{len(plan['add'])} -{len(plan['remove'])}")
+        change = {key: [{"ip": ip, "dev": dev} for ip, dev in plan[key]] for key in ("add", "remove")}
+        try:
+            reply = await get_client().call("pool_addresses", change, timeout=120.0)
+            failed = {(a["ip"], a["dev"]) for a in reply.get("failed", [])}
+        except MadmindError as e:
+            logger.error(f"NAT pool addresses not changed: {e}")
+            failed = set(plan["add"]) | set(plan["remove"])
+    kept = (owned & plan["desired"]) | (set(plan["add"]) - failed)
+    kept |= set(plan["remove"]) & failed   # still there: still ours
+    # owned entries already gone from the system are forgotten
+    present |= set(plan["add"])
+    await asyncio.to_thread(_write_state, [{"ip": ip, "dev": dev} for ip, dev in kept if (ip, dev) in present])
+    if plan["add"] or plan["remove"]:
+        logger.info(f"NAT pool addresses: +{len(plan['add'])} -{len(plan['remove'])}, {len(failed)} failed")
     return plan

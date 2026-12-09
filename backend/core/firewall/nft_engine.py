@@ -12,18 +12,13 @@ back when something else changes it, and answers the counters.
   A worker builds the IR again a moment later and loads it when it changed;
   it also does so every RECONCILE_PERIOD, for state that is not in the
   database (interface addresses, a service stopped).
-- release_iptables(): an instance upgraded from the iptables engine has
-  MADMIN's iptables chains, jumps and ipsets removed once, so that they never
-  filter the same packets (netfilter: every table at a hook must accept).
 """
 import asyncio
 import hashlib
 import json
 import logging
-import os
 import re
-import subprocess
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Optional, Tuple
 
 from config import get_settings
 from core.concurrency import resource_lock
@@ -38,9 +33,6 @@ _COUNTER_COMMENT_RE = re.compile(
     r'^(?:ID_|MADMIN_AUTO_[A-Z]+_|MADMIN_NATMARK_)'
     r'([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'
 )
-# iptables chains MADMIN owned up to 2.10: these and every chain reached from them
-_OWNED_ROOTS = re.compile(r'^(MADMIN_|MOD_|MFWD_)')
-_BUILTIN = {"INPUT", "OUTPUT", "FORWARD", "PREROUTING", "POSTROUTING"}
 
 _loop: Optional[asyncio.AbstractEventLoop] = None
 _event: Optional[asyncio.Event] = None
@@ -49,7 +41,6 @@ _last_digest: Optional[str] = None
 # The IR last loaded: what a change is compared with to decide whether it
 # needs a confirmation
 _last_ruleset: Optional[dict] = None
-_iptables_released = False
 
 
 def digest(ruleset: dict) -> str:
@@ -101,7 +92,6 @@ async def apply(session, orchestrator, confirm: bool = False) -> dict:
             f"nftables ruleset loaded: {reply.get('chains')} chains, {reply.get('rules')} rules,"
             f" {reply.get('sets')} sets" + (" (to be confirmed)" if reply.get("pending_until") else "")
         )
-    await _release_once()
     return reply
 
 
@@ -196,135 +186,3 @@ async def read_counters() -> Dict[str, Tuple[int, int]]:
         p, b = totals.get(m.group(1), (0, 0))
         totals[m.group(1)] = (p + int(r.get("packets", 0)), b + int(r.get("bytes", 0)))
     return totals
-
-
-# --- Upgrade from the iptables engine ---------------------------------------------------------
-
-async def _release_once() -> None:
-    global _iptables_released
-    if _iptables_released or get_settings().mock_iptables:
-        return
-    try:
-        removed = await asyncio.to_thread(release_iptables)
-        _iptables_released = True
-        if removed:
-            logger.info(f"iptables released to nftables: {removed} MADMIN chains removed")
-    except Exception as e:
-        logger.error(f"iptables not released (MADMIN chains may still filter): {e}", exc_info=True)
-
-
-def owned_chains(save: str) -> Tuple[Set[str], Dict[str, str], Dict[str, List[str]]]:
-    """From `iptables-save -t <table>`: (chains MADMIN owns, {chain: policy}
-    of the built-in ones, {chain: rule lines}). Owned: MADMIN_*, MOD_*, MFWD_*
-    and every user chain they jump or go to."""
-    policies: Dict[str, str] = {}
-    chains: Set[str] = set()
-    rules: Dict[str, List[str]] = {}
-    for line in save.splitlines():
-        if line.startswith(":"):
-            name, policy = line[1:].split()[:2]
-            chains.add(name)
-            if policy != "-":
-                policies[name] = policy
-        elif line.startswith("-A "):
-            parts = line.split()
-            rules.setdefault(parts[1], []).append(line)
-
-    def targets(chain: str) -> Set[str]:
-        out = set()
-        for line in rules.get(chain, []):
-            parts = line.split()
-            for flag in ("-j", "-g"):
-                if flag in parts:
-                    i = parts.index(flag)
-                    if i + 1 < len(parts) and parts[i + 1] in chains:
-                        out.add(parts[i + 1])
-        return out
-
-    owned = {c for c in chains if _OWNED_ROOTS.match(c) and c not in _BUILTIN}
-    todo = list(owned)
-    while todo:
-        for t in targets(todo.pop()):
-            if t not in owned and t not in _BUILTIN:
-                owned.add(t)
-                todo.append(t)
-    return owned, policies, rules
-
-
-def release_payload(table: str, save: str) -> Optional[str]:
-    """iptables-restore --noflush input that removes MADMIN's chains and the
-    jumps to them from `table`, keeping every other rule, and opens the
-    filter policies the iptables boot guard closed. None: nothing to do."""
-    owned, policies, rules = owned_chains(save)
-    open_policy = table == "filter" and any(policies.get(c) == "DROP" for c in ("INPUT", "FORWARD"))
-    if not owned and not open_policy:
-        return None
-
-    def jumps_to_owned(line: str) -> bool:
-        parts = line.split()
-        return any(f in parts and parts.index(f) + 1 < len(parts) and parts[parts.index(f) + 1] in owned
-                   for f in ("-j", "-g"))
-
-    out = [f"*{table}"]
-    rebuilt = []
-    for chain, policy in policies.items():
-        if table == "filter" and chain in ("INPUT", "FORWARD"):
-            policy = "ACCEPT"
-        out.append(f":{chain} {policy} [0:0]")
-        if any(jumps_to_owned(l) for l in rules.get(chain, [])):
-            rebuilt.append(chain)
-    for chain in rebuilt:
-        out.append(f"-F {chain}")
-        out += [l for l in rules.get(chain, []) if not jumps_to_owned(l)]
-    for chain in sorted(owned):
-        out.append(f"-F {chain}")
-    for chain in sorted(owned):
-        out.append(f"-X {chain}")
-    out.append("COMMIT")
-    return "\n".join(out) + "\n"
-
-
-def release_iptables() -> int:
-    """Remove MADMIN from iptables and ipset, and persist what is left (so
-    that netfilter-persistent does not load MADMIN's chains at boot).
-    Blocking. Returns the chains removed."""
-    removed = 0
-    for table in ("raw", "mangle", "nat", "filter"):
-        try:
-            r = subprocess.run(["iptables-save", "-t", table], capture_output=True, text=True, timeout=30)
-        except FileNotFoundError:
-            return 0  # no iptables at all: nothing of MADMIN's there
-        if r.returncode != 0:
-            continue
-        payload = release_payload(table, r.stdout)
-        if payload is None:
-            continue
-        subprocess.run(["iptables-restore", "-w", "--noflush"], input=payload, capture_output=True,
-                       text=True, check=True, timeout=60)
-        removed += payload.count("\n-X ")
-    try:
-        names = subprocess.run(["ipset", "list", "-name"], capture_output=True, text=True, timeout=30)
-        sets = [n for n in names.stdout.split() if n.startswith("MADMIN_")] if names.returncode == 0 else []
-        # list:set sets first, so that no member is still referenced
-        for name in sorted(sets, key=lambda n: 0 if n.startswith(("MADMIN_AG_", "MADMIN_RS_", "MADMIN_RD_")) else 1):
-            subprocess.run(["ipset", "destroy", name], capture_output=True, text=True, timeout=30)
-    except FileNotFoundError:
-        pass
-    _persist_iptables()
-    return removed
-
-
-def _persist_iptables() -> None:
-    """What is left in iptables (rules of others) written where
-    netfilter-persistent, when still installed, loads it at boot; the old
-    ipset dump goes (its MADMIN_ sets are gone)."""
-    if not os.path.isdir("/etc/iptables"):
-        return
-    from core.fsutil import atomic_write
-    r = subprocess.run(["iptables-save"], capture_output=True, text=True, timeout=30)
-    if r.returncode == 0:
-        atomic_write("/etc/iptables/rules.v4", r.stdout, mode=0o640)
-    try:
-        os.unlink("/etc/iptables/ipsets.conf")
-    except FileNotFoundError:
-        pass
