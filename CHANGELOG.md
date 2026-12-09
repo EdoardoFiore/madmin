@@ -8,6 +8,18 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.30.1] - 2026-12-09
+
+### Fixed
+- Commit-confirm: a firewall change that cut the panel off could still be confirmed. The browser's connection was already open and the ESTABLISHED rule keeps accepting it, so **Confirm** went through, the locking ruleset became the boot copy and the access was lost as soon as that connection closed. Confirming now asks madmind to judge the client's own connections to the panel as new ones under the ruleset on trial: when they would be dropped, or that cannot be known (a rate limit, an unknown interface), `POST /api/firewall/commit/confirm` answers 409, the change stays on trial and the banner explains why, with an explicit **Confirm anyway** (`{"force": true}`). Not checked: a client on loopback (always accepted) and IPv6 (not filtered by MADMIN).
+- The banner no longer says "confirmed" when the change had already been rolled back by the time Confirm arrived.
+
+### Changed
+- madmind `sessions_list` takes `src`: only the connections that address opened.
+
+### Tests
+- Unit: the verdict on the panel's connections (other services ignored, port forward undone, several addresses), refusal, `force`, clients not checked. madmind: sessions of one address. e2e: a client in the lan namespace on one kept-alive connection is refused after its rule is turned off, the change stays on trial and rolls back; `force` confirms it.
+
 ## [2.30.0] - 2026-12-08
 
 ### Added
