@@ -529,8 +529,10 @@ def test_traffic_logged_when_the_connection_ends(token):
         assert rule["log_traffic"] is True
         assert "ct mark set" in sh("nft", "list", "table", "inet", "madmin").stdout
         assert fetch("lan", f"http://{WAN_HOST}:18081/") == WAN, "the policy NAT still applies"
+        # a fast path connection stays up to 40 s after its end, then waits for
+        # the kernel's next collection of expired entries (up to a minute)
         found = wait_for(lambda: [r for r in _traffic(token, rule_id=rule["id"]) if r["dport"] == 18081],
-                         timeout=90, what="connection logged after it ended")
+                         timeout=180, what="connection logged after it ended")
         r = found[0]
         assert (r["src"], r["dst"], r["proto"], r["snat"]) == (LAN_HOST, WAN_HOST, 6, WAN), r
         assert r["rule_label"] == "e2e-traffic" and r["replied"], r

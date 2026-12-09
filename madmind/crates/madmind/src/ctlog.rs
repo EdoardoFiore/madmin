@@ -56,6 +56,10 @@ const EAGAIN: i32 = 11;
 
 /// The loaded ruleset marks connections for the traffic log.
 static WANTED: AtomicBool = AtomicBool::new(false);
+/// Subscribed: the kernel sends the events.
+static LISTENING: AtomicBool = AtomicBool::new(false);
+/// How long [`follow`] waits for the subscription (normally under 1 ms).
+const SUBSCRIBE: Duration = Duration::from_millis(300);
 /// The listener thread, woken when WANTED turns on.
 static LISTENER: OnceLock<std::thread::Thread> = OnceLock::new();
 
@@ -71,8 +75,8 @@ pub fn marks_traffic(ruleset: &Ruleset) -> bool {
 /// Called whenever the firewall loads a ruleset (None: the fail-closed table).
 ///
 /// The kernel gives a connection its event slot only while someone listens
-/// (`nf_conntrack_events` = 2): the listener is woken at once, so the first
-/// connections of a new logging rule are not missed.
+/// (`nf_conntrack_events` = 2): the listener is woken at once and waited for,
+/// so the first connections of a new logging rule are not missed.
 pub fn follow(ruleset: Option<&Ruleset>) {
     let wanted = ruleset.is_some_and(marks_traffic);
     if !WANTED.swap(wanted, Ordering::Relaxed)
@@ -80,6 +84,10 @@ pub fn follow(ruleset: Option<&Ruleset>) {
         && let Some(t) = LISTENER.get()
     {
         t.unpark();
+        let end = std::time::Instant::now() + SUBSCRIBE;
+        while !LISTENING.load(Ordering::Relaxed) && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -258,6 +266,7 @@ fn listen() -> io::Result<()> {
     socket.add_membership(NFNLGRP_CONNTRACK_DESTROY)?;
     socket.set_non_blocking(true)?;
     with_ring(|r| r.error = None);
+    LISTENING.store(true, Ordering::Relaxed);
     info!(acct = sysctl_on(ACCT), timestamp = sysctl_on(TSTAMP), "traffic log: listening to conntrack");
     let mut unwanted_since: Option<std::time::Instant> = None;
     loop {
@@ -298,7 +307,9 @@ pub fn spawn() {
                 std::thread::park_timeout(IDLE);
                 continue;
             }
-            if let Err(e) = listen() {
+            let ended = listen();
+            LISTENING.store(false, Ordering::Relaxed);
+            if let Err(e) = ended {
                 let message = format!("traffic log: conntrack events not readable: {e}");
                 with_ring(|r| r.error = Some(e.to_string()));
                 if !reported {
