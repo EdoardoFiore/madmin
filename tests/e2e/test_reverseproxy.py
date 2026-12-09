@@ -29,8 +29,9 @@ case $verb in
     [ "$domain" != refused.e2e.lab ] || { echo "e2e: challenge failed" >&2; exit 1; }
     mkdir -p "/etc/letsencrypt/live/$name" && cd "/etc/letsencrypt/live/$name" &&
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 80 -subj "/CN=$domain" \
-      -addext "subjectAltName=DNS:$domain" -keyout privkey.pem -out fullchain.pem;;
-  delete) rm -r "/etc/letsencrypt/live/$name";;
+      -addext "subjectAltName=DNS:$domain" -keyout privkey.pem -out fullchain.pem &&
+    mkdir -p /etc/letsencrypt/renewal && touch "/etc/letsencrypt/renewal/$name.conf";;
+  delete) rm -r "/etc/letsencrypt/live/$name" "/etc/letsencrypt/renewal/$name.conf";;
 esac
 """
 

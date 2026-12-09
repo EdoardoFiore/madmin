@@ -26,7 +26,7 @@ import ipaddress
 import logging
 import re
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,7 +34,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import select
 
 from core.madmind.client import MadmindError, get_client
-from core.timeutil import UTC, as_utc
+from core.timeutil import UTC, as_utc, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +47,9 @@ MAX_DOMAINS = 100
 MAX_ACCESS_LISTS = 1000
 MAX_USERS = 1000
 MAX_RULES = 1000
+
+# As certbot does with its own
+RENEW_BEFORE_DAYS = 30
 
 _LABEL = re.compile(r"[a-z0-9-]{1,63}")
 _NAME_CHARS = re.compile(r"[A-Za-z0-9._-]+")
@@ -269,7 +272,8 @@ def message(reply: Optional[dict], ok: str = "Configurazione applicata") -> tupl
 # --- Certificates and ports --------------------------------------------------------------
 
 def certificate_files(host_id) -> tuple[str, str]:
-    """(certificate, key) of a host: certbot's lineage is `madmin-<host id>`."""
+    """(certificate, key) of a host: certbot's lineage is `madmin-<host id>`
+    (madmind serves one restored from a backup until there is one)."""
     live = f"/etc/letsencrypt/live/madmin-{host_id}"
     return f"{live}/fullchain.pem", f"{live}/privkey.pem"
 
@@ -289,6 +293,27 @@ async def issue_certificate(host_id, domains: list[str]) -> Optional[datetime]:
     return _time(reply.get("expires_at"))
 
 
+async def issue(session: AsyncSession, host) -> "RevproxyCertificate":   # noqa: F821
+    """Get the certificate of a host (its domains and row loaded) and record
+    it; committed, not applied. ProxySyncError when certbot refused."""
+    from .models import RevproxyCertificate
+
+    names = [d.domain for d in host.domains]
+    expires_at = await issue_certificate(host.id, names)
+    cert = host.certificate
+    if cert is None:
+        cert = RevproxyCertificate(host_id=host.id, provider="letsencrypt", domain=names[0], auto_renew=True)
+        session.add(cert)
+    cert.provider = "letsencrypt"
+    cert.domain, cert.san_domains = names[0], names[1:]
+    cert.cert_path, cert.key_path = certificate_files(host.id)
+    cert.issued_at, cert.expires_at = utcnow(), expires_at
+    cert.last_renewal_status = "issued"
+    await session.commit()
+    await session.refresh(cert)
+    return cert
+
+
 async def revoke_certificate(host_id) -> Optional[str]:
     """Revoke and delete a host's certificate. Returns why it was deleted
     without being revoked (an expired one cannot be), None when it was."""
@@ -302,17 +327,54 @@ async def revoke_certificate(host_id) -> Optional[str]:
     return reply.get("warning")
 
 
+async def certificates() -> list[dict]:
+    """[{host, expires_at, renewed}] as they are on disk."""
+    try:
+        return (await get_client().call("proxy_certificates", timeout=30.0)).get("certificates", [])
+    except MadmindError as e:
+        logger.warning(f"Reverse proxy certificates not read: {e}")
+        return []
+
+
+async def renew_restored(session: AsyncSession) -> int:
+    """Certbot knows nothing of a certificate that came from a backup of
+    another machine: it is asked for again here when it is close to its end.
+    Returns how many were issued."""
+    from .models import RevproxyHost
+
+    soon = utcnow() + timedelta(days=RENEW_BEFORE_DAYS)
+    due = {c["host"] for c in await certificates() if not c.get("renewed", True) and _time(c["expires_at"]) < soon}
+    if not due:
+        return 0
+    hosts = (await session.execute(
+        select(RevproxyHost).where(RevproxyHost.enabled == True)  # noqa: E712
+        .options(selectinload(RevproxyHost.domains), selectinload(RevproxyHost.certificate))
+    )).scalars().all()
+    # plain values first: a commit expires the rows of the others
+    due_hosts = [h for h in hosts if str(h.id) in due and h.certificate and h.domains]
+    issued = 0
+    for h in due_hosts:
+        name = h.name
+        try:
+            await issue(session, h)
+            issued += 1
+            logger.info(f"Reverse proxy host {name!r}: certificate restored from a backup issued again")
+        except ProxySyncError as e:
+            logger.error(f"Reverse proxy host {name!r}: certificate not renewed: {e}")
+    if issued:
+        try:
+            await apply(session)
+        except ProxySyncError as e:
+            logger.error(f"Reverse proxy: renewed certificates not applied: {e}")
+    return issued
+
+
 async def refresh_expiry(session: AsyncSession) -> int:
     """The end of each certificate as it is on disk: certbot renews them on
     its own timer. Returns how many rows changed (committed)."""
     from .models import RevproxyCertificate
 
-    try:
-        reply = await get_client().call("proxy_certificates", timeout=30.0)
-    except MadmindError as e:
-        logger.warning(f"Reverse proxy certificates not read: {e}")
-        return 0
-    ends = {c["host"]: _time(c["expires_at"]) for c in reply.get("certificates", [])}
+    ends = {c["host"]: _time(c["expires_at"]) for c in await certificates()}
     changed = 0
     for cert in (await session.execute(select(RevproxyCertificate))).scalars().all():
         end = ends.get(str(cert.host_id))

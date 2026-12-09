@@ -21,13 +21,16 @@ use std::time::Duration;
 use madmind_api::openvpn::OvpnServerPki;
 use madmind_api::openvpn::{
     OvpnApply, OvpnApplyReply, OvpnClientProfile, OvpnConnected, OvpnInstance, OvpnInstanceError, OvpnInstanceStatus,
-    OvpnKill, OvpnKillReply, OvpnServer, OvpnStatusReply, OvpnTlsKind, valid_common_name,
+    OvpnKill, OvpnKillReply, OvpnLegacy, OvpnLegacyAction, OvpnLegacyClient, OvpnLegacyReply, OvpnServer,
+    OvpnStatusReply, OvpnTlsKind, valid_common_name,
 };
+use madmind_api::secrets::SecretKind;
 use madmind_api::wireguard::IpNet;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::sysutil::{self, remove};
+use crate::vault::Vault;
 use tracing::{info, warn};
 
 pub const STATE_PATH: &str = "/var/lib/madmind/openvpn.json";
@@ -511,6 +514,69 @@ fn save(path: &Path, state: &State) -> io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+// --- Instances from before 2.27.0 -------------------------------------------------------
+
+/// Largest easy-rsa file read (its index grows with every certificate).
+const LEGACY_MAX: u64 = 4 << 20;
+
+fn legacy_text(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let f = std::fs::File::open(path).ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    f.take(LEGACY_MAX).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn legacy(p: &Paths, v: &Vault, req: &OvpnLegacy) -> Result<OvpnLegacyReply, String> {
+    let dir = p.server_dir(&req.id);
+    let mut reply = OvpnLegacyReply::default();
+    if req.action != OvpnLegacyAction::Read {
+        let mut gone = dir.join("easy-rsa");
+        if req.action == OvpnLegacyAction::Purge {
+            if p.etc.join("server").join(format!("{}.conf", req.id)).exists() {
+                return Err(format!("{}: still configured", req.id));
+            }
+            gone = dir;
+        }
+        if gone.exists() {
+            std::fs::remove_dir_all(&gone).map_err(|e| format!("{}: {e}", gone.display()))?;
+            info!("{} removed", gone.display());
+            reply.removed = true;
+        }
+        return Ok(reply);
+    }
+    let seal = |kind: SecretKind, path: PathBuf| -> Result<Option<String>, String> {
+        legacy_text(&path).map(|t| v.seal(kind, t.trim()).map_err(|e| format!("{}: {e}", path.display()))).transpose()
+    };
+    let pki = dir.join("easy-rsa/pki");
+    let server = format!("server_{}", req.id);
+    let (issued, private) = (pki.join("issued"), pki.join("private"));
+    reply.ca = legacy_text(&pki.join("ca.crt"));
+    reply.cert = legacy_text(&issued.join(format!("{server}.crt")));
+    reply.index = legacy_text(&pki.join("index.txt"));
+    reply.ca_key = seal(SecretKind::OvpnCaKey, private.join("ca.key"))?;
+    reply.key = seal(SecretKind::OvpnServerKey, private.join(format!("{server}.key")))?;
+    reply.tls_crypt_v2 = seal(SecretKind::OvpnTlsServer, dir.join("tls-crypt-v2.key"))?;
+    let mut names: Vec<String> = std::fs::read_dir(&issued)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".crt")?.to_string()))
+        .filter(|n| *n != server && valid_common_name(n))
+        .collect();
+    names.sort();
+    for name in names {
+        let key = seal(SecretKind::OvpnClientKey, private.join(format!("{name}.key")))?;
+        if let (Some(cert), Some(key)) = (legacy_text(&issued.join(format!("{name}.crt"))), key) {
+            reply.clients.push(OvpnLegacyClient { name, cert, key });
+        }
+    }
+    Ok(reply)
+}
+
 /// OpenVPN as madmind keeps it: one apply at a time.
 pub struct Ovpn {
     path: PathBuf,
@@ -562,6 +628,15 @@ impl Ovpn {
                   removed = ?r.removed, "openvpn applied");
         }
         Ok(reply)
+    }
+
+    /// The PKI of an instance from before 2.27.0, and its removal.
+    pub async fn legacy(&self, req: OvpnLegacy) -> Result<OvpnLegacyReply, String> {
+        let _guard = self.state.lock().await;
+        let p = self.paths.clone();
+        tokio::task::spawn_blocking(move || legacy(&p, crate::vault::global()?, &req))
+            .await
+            .map_err(|e| format!("openvpn: {e}"))?
     }
 
     pub async fn status(&self) -> OvpnStatusReply {
@@ -820,6 +895,47 @@ mod tests {
                 .map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777);
             assert_eq!(mode.ok(), Some(want), "{path}");
         }
+    }
+
+    #[test]
+    fn easy_rsa_read_and_removed() {
+        let t = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let p = paths(t.path());
+        let v = Vault::ephemeral();
+        let dir = p.server_dir("office");
+        for (f, c) in [
+            ("easy-rsa/pki/ca.crt", "CA"),
+            ("easy-rsa/pki/index.txt", "V"),
+            ("easy-rsa/pki/private/ca.key", "CAKEY\n"),
+            ("easy-rsa/pki/issued/server_office.crt", "CRT"),
+            ("easy-rsa/pki/private/server_office.key", "KEY\n"),
+            ("easy-rsa/pki/issued/ann.crt", "ANN"),
+            ("easy-rsa/pki/private/ann.key", "ANNKEY\n"),
+            ("easy-rsa/pki/issued/nokey.crt", "x"),
+            ("tls-crypt-v2.key", "TLS\n"),
+            ("crl.pem", "CRL"),
+            ("../office.conf", "x"),
+        ] {
+            sysutil::write_file(&dir.join(f), c.as_bytes(), 0o600).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let run =
+            |id: &str, action| legacy(&p, &v, &OvpnLegacy { id: id.into(), action }).unwrap_or_else(|e| panic!("{e}"));
+        let r = run("office", OvpnLegacyAction::Read);
+        assert_eq!((r.ca.as_deref(), r.cert.as_deref(), r.index.as_deref()), (Some("CA"), Some("CRT"), Some("V")));
+        let open = |k, s: &Option<String>| v.open(k, s.as_deref().unwrap_or("")).unwrap_or_default();
+        assert_eq!(open(SecretKind::OvpnCaKey, &r.ca_key), "CAKEY");
+        assert_eq!(open(SecretKind::OvpnServerKey, &r.key), "KEY");
+        assert_eq!(open(SecretKind::OvpnTlsServer, &r.tls_crypt_v2), "TLS");
+        assert_eq!(r.clients.len(), 1, "{r:?}");
+        assert_eq!(r.clients[0].name, "ann");
+        assert_eq!(run("other", OvpnLegacyAction::Read), OvpnLegacyReply::default());
+        // the whole directory only without a configuration
+        assert!(legacy(&p, &v, &OvpnLegacy { id: "office".into(), action: OvpnLegacyAction::Purge }).is_err());
+        assert!(run("office", OvpnLegacyAction::Remove).removed);
+        assert!(!dir.join("easy-rsa").exists() && dir.join("crl.pem").exists());
+        assert!(!run("office", OvpnLegacyAction::Remove).removed);
+        remove(&p.etc.join("server/office.conf"));
+        assert!(run("office", OvpnLegacyAction::Purge).removed && !dir.exists());
     }
 
     #[test]

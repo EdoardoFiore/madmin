@@ -315,6 +315,27 @@ async fn handle(
                 Err(e) => Response::err(request.id, ErrorCode::Failed, e),
             },
         },
+        Call::ModuleFilesRead(req) => {
+            let read = tokio::task::spawn_blocking(move || Ok(crate::files::read(crate::vault::global()?, req.module)));
+            match read.await.unwrap_or_else(|e| Err(format!("module files: {e}"))) {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+            }
+        }
+        Call::ModuleFilesWrite(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => match crate::files::write(req).await {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+            },
+        },
+        Call::OvpnLegacy(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => match svc.ovpn.legacy(req).await {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+            },
+        },
         Call::NetplanSet(req) => match req.check() {
             Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
             Ok(()) => match crate::network::set(req).await {

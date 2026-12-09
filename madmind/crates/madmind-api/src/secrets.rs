@@ -55,10 +55,12 @@ pub enum SecretKind {
     OvpnClientKey,
     /// tls-crypt-v2 server key of an OpenVPN server.
     OvpnTlsServer,
+    /// base64 of a private file of a module, in a backup ([`crate::files`]).
+    ModuleFile,
 }
 
 impl SecretKind {
-    pub const ALL: [SecretKind; 11] = [
+    pub const ALL: [SecretKind; 12] = [
         Self::WgPrivate,
         Self::WgClient,
         Self::WgPsk,
@@ -70,6 +72,7 @@ impl SecretKind {
         Self::OvpnServerKey,
         Self::OvpnClientKey,
         Self::OvpnTlsServer,
+        Self::ModuleFile,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -85,6 +88,7 @@ impl SecretKind {
             Self::OvpnServerKey => "ovpn_server_key",
             Self::OvpnClientKey => "ovpn_client_key",
             Self::OvpnTlsServer => "ovpn_tls_server",
+            Self::ModuleFile => "module_file",
         }
     }
 
@@ -144,6 +148,7 @@ pub const SECRET_FIELDS: &[(&str, FieldPath, SecretKind)] = &[
     ("pki_crl", &["ca_key"], SecretKind::OvpnCaKey),
     ("ovpn_profile", &["key"], SecretKind::OvpnClientKey),
     ("ovpn_profile", &["tls_crypt_v2"], SecretKind::OvpnTlsServer),
+    ("module_files_write", &["files", "*", "sealed"], SecretKind::ModuleFile),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

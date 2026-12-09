@@ -23,7 +23,6 @@ from core.auth.models import User
 from .models import (
     RevproxyHost, RevproxyHostDomain,
     RevproxyAccessList, RevproxyAccessListAuth, RevproxyAccessListRule,
-    RevproxyCertificate,
     RevproxyHostCreate, RevproxyHostUpdate, RevproxyHostRead,
     RevproxyAccessListCreate, RevproxyAccessListUpdate, RevproxyAccessListRead,
     RevproxyAccessListAuthRead, RevproxyAccessListRuleRead,
@@ -468,41 +467,10 @@ async def issue_host_certificate(
     if not host.domains:
         raise HTTPException(status_code=400, detail="Host senza domini")
 
-    primary = host.domains[0].domain
-    sans = [d.domain for d in host.domains[1:]]
     try:
-        expires_at = await proxysync.issue_certificate(host.id, [primary, *sans])
+        cert = await proxysync.issue(db, host)
     except proxysync.ProxySyncError as e:
         raise HTTPException(status_code=500, detail=f"certbot ha fallito: {e}")
-    cert_path, key_path = proxysync.certificate_files(host.id)
-
-    cert = host.certificate
-    if cert is None:
-        cert = RevproxyCertificate(
-            host_id=host.id,
-            provider="letsencrypt",
-            domain=primary,
-            san_domains=sans,
-            cert_path=cert_path,
-            key_path=key_path,
-            issued_at=utcnow(),
-            expires_at=expires_at,
-            last_renewal_status="issued",
-            auto_renew=True,
-        )
-        db.add(cert)
-    else:
-        cert.provider = "letsencrypt"
-        cert.domain = primary
-        cert.san_domains = sans
-        cert.cert_path = cert_path
-        cert.key_path = key_path
-        cert.issued_at = utcnow()
-        cert.expires_at = expires_at
-        cert.last_renewal_status = "issued"
-
-    await db.commit()
-    await db.refresh(cert)
     apply_ok, apply_msg = await _apply(db)
     if not apply_ok:
         raise HTTPException(status_code=500, detail=f"nginx reload fallito: {apply_msg}")

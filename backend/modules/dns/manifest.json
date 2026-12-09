@@ -66,7 +66,6 @@
             "dns_zone",
             "dns_record"
         ],
-        "irrecoverable_files": [],
         "post_restore": "hooks/post_restore.py"
     },
     "dashboard_widgets": [

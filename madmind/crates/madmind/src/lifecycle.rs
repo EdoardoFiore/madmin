@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use madmind_api::modules::{ManagedModule, ModuleAction, ModuleTask, ModuleTaskReply};
+use madmind_api::revproxy::valid_id;
 use tracing::{info, warn};
 
 use crate::{sysutil, transient};
@@ -272,6 +273,7 @@ impl System {
         self.restrict("etc/nginx-revproxy/htpasswd", 0o750, "www-data");
         self.put(PROXY_LOGROTATE_FILE, PROXY_LOGROTATE, 0o644);
         self.put(PROXY_RENEWED_FILE, PROXY_RENEWED, 0o755);
+        self.proxy_orphans();
         // where versions before 2.35.0 noted a port conflict
         self.remove("etc/madmin/reverseproxy");
         if self.put(PROXY_UNIT_FILE, PROXY_UNIT, 0o644) {
@@ -282,7 +284,35 @@ impl System {
         }
     }
 
-    /// Its logs stay (logrotate's policy for them goes), and so do the
+    /// Lineages that versions before 2.37.0 restored from a backup inside
+    /// certbot's directories: without its renewal configuration certbot
+    /// neither renews them nor makes one of that name. They go where the
+    /// restored certificates are (revproxy.rs).
+    fn proxy_orphans(&mut self) {
+        for live in self.entries("etc/letsencrypt/live", |n| n.strip_prefix("madmin-").is_some_and(valid_id)) {
+            let name = live.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if self.root.join("etc/letsencrypt/renewal").join(format!("{name}.conf")).exists() {
+                continue;
+            }
+            let to = format!("etc/nginx-revproxy/certs/{}", name.trim_start_matches("madmin-"));
+            let files: Vec<_> = [("fullchain.pem", 0o644), ("privkey.pem", 0o600)]
+                .into_iter()
+                .filter_map(|(f, mode)| Some((f, mode, std::fs::read_to_string(live.join(f)).ok()?)))
+                .collect();
+            if files.len() != 2 {
+                continue;
+            }
+            for (f, mode, content) in &files {
+                self.put(&format!("{to}/{f}"), content, *mode);
+            }
+            if files.iter().all(|(f, _, _)| self.root.join(&to).join(f).is_file()) {
+                self.remove_at(&live);
+                self.remove(&format!("etc/letsencrypt/archive/{name}"));
+            }
+        }
+    }
+
+    /// Its logs stay (logrotate's policy for them goes), and so do certbot's
     /// certificates.
     fn proxy_purge(&mut self) {
         self.stop_and_disable("nginx-revproxy.service");
@@ -579,12 +609,27 @@ mod tests {
         put(d, &["etc/madmin/reverseproxy/.disabled-due-to-conflict", "etc/letsencrypt/live/x/fullchain.pem"]);
         sysutil::write_file(&d.join("etc/group"), format!("root:x:0:\nwww-data:x:{gid}:\n").as_bytes(), 0o644)
             .unwrap_or_else(|e| panic!("{e}"));
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        let own = "1f8fad5b-d9cb-469f-a165-70867728950e";
+        put(d, &[&format!("etc/letsencrypt/archive/madmin-{id}/privkey1.pem")]);
+        for f in ["fullchain.pem", "privkey.pem"] {
+            // one restored by an older version, one of certbot's own
+            put(
+                d,
+                &[&format!("etc/letsencrypt/live/madmin-{id}/{f}"), &format!("etc/letsencrypt/live/madmin-{own}/{f}")],
+            );
+        }
+        put(d, &[&format!("etc/letsencrypt/renewal/madmin-{own}.conf")]);
         let setup = || perform(d, ManagedModule::Reverseproxy, ModuleAction::Setup, &[]);
         let r = setup();
         assert!(r.warnings.is_empty(), "{r:?}");
         let mode = |f: &str| std::fs::metadata(d.join(f)).map(|m| m.permissions().mode() & 0o777).unwrap_or(0);
         assert_eq!((mode("etc/nginx-revproxy/htpasswd"), mode(PROXY_RENEWED_FILE)), (0o750, 0o755));
         assert!(!d.join("etc/madmin/reverseproxy").exists());
+        assert_eq!(mode(&format!("etc/nginx-revproxy/certs/{id}/privkey.pem")), 0o600);
+        assert!(!d.join(format!("etc/letsencrypt/live/madmin-{id}")).exists());
+        assert!(!d.join(format!("etc/letsencrypt/archive/madmin-{id}")).exists());
+        assert!(d.join(format!("etc/letsencrypt/live/madmin-{own}/privkey.pem")).exists());
         assert_eq!(calls(d), ["daemon-reload", "enable nginx-revproxy.service"]);
         // again at the next start: nothing written
         assert_eq!(setup().done, ["nginx-revproxy.service: enable"]);

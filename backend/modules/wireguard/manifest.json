@@ -79,7 +79,6 @@
             "wg_group_member",
             "wg_group_rule"
         ],
-        "irrecoverable_files": [],
         "post_restore": "hooks/post_restore.py"
     },
     "dashboard_widgets": [

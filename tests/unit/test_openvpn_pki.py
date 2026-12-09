@@ -100,7 +100,7 @@ def _certificate(serial: int) -> str:
     return cert.public_bytes(serialization.Encoding.PEM).decode()
 
 
-def test_easy_rsa_files(tmp_path):
+def test_easy_rsa_files():
     pem = _certificate(0xABCDEF)
     # easy-rsa's issued certificates start with a text dump
     assert pki._first_cert("Certificate:\n    Data: ...\n" + pem) == pem
@@ -108,11 +108,88 @@ def test_easy_rsa_files(tmp_path):
         pki._first_cert("no certificate")
     serial, not_after, fp = pki._cert_info(pem)
     assert serial == "ABCDEF" and not_after > utcnow() and len(fp) == 95
-    index = tmp_path / "index.txt"
-    index.write_text("V\t360101000000Z\t\t01\tunknown\t/CN=a\n"
+    index = ("V\t360101000000Z\t\t01\tunknown\t/CN=a\n"
                      "R\t360101000000Z\t261208101500Z\t0a1b\tunknown\t/CN=b\n"
                      "R\t360101000000Z\tbad\tFF\tunknown\t/CN=c\n")
     revoked = pki._revoked_from_index(index)
     assert [r["serial"] for r in revoked] == ["0A1B", "FF"]
     assert revoked[0]["revoked_at"] == int(datetime(2026, 12, 8, 10, 15, tzinfo=timezone.utc).timestamp())
-    assert pki._revoked_from_index(tmp_path / "missing") == []
+    assert pki._revoked_from_index(None) == []
+
+
+class Rows:
+    """A session that answers with the instances, then with the clients."""
+
+    def __init__(self, instances, clients):
+        self.instances, self.clients, self.commits = instances, clients, 0
+
+    async def execute(self, query):
+        rows = self.clients if "ovpn_client" in str(query) else self.instances
+        return NS(scalars=lambda: NS(all=lambda: rows))
+
+    async def commit(self):
+        self.commits += 1
+
+
+@pytest.fixture
+def mock(monkeypatch, tmp_path):
+    from config import get_settings
+    from core.madmind.client import MockMadmindClient
+    m = MockMadmindClient()
+    monkeypatch.setattr(vault, "get_client", lambda: m)
+    monkeypatch.setattr(get_settings(), "data_dir", str(tmp_path / "data"))
+    return m
+
+
+INDEX = "R\t360101000000Z\t261208101500Z\t0a1b\tunknown\t/CN=b\n"
+
+
+def test_taken_over_from_disk_then_removed(mock, monkeypatch):
+    from core.madmind.client import mock_seal
+    mock.ovpn_legacy["office"] = {
+        "ca": _certificate(1), "cert": "text\n" + _certificate(2), "index": INDEX,
+        "ca_key": mock_seal("ovpn_ca_key", "K"), "key": mock_seal("ovpn_server_key", "K"),
+        "tls_crypt_v2": mock_seal("ovpn_tls_server", "K"),
+        "clients": [{"name": n, "cert": _certificate(3), "key": mock_seal("ovpn_client_key", "K")}
+                    for n in ("alice", "gone")]}
+    office, broken = _instance(), _instance(id="broken")
+    alice, gone, bob = _client(revoked=False), _client(name="gone", revoked=True), _client(name="bob", revoked=False)
+    rows = Rows([office, broken], [alice, gone, bob])
+
+    async def run():
+        assert await pki.migrate_from_files(rows) == 1
+        assert pki.has_pki(office) and not broken.ca_key
+        assert [r["serial"] for r in office.revoked_serials] == ["0A1B"] and "0A1B" in office.crl
+        assert alice.cert_serial == "3" and _kind(alice.key) == "ovpn_client_key"
+        assert gone.cert is None and bob.cert is None
+        # kept for a rollback, then removed; one never taken over stays
+        assert await pki.cleanup_files(rows) == 0 and "office" in mock.ovpn_legacy
+        monkeypatch.setattr(pki, "KEEP_FILES_DAYS", -1)
+        mock.ovpn_legacy["broken"] = {}
+        assert await pki.cleanup_files(rows) == 1 and list(mock.ovpn_legacy) == ["broken"]
+        assert pki._taken() == {}
+    asyncio.run(run())
+
+
+def test_taken_by_an_earlier_release_removed_at_once(mock):
+    inst = _instance()
+    asyncio.run(pki.create(inst, "CA", 3650))
+    mock.ovpn_legacy["office"] = {}
+    assert asyncio.run(pki.cleanup_files(Rows([inst], []))) == 1
+
+
+def test_taken_over_from_an_archive(mock, tmp_path):
+    base = tmp_path / "files/etc/openvpn/server/office"
+    for name, text in [("easy-rsa/pki/ca.crt", _certificate(1)), ("easy-rsa/pki/private/ca.key", "K\n"),
+                       ("easy-rsa/pki/issued/server_office.crt", _certificate(2)),
+                       ("easy-rsa/pki/private/server_office.key", "K\n"), ("easy-rsa/pki/index.txt", INDEX),
+                       ("easy-rsa/pki/issued/alice.crt", _certificate(3)),
+                       ("easy-rsa/pki/private/alice.key", "K\n"), ("tls-crypt-v2.key", "K\n")]:
+        (base / name).parent.mkdir(parents=True, exist_ok=True)
+        (base / name).write_text(text)
+    office, alice = _instance(), _client(revoked=False)
+    hostile = _instance(id="../../x")
+    rows = Rows([hostile, office], [alice])
+    assert asyncio.run(pki.migrate_from_files(rows, str(tmp_path / "files"))) == 1
+    assert pki.has_pki(office) and alice.cert_serial == "3" and not hostile.ca_key
+    assert pki._taken() == {}      # nothing on disk to remove later

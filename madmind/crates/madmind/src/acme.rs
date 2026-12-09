@@ -25,6 +25,8 @@ const PREFIX: &str = "madmin-";
 /// The real system, or a directory and fakes in the tests.
 pub struct Acme {
     live: PathBuf,
+    /// Certificates restored from a backup.
+    certs: PathBuf,
     webroot: PathBuf,
     certbot: PathBuf,
     /// Commands in a transient unit (not in the tests).
@@ -35,6 +37,7 @@ impl Default for Acme {
     fn default() -> Self {
         Self {
             live: "/etc/letsencrypt/live".into(),
+            certs: crate::revproxy::CERTS_DIR.into(),
             webroot: "/var/www/madmin-acme".into(),
             certbot: "/usr/bin/certbot".into(),
             sandbox: true,
@@ -51,9 +54,12 @@ fn why(out: &Output) -> String {
 }
 
 /// `notAfter` of the first certificate of a PEM file, unix time.
-fn not_after(path: &Path) -> Option<i64> {
-    let pem = std::fs::read(path).ok()?;
-    let (_, block) = x509_parser::pem::parse_x509_pem(&pem).ok()?;
+pub fn not_after(path: &Path) -> Option<i64> {
+    end_of(&std::fs::read(path).ok()?)
+}
+
+pub fn end_of(pem: &[u8]) -> Option<i64> {
+    let (_, block) = x509_parser::pem::parse_x509_pem(pem).ok()?;
     Some(block.parse_x509().ok()?.validity().not_after.timestamp())
 }
 
@@ -113,12 +119,15 @@ impl Acme {
             }
             ProxyCertificate::Revoke { host } => {
                 let name = format!("{PREFIX}{host}");
-                let cert = self.live.join(&name).join("fullchain.pem");
+                let live = self.live.join(&name).join("fullchain.pem");
+                let restored = self.certs.join(host);
+                let cert = if live.exists() { live.clone() } else { restored.join("fullchain.pem") };
                 if !cert.exists() {
                     return Ok(ProxyCertificateReply::default());
                 }
                 let path = cert.to_str().ok_or("certificate: not UTF-8")?;
-                let revoke = [
+                let key = cert.with_file_name("privkey.pem");
+                let mut revoke = vec![
                     "revoke",
                     "--non-interactive",
                     "--no-delete-after-revoke",
@@ -127,6 +136,11 @@ impl Acme {
                     "--reason",
                     "cessationofoperation",
                 ];
+                if !live.exists() {
+                    // another machine's account asked for it: its own key says
+                    // it may be revoked
+                    revoke.extend(["--key-path", key.to_str().ok_or("certificate: not UTF-8")?]);
+                }
                 // an expired certificate cannot be revoked: its lineage goes
                 // all the same, or certbot would keep renewing it
                 let mut reply = ProxyCertificateReply::default();
@@ -135,10 +149,13 @@ impl Acme {
                     Ok(o) => reply.warning = Some(why(&o)),
                     Err(e) => reply.warning = Some(e),
                 }
-                let out = self.certbot(&["delete", "--non-interactive", "--cert-name", &name])?;
-                if !out.success {
-                    return Err(why(&out));
+                if live.exists() {
+                    let out = self.certbot(&["delete", "--non-interactive", "--cert-name", &name])?;
+                    if !out.success {
+                        return Err(why(&out));
+                    }
                 }
+                sysutil::remove(&restored);
                 match &reply.warning {
                     Some(w) => warn!("certificate {name} deleted but not revoked: {w}"),
                     None => info!("certificate {name} revoked and deleted"),
@@ -149,15 +166,22 @@ impl Acme {
     }
 
     fn list(&self) -> ProxyCertificatesReply {
-        let Ok(entries) = std::fs::read_dir(&self.live) else { return ProxyCertificatesReply::default() };
-        let mut certificates: Vec<_> = entries
+        let mut certificates: Vec<_> = std::fs::read_dir(&self.live)
+            .into_iter()
+            .flatten()
             .flatten()
             .filter_map(|e| {
                 let name = e.file_name().into_string().ok()?;
                 let host = name.strip_prefix(PREFIX).filter(|h| valid_id(h))?.to_string();
-                Some(ProxyHostCertificate { expires_at: not_after(&e.path().join("fullchain.pem"))?, host })
+                let expires_at = not_after(&e.path().join("fullchain.pem"))?;
+                Some(ProxyHostCertificate { host, expires_at, renewed: true })
             })
             .collect();
+        for (host, expires_at) in crate::files::restored(&self.certs) {
+            if !certificates.iter().any(|c| c.host == host) {
+                certificates.push(ProxyHostCertificate { host, expires_at, renewed: false });
+            }
+        }
         certificates.sort_by(|a, b| a.host.cmp(&b.host));
         ProxyCertificatesReply { certificates }
     }
@@ -283,7 +307,13 @@ mod tests {
     fn issue_list_revoke() {
         let t = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let d = t.path();
-        let a = Acme { live: d.join("live"), webroot: d.join("web"), certbot: d.join("certbot"), sandbox: false };
+        let a = Acme {
+            live: d.join("live"),
+            certs: d.join("certs"),
+            webroot: d.join("web"),
+            certbot: d.join("certbot"),
+            sandbox: false,
+        };
         let issue = ProxyCertificate::Issue { host: ID.into(), domains: vec!["a.lab".into(), "b.lab".into()] };
         assert_eq!(a.perform(&issue), Err("certbot is not installed".into()));
         let key = rcgen::generate_simple_self_signed(["a.lab".to_string()]).unwrap_or_else(|e| panic!("{e}"));
@@ -309,6 +339,17 @@ mod tests {
         assert_eq!(r.warning.as_deref(), Some("certificate expired"));
         assert!(a.list().certificates.is_empty());
         assert_eq!(a.perform(&revoke), Ok(ProxyCertificateReply::default()));
+        // one restored from a backup: listed as nobody's to renew, revoked
+        // with its own key, not deleted by certbot
+        let dir = d.join("certs").join(ID);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::copy(d.join("crt"), dir.join("fullchain.pem")).unwrap_or_else(|e| panic!("{e}"));
+        let list = a.list().certificates;
+        assert!(list.len() == 1 && !list[0].renewed, "{list:?}");
+        assert!(a.perform(&revoke).is_ok_and(|r| r.warning.is_some()));
+        let last = calls().lines().last().unwrap_or_default().to_string();
+        assert!(last.starts_with("revoke ") && last.ends_with(&format!("--key-path {}/privkey.pem", dir.display())));
+        assert!(!dir.exists());
     }
 
     #[test]

@@ -24,6 +24,7 @@ pub mod capture;
 pub mod dhcp;
 pub mod dns;
 pub mod events;
+pub mod files;
 pub mod firewall;
 pub mod host;
 pub mod ipsec;
@@ -167,6 +168,12 @@ pub enum Call {
     OvpnProfile(pki::OvpnProfile),
     /// A module's activation, takeover or deactivation on the system ([`modules`]).
     ModuleTask(modules::ModuleTask),
+    /// A module's certificates and keys, for a backup ([`files`]).
+    ModuleFilesRead(files::ModuleFilesRead),
+    /// Those of a backup put back.
+    ModuleFilesWrite(files::ModuleFilesWrite),
+    /// The easy-rsa PKI of a server instance from before 2.27.0.
+    OvpnLegacy(openvpn::OvpnLegacy),
     /// MADMIN's netplan file of an interface ([`network`]).
     NetplanSet(network::NetplanSet),
     /// Remove MADMIN's netplan file of an interface.
@@ -432,6 +439,9 @@ pub fn schema() -> serde_json::Value {
         ("firewall_trace", schemars::schema_for!(trace::TraceReply)),
         ("firewall_shadow", schemars::schema_for!(shadow::ShadowReply)),
         ("module_task", schemars::schema_for!(modules::ModuleTaskReply)),
+        ("module_files_read", schemars::schema_for!(files::ModuleFilesReply)),
+        ("module_files_write", schemars::schema_for!(files::ModuleFilesWriteReply)),
+        ("ovpn_legacy", schemars::schema_for!(openvpn::OvpnLegacyReply)),
         ("netplan_set", schemars::schema_for!(network::NetplanChangeReply)),
         ("netplan_delete", schemars::schema_for!(network::NetplanChangeReply)),
         ("netplan_read", schemars::schema_for!(network::NetplanReadReply)),

@@ -502,6 +502,9 @@ pub struct ProxyCertificateReply {
 pub struct ProxyHostCertificate {
     pub host: String,
     pub expires_at: i64,
+    /// certbot renews it; not one restored from a backup, until it is issued
+    /// again here.
+    pub renewed: bool,
 }
 
 /// The certificates as they are on disk (certbot renews them on its own).

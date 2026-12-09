@@ -124,6 +124,7 @@ SECRET_FIELDS = (
     ("pki_crl", ("ca_key",), "ovpn_ca_key"),
     ("ovpn_profile", ("key",), "ovpn_client_key"),
     ("ovpn_profile", ("tls_crypt_v2",), "ovpn_tls_server"),
+    ("module_files_write", ("files", "*", "sealed"), "module_file"),
 )
 
 
@@ -147,6 +148,10 @@ def _check_secret(kind: str, value: str) -> None:
     multiline = kind not in ("ipsec_psk", "ovpn_password")
     if any((ord(c) < 32 or ord(c) == 127) and not (multiline and c in "\n\r\t") for c in value):
         raise MadmindError("invalid", f"{kind}: control character")
+
+
+def _private_file(name: str) -> bool:
+    return name.startswith("private/") or name.endswith("/privkey.pem")
 
 
 def mock_seal(kind: str, value: str, key_id: str = MOCK_KEY_ID) -> str:
@@ -258,6 +263,9 @@ class MockMadmindClient(MadmindClient):
         self.proxy: Optional[dict] = None
         self.proxy_up = False
         self.certificates: dict[str, int] = {}      # host id -> unix time of its end
+        self.not_renewed: set[str] = set()          # hosts whose certificate came from a backup
+        self.module_files: dict[str, dict[str, str]] = {}   # module -> {name: base64}
+        self.ovpn_legacy: dict[str, dict] = {}      # instance -> its easy-rsa PKI (ovpn_legacy's reply)
         self.listeners: dict = {"nginx": [], "processes": []}
         # The machine: what host_query answers, the updater's files, the tasks asked
         self.host_output: dict[str, str] = {}
@@ -478,6 +486,27 @@ class MockMadmindClient(MadmindClient):
             return {"rules": []}
         if method == "module_task":
             return {"done": [], "warnings": []}
+        if method == "module_files_read":
+            files = self.module_files.get(params["module"], {})
+            return {"warnings": [], "files": [
+                {"name": n, **({"sealed": mock_seal("module_file", c)} if _private_file(n) else {"content": c})}
+                for n, c in sorted(files.items())]}
+        if method == "module_files_write":
+            for f in params["files"]:
+                if ".." in f["name"] or ("sealed" in f) != _private_file(f["name"]):
+                    raise MadmindError("invalid", f"{f['name']}: not a file of the module")
+            have = self.module_files.setdefault(params["module"], {})
+            new = {f["name"]: f.get("sealed") or f["content"]
+                   for f in params["files"]}
+            written = [n for n, c in new.items() if have.get(n) != c]
+            have.update(new)
+            return {"written": written, "warnings": []}
+        if method == "ovpn_legacy":
+            empty = {"ca": None, "cert": None, "index": None, "ca_key": None, "key": None, "tls_crypt_v2": None,
+                     "clients": [], "removed": False}
+            if params["action"] == "read":
+                return {**empty, **self.ovpn_legacy.get(params["id"], {})}
+            return {**empty, "removed": self.ovpn_legacy.pop(params["id"], None) is not None}
         if method == "netplan_set":
             name = f"99-madmin-{params['interface']}.yaml"
             content = json.dumps({"network": {"version": 2, "ethernets": {params["interface"]: mock_netplan(params)}}})
@@ -629,9 +658,12 @@ class MockMadmindClient(MadmindClient):
             if not params.get("domains"):
                 raise MadmindError("invalid", "domains: from 1 to 100")
             self.certificates[host] = int(time.time()) + 90 * 86400
+            self.not_renewed.discard(host)
             return {"expires_at": self.certificates[host], "warning": None}
         if method == "proxy_certificates":
-            return {"certificates": [{"host": h, "expires_at": t} for h, t in sorted(self.certificates.items())]}
+            return {"certificates": [
+                {"host": h, "expires_at": t, "renewed": h not in self.not_renewed}
+                for h, t in sorted(self.certificates.items())]}
         if method == "proxy_preflight":
             return self.listeners
         if method == "proxy_status":

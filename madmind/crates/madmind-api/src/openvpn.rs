@@ -424,6 +424,62 @@ pub struct OvpnKillReply {
     pub killed: bool,
 }
 
+// --- Instances from before 2.27.0 ------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OvpnLegacyAction {
+    /// Its certificates, and its keys sealed.
+    Read,
+    /// Its easy-rsa folder goes.
+    Remove,
+    /// Its whole directory goes: the instance was deleted (refused while it
+    /// has a configuration).
+    Purge,
+}
+
+/// The easy-rsa PKI of a server instance made before 2.27.0.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OvpnLegacy {
+    pub id: String,
+    pub action: OvpnLegacyAction,
+}
+
+impl OvpnLegacy {
+    pub fn check(&self) -> Result<(), String> {
+        if !valid_id(&self.id) {
+            return Err("invalid instance id".into());
+        }
+        Ok(())
+    }
+}
+
+/// A client's certificate and key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OvpnLegacyClient {
+    pub name: String,
+    pub cert: String,
+    /// Sealed as `ovpn_client_key`.
+    pub key: String,
+}
+
+/// Files that are not there are null; the certificates as easy-rsa wrote them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OvpnLegacyReply {
+    pub ca: Option<String>,
+    pub cert: Option<String>,
+    /// easy-rsa's list of what it issued and revoked.
+    pub index: Option<String>,
+    /// Sealed, each as its own kind.
+    pub ca_key: Option<String>,
+    pub key: Option<String>,
+    pub tls_crypt_v2: Option<String>,
+    pub clients: Vec<OvpnLegacyClient>,
+    /// Something was removed.
+    pub removed: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

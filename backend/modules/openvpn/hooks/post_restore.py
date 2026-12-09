@@ -14,14 +14,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 logger = logging.getLogger("hook_post_restore")
 
 
-async def run(session: AsyncSession):
+async def run(session: AsyncSession, files_dir=None):
     from modules.openvpn import sync
 
     # An archive from before 2.27.0 carries the easy-rsa files: the PKI goes
     # into the restored rows (keys sealed by madmind)
     from modules.openvpn import pki
     try:
-        await pki.migrate_from_files(session)
+        await pki.migrate_from_files(session, files_dir)
     except Exception as e:
         logger.error(f"OpenVPN post_restore: PKI not taken over from easy-rsa: {e}", exc_info=True)
         await session.rollback()

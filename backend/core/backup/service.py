@@ -8,26 +8,25 @@ Handles:
 - Scheduled export via APScheduler
 
 Replaces the old pg_dump approach with declarative JSON export.
-Only irrecoverable files (PKI, certs, keys) are included — everything else
-is regenerated from DB by post_restore hooks.
+Only the certificates and keys of the modules are included as files
+(module_files) — everything else is regenerated from DB by post_restore hooks.
 """
 import os
 import re
-import glob
 import json
 import uuid
 import shutil
 import asyncio
+import inspect
 import tarfile
-import fnmatch
-from . import remote
+from . import module_files, remote
 import logging
 import importlib.util
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any, Tuple
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, text, delete, update
 
@@ -38,6 +37,7 @@ from .archive_crypto import (
     PLAIN_SUFFIX, ENCRYPTED_SUFFIX,
 )
 from core import secrets as data_secrets
+from core.madmind.client import MadmindError
 from core.timeutil import as_utc, utcnow
 
 logger = logging.getLogger(__name__)
@@ -110,7 +110,7 @@ async def export_config(session: AsyncSession, passphrase: Optional[str] = None)
     - core/firewall.json (machine firewall rules)  
     - core/settings.json (SystemSettings + SMTP + Backup)
     - modules/{id}/data.json (module DB data)
-    - modules/{id}/files/ (irrecoverable filesystem files)
+    - modules/{id}/files.json (its certificates and keys, the private ones sealed)
     
     passphrase: encrypts the archive with this instead of the configured
     backup passphrase (manager backups use the per-instance passphrase agreed at
@@ -189,13 +189,13 @@ async def export_config(session: AsyncSession, passphrase: Optional[str] = None)
                 total_rows = sum(len(rows) for rows in table_data.values())
                 logger.info(f"Exported {total_rows} rows from {len(tables)} tables for {module_id}")
             
-            # Copy irrecoverable files
-            irrecoverable = config_export.get("irrecoverable_files", [])
-            if irrecoverable:
-                files_dir = os.path.join(module_export_dir, "files")
-                os.makedirs(files_dir, exist_ok=True)
-                _copy_irrecoverable_files(irrecoverable, files_dir)
-                logger.info(f"Copied irrecoverable files for {module_id}")
+            # Certificates and keys outside the database, read by madmind
+            if config_export.get("files"):
+                try:
+                    count = await module_files.export(module_id, module_export_dir)
+                    logger.info(f"Exported {count} files of {module_id}")
+                except MadmindError as e:
+                    logger.error(f"Config export: files of {module_id} not included: {e}")
         
         # madmind's key of the sealed VPN secrets: only inside an encrypted
         # archive, so that a restore on another instance can seal them again
@@ -595,21 +595,12 @@ async def _import_plain_archive(session: AsyncSession, archive_path: str) -> dic
                             f"Modulo '{module_id}': tabella '{table_name}' non prevista dal modulo, ignorata"
                         )
 
-                # Restore irrecoverable files — constrained to the paths the module
-                # itself declares in its manifest (config_export.irrecoverable_files).
-                # A tampered/cross-instance archive cannot write anywhere else.
-                files_dir = os.path.join(module_dir, "files")
-                if os.path.isdir(files_dir):
-                    skipped_files = _restore_irrecoverable_files(
-                        files_dir,
-                        list(config_export.get("irrecoverable_files", []))
-                        + list(config_export.get("legacy_files", [])),
-                    )
-                    mod_result["files_restored"] = True
-                    for dest in skipped_files:
-                        result["warnings"].append(
-                            f"Modulo '{module_id}': file '{dest}' fuori dai percorsi del modulo, ignorato"
-                        )
+                # Its certificates and keys: named files, checked by madmind
+                files_dir = os.path.join(module_dir, "files")      # archives before 2.37.0
+                if config_export.get("files"):
+                    count, file_warnings = await module_files.restore(module_id, module_dir, secrets_key)
+                    mod_result["files_restored"] = count > 0
+                    result["warnings"].extend(f"Modulo '{module_id}': {w}" for w in file_warnings)
 
                 await session.commit()
 
@@ -618,7 +609,9 @@ async def _import_plain_archive(session: AsyncSession, archive_path: str) -> dic
                     post_restore = config_export.get("post_restore")
                     if post_restore:
                         module_path = Path(settings.modules_dir) / module_id
-                        await _execute_restore_hook(post_restore, module_path, session)
+                        await _execute_restore_hook(
+                            post_restore, module_path, session,
+                            files_dir if os.path.isdir(files_dir) else None)
                 
                 result["modules_imported"].append(mod_result)
                 logger.info(f"Imported module: {module_id}")
@@ -1181,32 +1174,6 @@ async def _export_module_tables(session: AsyncSession, tables: List[str]) -> dic
             result[table_name] = []
     
     return result
-
-
-def _copy_irrecoverable_files(patterns: List[str], dest_dir: str):
-    """Copy irrecoverable files matching glob patterns to dest directory."""
-    for pattern in patterns:
-        matched_paths = glob.glob(pattern)
-        if not matched_paths:
-            logger.info(f"No files matched pattern: {pattern}")
-            continue
-        
-        for src_path in matched_paths:
-            if not os.path.exists(src_path):
-                continue
-            
-            # Preserve full path structure under dest
-            # e.g., /etc/openvpn/server/inst1/pki → dest/etc/openvpn/server/inst1/pki
-            rel_path = src_path.lstrip("/")
-            dest_path = os.path.join(dest_dir, rel_path)
-            
-            if os.path.isdir(src_path):
-                shutil.copytree(src_path, dest_path, dirs_exist_ok=True)
-            else:
-                os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-                shutil.copy2(src_path, dest_path)
-            
-            logger.info(f"Copied irrecoverable: {src_path}")
 
 
 # --- Import helpers ---
@@ -2060,66 +2027,10 @@ async def _get_sorted_tables(session: AsyncSession, table_names: list) -> list:
     return sorted_list
 
 
-def _matches_restore_pattern(path: str, pattern: str) -> bool:
-    """
-    Whether `path` is, or lies under, a path matching `pattern`, compared
-    component by component so that '*' never crosses a '/'.
-
-    "/etc/swanctl/x509" admits /etc/swanctl/x509/peer.pem, not
-    /etc/swanctl/conf.d/x.conf; "/etc/openvpn/server/*/*.crt" admits
-    /etc/openvpn/server/office/ca.crt, not the server .conf next to it.
-    """
-    p_parts = PurePosixPath(pattern).parts
-    d_parts = PurePosixPath(path).parts
-    if len(d_parts) < len(p_parts):
-        return False
-    return all(fnmatch.fnmatchcase(d, p) for d, p in zip(d_parts, p_parts))
-
-
-def _restore_irrecoverable_files(files_dir: str, patterns: List[str]) -> List[str]:
-    """Restore irrecoverable files from backup to their original absolute paths.
-
-    Each destination is reconstructed from the archive layout and must match
-    one of the module's config_export.irrecoverable_files patterns (see
-    _matches_restore_pattern). Anything else is dropped: this is the boundary
-    that stops a tampered archive from writing root-owned system paths (a
-    swanctl.conf with an updown script, an OpenVPN .conf with `up`). The
-    directory above a pattern used to be accepted, which was wide enough for
-    exactly that.
-
-    Returns the destinations that were skipped.
-    """
-    patterns = [p for p in (patterns or []) if p and str(p).startswith("/")]
-    skipped: List[str] = []
-    if not patterns:
-        logger.warning(
-            "Backup: nessuna destinazione consentita per questo modulo; "
-            "ripristino file irrecuperabili saltato"
-        )
-        return skipped
-
-    for root, dirs, files in os.walk(files_dir):
-        for filename in files:
-            src = os.path.join(root, filename)
-            # Reconstruct original path
-            rel_path = os.path.relpath(src, files_dir)
-            dest = os.path.realpath(os.path.join("/", rel_path))
-
-            # realpath first, so '..' and symlinks already on disk cannot move
-            # the destination after the check
-            if not any(_matches_restore_pattern(dest, p) for p in patterns):
-                logger.warning(f"Backup: destinazione fuori perimetro ignorata: {dest}")
-                skipped.append(dest)
-                continue
-
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            shutil.copy2(src, dest)
-            logger.info(f"Restored irrecoverable file: {dest}")
-    return skipped
-
-
-async def _execute_restore_hook(hook_path: str, module_path: Path, session: AsyncSession):
-    """Execute a module's post_restore hook."""
+async def _execute_restore_hook(hook_path: str, module_path: Path, session: AsyncSession,
+                                files_dir: Optional[str] = None):
+    """Execute a module's post_restore hook. One that takes `files_dir` gets
+    the copies of files an archive from before 2.37.0 holds (or None)."""
     full_path = module_path / hook_path
     
     if not full_path.exists():
@@ -2133,7 +2044,10 @@ async def _execute_restore_hook(hook_path: str, module_path: Path, session: Asyn
             spec.loader.exec_module(hook_module)
             
             if hasattr(hook_module, "run"):
-                result = hook_module.run(session)
+                if "files_dir" in inspect.signature(hook_module.run).parameters:
+                    result = hook_module.run(session, files_dir=files_dir)
+                else:
+                    result = hook_module.run(session)
                 if asyncio.iscoroutine(result):
                     await result
                 logger.info(f"Executed post_restore hook: {full_path}")

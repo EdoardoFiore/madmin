@@ -83,6 +83,7 @@ async def run(session: AsyncSession):
     from modules.openvpn import pki
     try:
         await pki.migrate_from_files(session)
+        await pki.cleanup_files(session)
     except Exception as e:
         logger.error(f"OpenVPN: PKI not taken over from easy-rsa: {e}", exc_info=True)
         await session.rollback()

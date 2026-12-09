@@ -9,8 +9,11 @@ composed by madmind (`ovpn_profile`), the only place a key leaves open, and
 only the client's own. No easy-rsa, no openssl, no key file written here.
 
 Instances made before 2.27.0 are taken over from their easy-rsa files once
-(`migrate_from_files`); the files stay on disk for a rollback.
+(`migrate_from_files`): those on disk, which madmind reads and seals, or those
+of the archive being restored. The folders on disk are removed later
+(`cleanup_files`).
 """
+import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
@@ -163,12 +166,10 @@ def _first_cert(text: str) -> str:
     return text[start:end + len("-----END CERTIFICATE-----")] + "\n"
 
 
-def _revoked_from_index(index: Path) -> list[dict]:
+def _revoked_from_index(index: Optional[str]) -> list[dict]:
     """Revoked serials of easy-rsa's index.txt (`R` lines)."""
     out = []
-    if not index.is_file():
-        return out
-    for line in index.read_text(errors="replace").splitlines():
+    for line in (index or "").splitlines():
         f = line.split("\t")
         if len(f) >= 4 and f[0] == "R":
             try:
@@ -179,30 +180,74 @@ def _revoked_from_index(index: Path) -> list[dict]:
     return out
 
 
-async def migrate_from_files(session: AsyncSession) -> int:
+async def _from_archive(files_dir: str, instance_id: str) -> Optional[dict]:
+    """An instance's easy-rsa files in an unpacked archive, as `ovpn_legacy`
+    returns those on disk: the keys sealed. None when the archive has none."""
+    base = Path(files_dir) / "etc" / "openvpn" / "server" / instance_id
+    pki_dir = base / "easy-rsa" / "pki"
+    if not pki_dir.is_dir():
+        return None
+
+    def read(path: Path) -> Optional[str]:
+        # a link would read a file of this machine, not of the archive
+        return path.read_text(errors="replace") if path.is_file() and not path.is_symlink() else None
+
+    async def sealed(kind: str, path: Path) -> Optional[str]:
+        text = read(path)
+        return await vault.seal(kind, text.strip()) if text else None
+
+    server = f"server_{instance_id}"
+    clients = []
+    for crt in sorted((pki_dir / "issued").glob("*.crt")):
+        if crt.stem == server:
+            continue
+        try:
+            cert = read(crt)
+            key = await sealed("ovpn_client_key", pki_dir / "private" / f"{crt.stem}.key")
+        except vault.VaultError as e:
+            if not e.refused:
+                raise
+            logger.error(f"OpenVPN {instance_id}/{crt.stem}: key not taken over: {e}")
+            continue
+        if cert and key:
+            clients.append({"name": crt.stem, "cert": cert, "key": key})
+    return {
+        "ca": read(pki_dir / "ca.crt"),
+        "cert": read(pki_dir / "issued" / f"{server}.crt"),
+        "index": read(pki_dir / "index.txt"),
+        "ca_key": await sealed("ovpn_ca_key", pki_dir / "private" / "ca.key"),
+        "key": await sealed("ovpn_server_key", pki_dir / "private" / f"{server}.key"),
+        "tls_crypt_v2": await sealed("ovpn_tls_server", base / "tls-crypt-v2.key"),
+        "clients": clients,
+    }
+
+
+async def migrate_from_files(session: AsyncSession, files_dir: Optional[str] = None) -> int:
     """Server instances without a PKI in the database take it from their
-    easy-rsa files (keys sealed by madmind on the way in); their clients too.
-    The files stay for a rollback. Returns the instances taken over; commits."""
+    easy-rsa files, and their clients too: those of the archive being restored
+    (`files_dir`), or those on disk, read by madmind, which returns the keys
+    sealed. Returns the instances taken over; commits."""
     from .models import OvpnClient, OvpnInstance
-    from .service import OPENVPN_BASE_DIR
+    from .service import check_instance_id
 
     done = 0
     rows = (await session.execute(select(OvpnInstance).where(OvpnInstance.direction == "server"))).scalars().all()
     for inst in rows:
         if inst.ca_key:
             continue
-        base = OPENVPN_BASE_DIR / inst.id
-        pki_dir = base / "easy-rsa" / "pki"
+        on_disk = False
         try:
-            server_name = f"server_{inst.id}"
-            ca_cert = _first_cert((pki_dir / "ca.crt").read_text())
-            server_cert = _first_cert((pki_dir / "issued" / f"{server_name}.crt").read_text())
-            ca_key = await vault.seal("ovpn_ca_key", (pki_dir / "private" / "ca.key").read_text().strip())
-            server_key = await vault.seal("ovpn_server_key",
-                                          (pki_dir / "private" / f"{server_name}.key").read_text().strip())
-            tls_key = await vault.seal("ovpn_tls_server", (base / "tls-crypt-v2.key").read_text().strip())
-            revoked = _revoked_from_index(pki_dir / "index.txt")
-            crl = await _call("pki_crl", {"ca_cert": ca_cert, "ca_key": ca_key, "revoked": revoked,
+            iid = check_instance_id(inst.id)
+            old = await _from_archive(files_dir, iid) if files_dir else None
+            if old is None:
+                old = await _call("ovpn_legacy", {"id": iid, "action": "read"})
+                on_disk = True
+            missing = [k for k in ("ca", "cert", "ca_key", "key", "tls_crypt_v2") if not old.get(k)]
+            if missing:
+                raise ValueError(f"missing {', '.join(missing)}")
+            ca_cert, server_cert = _first_cert(old["ca"]), _first_cert(old["cert"])
+            revoked = _revoked_from_index(old.get("index"))
+            crl = await _call("pki_crl", {"ca_cert": ca_cert, "ca_key": old["ca_key"], "revoked": revoked,
                                           "days": CRL_VALIDITY_DAYS, "number": 1})
             server_serial, server_expiry, _ = _cert_info(server_cert)
             ca_expiry = _cert_info(ca_cert)[1]
@@ -210,23 +255,85 @@ async def migrate_from_files(session: AsyncSession) -> int:
             # left without PKI: sync leaves it out, the error says why
             logger.error(f"OpenVPN {inst.id}: PKI not taken over from easy-rsa: {e}")
             continue
-        inst.ca_cert, inst.ca_key, inst.ca_cert_expiry = ca_cert, ca_key, ca_expiry
-        inst.server_cert, inst.server_key = server_cert, server_key
+        inst.ca_cert, inst.ca_key, inst.ca_cert_expiry = ca_cert, old["ca_key"], ca_expiry
+        inst.server_cert, inst.server_key = server_cert, old["key"]
         inst.server_serial, inst.server_cert_expiry = server_serial, server_expiry
-        inst.tls_server_key, inst.revoked_serials = tls_key, revoked
+        inst.tls_server_key, inst.revoked_serials = old["tls_crypt_v2"], revoked
         inst.crl, inst.crl_next_update, inst.crl_number = crl["crl"], _ts(crl["next_update"]), 1
         clients = (await session.execute(select(OvpnClient).where(OvpnClient.instance_id == inst.id))).scalars().all()
+        found = {c["name"]: c for c in old["clients"]}
         for c in clients:
-            crt, key = pki_dir / "issued" / f"{c.name}.crt", pki_dir / "private" / f"{c.name}.key"
-            if c.revoked or not crt.is_file() or not key.is_file():
+            f = found.get(c.name)
+            if c.revoked or f is None:
                 continue
             try:
-                c.cert = _first_cert(crt.read_text())
-                c.key = await vault.seal("ovpn_client_key", key.read_text().strip())
-                c.cert_serial, c.cert_expiry, c.cert_fingerprint = _cert_info(c.cert)
-            except (OSError, ValueError, vault.VaultError) as e:
-                logger.error(f"OpenVPN {inst.id}/{c.name}: certificate not taken over: {e}")
+                cert = _first_cert(f["cert"])
+                c.cert_serial, c.cert_expiry, c.cert_fingerprint = _cert_info(cert)
+                c.cert, c.key = cert, f["key"]
+            except ValueError as e:
+                logger.error(f"OpenVPN {iid}/{c.name}: certificate not taken over: {e}")
         await session.commit()
+        if on_disk:
+            _note_taken(iid)
         done += 1
-        logger.info(f"OpenVPN {inst.id}: PKI taken over from easy-rsa ({len(clients)} client(s))")
+        logger.info(f"OpenVPN {iid}: PKI taken over from easy-rsa ({len(clients)} client(s))")
     return done
+
+
+# The folders on disk are not read any more once taken over. They stay for a
+# while: a rollback to a version before 2.27.0 needs them.
+KEEP_FILES_DAYS = 30
+
+
+def _taken_file() -> Path:
+    from config import get_settings
+    return Path(get_settings().data_dir) / "openvpn" / "easyrsa.json"
+
+
+def _taken() -> dict[str, float]:
+    try:
+        data = json.loads(_taken_file().read_text())
+        return {str(k): float(v) for k, v in data.items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def _write_taken(data: dict[str, float]) -> None:
+    path = _taken_file()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data))
+    except OSError as e:
+        logger.warning(f"{path}: {e}")
+
+
+def _note_taken(instance_id: str) -> None:
+    _write_taken({**_taken(), instance_id: utcnow().timestamp()})
+
+
+async def drop_files(instance_id: str, purge: bool = False) -> bool:
+    """Remove an instance's easy-rsa folder, or (`purge`) the whole directory
+    of one that was deleted. True when there was one."""
+    return bool((await _call("ovpn_legacy", {"id": instance_id, "action": "purge" if purge else "remove"}))["removed"])
+
+
+async def cleanup_files(session: AsyncSession) -> int:
+    """The easy-rsa folders whose PKI is in the database go: at once when an
+    earlier release took them over, after KEEP_FILES_DAYS otherwise."""
+    from .models import OvpnInstance
+
+    taken, removed = _taken(), 0
+    rows = (await session.execute(select(OvpnInstance).where(OvpnInstance.direction == "server"))).scalars().all()
+    for inst in rows:
+        if not has_pki(inst) or utcnow().timestamp() - taken.get(inst.id, 0) < KEEP_FILES_DAYS * 86400:
+            continue
+        try:
+            if await drop_files(inst.id):
+                removed += 1
+                logger.info(f"OpenVPN {inst.id}: old easy-rsa folder removed")
+        except PkiError as e:
+            logger.warning(f"OpenVPN {inst.id}: old easy-rsa folder not removed: {e}")
+            continue
+        if taken.pop(inst.id, None) is not None:
+            _write_taken(taken)
+    return removed

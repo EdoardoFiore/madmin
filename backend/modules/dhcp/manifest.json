@@ -55,7 +55,6 @@
             "dhcp_host",
             "dhcp_option"
         ],
-        "irrecoverable_files": [],
         "post_restore": "hooks/post_restore.py"
     },
     "dashboard_widgets": [

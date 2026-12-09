@@ -271,7 +271,6 @@ async def delete_instance(
     if not instance:
         raise HTTPException(404, "Instance not found")
     
-    import shutil
 
     is_server = instance.direction != "client"
     if is_server:
@@ -291,11 +290,12 @@ async def delete_instance(
     # set): a client's profile directory, a server's CCD directory
     await _apply(db)
     if is_server:
-        # madmind removed its files; what is left is the easy-rsa folder of
-        # an instance from before 2.27.0 (kept for a rollback until now)
-        instance_dir = openvpn_service.get_instance_dir(instance_id)
-        if instance_dir.exists():
-            shutil.rmtree(instance_dir)
+        # madmind removed what it wrote; the directory may still hold the
+        # easy-rsa folder of an instance from before 2.27.0
+        try:
+            await ovpnpki.drop_files(instance_id, purge=True)
+        except ovpnpki.PkiError as e:
+            logger.warning(f"OpenVPN {instance_id}: directory not removed: {e}")
     logger.info(f"Deleted instance {instance_id} and all related files")
 
 

@@ -172,6 +172,40 @@ def test_certificate_issued_renewed_revoked(mock):
     assert sync.certificate_files(host)[1] == f"/etc/letsencrypt/live/madmin-{host}/privkey.pem"
 
 
+def test_restored_certificate_issued_again(mock, monkeypatch):
+    """certbot does not renew one that came from a backup: close to its end
+    it is asked for here, and one refused does not stop the others."""
+    import time
+
+    def host(hid, **kw):
+        return _host(id=hid, name=str(hid), domains=[NS(domain="a.lab"), NS(domain="b.lab")],
+                     certificate=NS(expires_at=None, cert_path="x"), **kw)
+    near, far, own, refused = (host(uuid.UUID(int=n)) for n in range(1, 5))
+    soon, late = int(time.time()) + 5 * 86400, int(time.time()) + 60 * 86400
+    mock.certificates = {str(near.id): soon, str(far.id): late, str(own.id): soon, str(refused.id): soon}
+    mock.not_renewed = {str(near.id), str(far.id), str(refused.id)}
+    real, applied = sync.issue_certificate, []
+
+    async def issue(hid, domains):
+        if hid == refused.id:
+            raise sync.ProxySyncError("challenge failed")
+        return await real(hid, domains)
+
+    async def apply(_session):
+        applied.append(1)
+
+    class Session(Rows):
+        async def refresh(self, _):
+            pass
+    monkeypatch.setattr(sync, "issue_certificate", issue)
+    monkeypatch.setattr(sync, "apply", apply)
+    assert asyncio.run(sync.renew_restored(Session([refused, near, far, own]))) == 1
+    assert applied == [1] and mock.not_renewed == {str(far.id), str(refused.id)}
+    cert = near.certificate
+    assert (cert.domain, cert.san_domains) == ("a.lab", ["b.lab"]) and cert.expires_at > sync.utcnow()
+    assert own.certificate.expires_at is None
+
+
 def test_preflight(mock, monkeypatch):
     check = lambda rules=(): asyncio.run(service.preflight_check(Rows(list(rules))))  # noqa: E731
     assert check() == {"ok": True, "conflicts": [], "warnings": []}

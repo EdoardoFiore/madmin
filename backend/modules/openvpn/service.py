@@ -7,7 +7,6 @@ parser and IP allocation. The configurations and the units are madmind's
 """
 import logging
 import re
-from pathlib import Path
 from typing import Dict, Optional
 from datetime import datetime, timezone
 from ipaddress import IPv4Network
@@ -64,10 +63,6 @@ def _check_directive_values(instance) -> None:
         if v is not None and any(ord(c) < 32 or ord(c) == 127 or c == '"' for c in str(v)):
             raise ValueError(f"Invalid character in OpenVPN setting {v!r}")
 
-# Paths
-OPENVPN_BASE_DIR = Path("/etc/openvpn/server")
-OPENVPN_CLIENT_DIR = Path("/etc/openvpn/client")
-
 
 class OpenVPNService:
     """Service class for OpenVPN operations."""
@@ -76,20 +71,6 @@ class OpenVPNService:
     OVPN_INPUT_CHAIN = "MOD_OVPN_INPUT"
     OVPN_FORWARD_CHAIN = "MOD_OVPN_FORWARD"
     OVPN_NAT_CHAIN = "MOD_OVPN_NAT"
-    
-    # =========================================================================
-    # PKI MANAGEMENT
-    # =========================================================================
-    
-    @staticmethod
-    def get_instance_dir(instance_id: str) -> Path:
-        """Get the directory for an instance (the id is checked: it is a path)."""
-        return OPENVPN_BASE_DIR / check_instance_id(instance_id)
-    
-    @staticmethod
-    def get_ccd_dir(instance_id: str) -> Path:
-        """Get the CCD directory for an instance."""
-        return OpenVPNService.get_instance_dir(instance_id) / "ccd"
     
     @staticmethod
     def get_cert_days_remaining(expiry: datetime) -> int:

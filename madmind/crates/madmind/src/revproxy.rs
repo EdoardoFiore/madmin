@@ -38,6 +38,11 @@ const ACME_FILE: &str = "madmin-acme.conf";
 /// lifecycle.rs), keeps the hashes from anyone but nginx's workers.
 const MODE: u32 = 0o644;
 
+/// Certificates restored from a backup (`files.rs`): certbot knows nothing of
+/// them, so they stay out of its directories and are served only until it has
+/// a lineage of its own for the host.
+pub const CERTS_DIR: &str = "/etc/nginx-revproxy/certs";
+
 /// Where the files go and the commands it runs: the real system, or a
 /// directory and fakes in the tests.
 #[derive(Debug, Clone)]
@@ -109,9 +114,26 @@ impl Default for Paths {
 }
 
 impl Paths {
+    /// certbot's lineage of a host, or the one restored from a backup.
     fn lineage(&self, host: &str) -> (PathBuf, PathBuf) {
-        let dir = self.live.join(format!("madmin-{host}"));
+        let live = self.live.join(format!("madmin-{host}"));
+        let restored = self.etc.join("certs").join(host);
+        let dir = if !live.join("fullchain.pem").exists() && restored.join("fullchain.pem").exists() {
+            restored
+        } else {
+            live
+        };
         (dir.join("fullchain.pem"), dir.join("privkey.pem"))
+    }
+    /// The restored certificates certbot has replaced, once nginx no longer
+    /// reads them.
+    fn drop_replaced(&self, spec: &ProxyApply) {
+        for h in spec.hosts.iter().filter(|h| h.certificate) {
+            let restored = self.etc.join("certs").join(&h.id);
+            if restored.exists() && self.live.join(format!("madmin-{}", h.id)).join("fullchain.pem").exists() {
+                sysutil::remove(&restored);
+            }
+        }
     }
     fn host_log(&self, host: &str, kind: &str) -> String {
         self.log.join(format!("{PROXY_PREFIX}{host}.{kind}.log")).display().to_string()
@@ -509,7 +531,10 @@ pub fn apply_blocking(p: &Paths, spec: &ProxyApply) -> ProxyApplyReply {
     } else {
         None
     };
-    let Some(verb) = action else { return reply };
+    let Some(verb) = action else {
+        p.drop_replaced(spec);
+        return reply;
+    };
     match systemctl(p, verb) {
         Ok(()) => match verb {
             "stop" => reply.stopped = true,
@@ -527,6 +552,9 @@ pub fn apply_blocking(p: &Paths, spec: &ProxyApply) -> ProxyApplyReply {
             reply.changed.clear();
             reply.error = Some(format!("{e} (previous configuration restored)"));
         }
+    }
+    if reply.error.is_none() {
+        p.drop_replaced(spec);
     }
     reply
 }
@@ -851,14 +879,21 @@ mod tests {
         let r = apply_blocking(&p, &s);
         assert_eq!(r.without_certificate, vec![H1.to_string()]);
         assert!(r.changed.is_empty(), "{r:?}");
+        // a restored one first, then certbot's own in its place
+        let restored = p.etc.join("certs").join(H1);
         let lineage = p.live.join(format!("madmin-{H1}"));
-        std::fs::create_dir_all(&lineage).unwrap_or_else(|e| panic!("{e}"));
-        for f in ["fullchain.pem", "privkey.pem"] {
-            std::fs::write(lineage.join(f), "x").unwrap_or_else(|e| panic!("{e}"));
+        for dir in [&restored, &lineage] {
+            std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{e}"));
+            for f in ["fullchain.pem", "privkey.pem"] {
+                std::fs::write(dir.join(f), "x").unwrap_or_else(|e| panic!("{e}"));
+            }
+            let r = apply_blocking(&p, &s);
+            assert!(r.without_certificate.is_empty() && r.reloaded, "{r:?}");
+            let site = std::fs::read_to_string(&site).unwrap_or_default();
+            assert!(site.contains("listen 443 ssl;"));
+            assert!(site.contains(&format!("ssl_certificate {}/fullchain.pem;", dir.display())), "{site}");
         }
-        let r = apply_blocking(&p, &s);
-        assert!(r.without_certificate.is_empty() && r.reloaded, "{r:?}");
-        assert!(std::fs::read_to_string(&site).unwrap_or_default().contains("listen 443 ssl;"));
+        assert!(!restored.exists());
         let _ = calls(dir.path());
 
         // nginx refuses the reload: the previous files back
