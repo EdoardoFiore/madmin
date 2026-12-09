@@ -8,6 +8,29 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.38.0] - 2026-12-09
+
+Phase 4, last block: MADMIN's backend runs without any privilege. Whatever needs root is asked to madmind over its socket, as typed requests.
+
+### Changed
+- `madmin.service` runs as the system user `madmin`: no capability, no new privileges, the system read-only, its own directories (`data`, `backups`, `uploads`) the only ones it can write. A backend made to run foreign code can no longer touch the system's files or commands directly.
+- The backend listens on `/run/madmin/uvicorn.sock`, which only nginx and root can reach: until now any local user could call it on port 8000, around nginx and its limits, and choose the address the login limiter and the audit log see. Port 8000 on the loopback answers the health check only.
+- New `madmin-prepare.service`, run as root before every start: it creates the user, gives it its directories (an instance updated from an earlier version, or rolled back and updated again, has root's files there), lets it read `etc/madmin.env` and points nginx to the socket.
+- madmind answers root and the user `madmin`.
+- `python -m core.manager` is still started by root and works as `madmin`, so what it writes belongs to the service.
+
+### Fixed
+- Deleting a firewall rule sometimes failed (error 500, the rule stayed): the counters stored every 5 minutes, or by the open firewall page, could add the rule's counter again halfway through the deletion.
+- Two firewall changes at the same moment, or one during a rollback of commit-confirm, could wait for each other without end. They now queue.
+
+### Upgrade notes
+- The update and its rollback work as before. After a rollback nginx reaches the earlier version on port 8000 by itself.
+- A person's account named `madmin` (uid 1000 or more) stops the update, which is undone: MADMIN needs that name for its service.
+- A drop-in that moves the backups elsewhere (`MADMIN_BACKUP_DIR`) must also add that directory to `ReadWritePaths`, and give it to `madmin`.
+
+### Tests
+- Unit: the client's address on the socket, the health check alone over TCP, nginx moved to the socket and put back, ownership changed without following links. madmind: the user it answers. e2e: the process without capabilities, who reaches the socket, owners and modes, root's files given back at a start, the manager's command line, rules added and deleted in parallel while the counters are stored.
+
 ## [2.37.0] - 2026-12-09
 
 Phase 4, fifth block: the files a configuration backup carries. The backend no longer reads or writes a module's certificates and keys (openvpn 1.13.0, strongswan 1.10.0, reverseproxy 1.8.0).
