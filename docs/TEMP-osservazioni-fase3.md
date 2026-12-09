@@ -140,3 +140,33 @@ chiamate per directory:
 La sezione "Sistema" di `architettura.md` elenca cosa deve passare a madmind
 (crontab, cattura pacchetti, apt/reboot/update, CA e principals di sshd,
 allowlist di `irrecoverable_files`) prima di `User=madmin`.
+
+## 9. Bug aperto: il commit-confirm si può confermare anche dopo essersi tagliati fuori
+
+Riguarda la Fase 2, non la 3. A differenza del resto del documento è **successo
+davvero** (2026-12-09): cancellata la regola INPUT che apre il pannello e
+premuto "Conferma", la conferma è passata e l'accesso a MADMIN è andato perso.
+La causa qui sotto è dedotta dal codice, non riprodotta. Se questo file viene
+cancellato prima della correzione, il bug va annotato altrove.
+
+**Causa.**
+- La catena `input` accetta `ESTABLISHED,RELATED` prima delle regole
+  dell'utente (`backend/core/firewall/ir.py:504`, `MADMIN_BUILTIN_ESTABLISHED`).
+  Senza la regola le connessioni nuove sono bloccate, ma quella keep-alive già
+  aperta dal browser continua a passare.
+- `POST /api/firewall/commit/confirm` viaggia su quella connessione.
+  `commit.confirm()` (`backend/core/firewall/commit.py`) chiama subito
+  `firewall_confirm`, senza controllare che il pannello accetti ancora una
+  connessione nuova.
+- Non serve confermare in fretta: il banner interroga `/firewall/commit` ogni
+  4 s (`PENDING_POLL` in `frontend/assets/js/commit-banner.js`) e può tenere
+  viva la connessione per tutta la prova (120 s di default).
+
+**Effetto.** Il ruleset che blocca il pannello diventa la copia di boot, quindi
+resta anche dopo un riavvio. Il rollback automatico protegge solo chi non
+conferma. Quando la connessione aperta si chiude, si rientra solo da un accesso
+che il firewall consente ancora o dalla console della VM.
+
+**Non coperto dai test.** `tests/e2e/test_commit.py` prova conferma, rollback,
+scadenza e riavvio, ma mai la conferma di una modifica che toglie l'accesso al
+pannello.
