@@ -8,6 +8,25 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.34.0] - 2026-12-09
+
+Phase 4, second block: the panel's nginx, root's crontab and packet captures go through madmind.
+
+### Changed
+- Panel port, public download port and certificate: madmind writes nginx's files from typed values, checks them with `nginx -t` and reloads (`panel`). When nginx refuses them every file goes back as it was.
+- The panel's certificate and key are in `/etc/madmin/ssl` (the key readable by root only), no longer in the data directory. An existing instance moves them at the first start after the update; the old copies stay in `data/ssl` for a rollback.
+- The self-signed certificate is now ECDSA P-256 with a subject alternative name, made without openssl.
+- Scheduled jobs: madmind edits root's crontab and builds the command line (`cron`). A script must belong to root and be writable by root only, as must its directory; a job is not changed when the crontab was edited meanwhile. Other lines, plain comments included, are kept as they are.
+- Packet captures: madmind runs tcpdump in a unit of its own for each capture (`capture_*`), keeps the pcap in its cache directory and stops a capture that nobody reads any more.
+
+### Fixed
+- A certificate with an EC key was refused at upload as not matching its key; a certificate and key that do not belong together now give a clear error (400) instead of an internal one.
+- The list of scheduled jobs failed when root's crontab held a comment or a variable.
+- A failed change of the public download port removed the working configuration of the previous one.
+
+### Tests
+- madmind: port, public site and certificate with nginx refusing them, crontab edits and refused scripts, capture limits and buffer. Unit: certificate and key checks, the crontab and capture services on the mock. e2e: the panel on another port and back, EC and RSA certificates, an older install's certificate moved, public downloads, a scheduled job, a capture with its pcap, one left by the browser.
+
 ## [2.33.0] - 2026-12-09
 
 Phase 4 (the backend without privileges), first block: the system's own network and MADMIN's restart.
