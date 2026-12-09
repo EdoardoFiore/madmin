@@ -8,6 +8,20 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.32.0] - 2026-12-09
+
+### Added
+- WireGuard (1.13.0) and OpenVPN (1.12.0) servers: **NAT towards the LANs**, a switch per instance (create form and instance page, `nat_lan` in the API). Off, which is the default of new instances, devices on the internal networks see the VPN client's own address and only traffic leaving from the WAN is masqueraded. On, they see MADMIN's address, also for routes without an interface (before, those got NAT only when they left from the WAN). The change reaches the firewall at once, for new connections. Without NAT the LAN needs a way back to the VPN subnet when MADMIN is not its gateway: the info icon next to the switch says so.
+
+### Changed
+- Existing instances keep the NAT they had: the switch is on after the update (and after restoring an older archive) for a split tunnel with NAT towards private routes, and for a WireGuard instance with clients that have overrides or remote LANs. In this last case the NAT now covers every client of the instance, not just those. Schema steps `wireguard/0001` and `openvpn/0003`.
+
+### Fixed
+- WireGuard: the API left out `direction`, `site_to_site`, `site_to_site_lans` and the upstream fields of an instance. A client instance was shown as a server and the site-to-site switch always looked off.
+
+### Tests
+- Unit: NAT rules of full and split tunnels with the switch on and off, what an older instance keeps, the fields of the WireGuard API. e2e: a WireGuard client in a namespace reaches a LAN server with its own address, with MADMIN's when the switch is on, and an instance from before the column keeps its NAT after the update.
+
 ## [2.31.0] - 2026-12-09
 
 Phase 3 closed: the modules write no system file and run no privileged command (the reverse proxy's unit, certificates and preflight are phase 4).
