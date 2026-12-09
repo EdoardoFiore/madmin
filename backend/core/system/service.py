@@ -26,25 +26,6 @@ class SystemService:
     """Service class for system statistics."""
     
     @staticmethod
-    def restart_madmin(delay_seconds: int = 1) -> None:
-        """
-        Restart the MADMIN backend safely.
-        
-        Uses a detached background shell command to avoid the restart command
-        being killed (SIGTERM) when the MADMIN service itself stops.
-        
-        Args:
-            delay_seconds: Seconds to wait before restarting, to allow API responses
-        """
-        logger.info(f"Scheduling MADMIN restart in {delay_seconds}s...")
-        subprocess.Popen(
-            ['bash', '-c', f'sleep {int(delay_seconds)} && systemctl restart madmin'],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True
-        )
-    
-    @staticmethod
     def get_stats() -> dict:
         """
         Get system statistics: CPU, Memory, Disk usage.

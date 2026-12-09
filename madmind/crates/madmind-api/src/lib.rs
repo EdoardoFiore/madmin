@@ -25,6 +25,7 @@ pub mod dhcp;
 pub mod dns;
 pub mod events;
 pub mod firewall;
+pub mod host;
 pub mod ipsec;
 pub mod modules;
 pub mod network;
@@ -191,6 +192,12 @@ pub enum Call {
     CaptureFetch(capture::CaptureFetch),
     /// Forget a capture and its pcap.
     CaptureDelete(capture::CaptureId),
+    /// MADMIN's update, OS packages, reboot, support SSH ([`host`]).
+    HostTask(host::HostTask),
+    /// What only root, or a process out of MADMIN's sandbox, can read of the OS.
+    HostQuery(host::HostQuery),
+    /// The last MADMIN update, kernel trial and OS upgrade, as the updater left them.
+    HostState(host::HostStateQuery),
     /// What is loaded, since when, how often it was put back.
     FirewallStatus,
     /// The events recorded after a cursor.
@@ -376,6 +383,8 @@ pub enum ErrorCode {
     Invalid,
     /// The system refused the change (nft failed); nothing was changed.
     Failed,
+    /// Another job has to end first; nothing was changed.
+    Busy,
     Internal,
 }
 
@@ -429,6 +438,9 @@ pub fn schema() -> serde_json::Value {
         ("pool_addresses", schemars::schema_for!(network::PoolAddressesReply)),
         ("panel", schemars::schema_for!(panel::PanelReply)),
         ("cron", schemars::schema_for!(panel::CronReply)),
+        ("host_task", schemars::schema_for!(host::HostReply)),
+        ("host_query", schemars::schema_for!(host::HostQueryReply)),
+        ("host_state", schemars::schema_for!(host::HostStateReply)),
         ("capture_start", schemars::schema_for!(capture::CaptureId)),
         ("capture_read", schemars::schema_for!(capture::CaptureReadReply)),
         ("capture_fetch", schemars::schema_for!(capture::CaptureFetchReply)),

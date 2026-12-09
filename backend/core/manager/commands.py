@@ -215,6 +215,17 @@ async def execute(cmd_id: str, payload: dict, manager_host: str,
     return {"ok": True, "data": data or {}}
 
 
+async def host_task(what: str, action: str, **values) -> dict:
+    """core.madmind.host.task; a refusal is the command's error (`what`)."""
+    from core.madmind import host
+    from core.madmind.client import MadmindError
+    try:
+        return await host.task(action, **values)
+    except MadmindError as e:
+        raise CommandError(f"{what}: {e.message[-600:]}",
+                           protocol.ERR_BUSY if e.code == "busy" else protocol.ERR_FAILED)
+
+
 # --- Built-in commands ---
 
 @command(protocol.CMD_PING, audit=False, timeout=10)

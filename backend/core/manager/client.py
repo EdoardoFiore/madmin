@@ -308,12 +308,12 @@ class ManagerAgent:
         except Exception as e:
             logger.warning("Manager: licenses not readable: %s", e)
         from .update import update_state
-        update = await asyncio.to_thread(update_state)
+        update = await update_state()
         if update is not None:
             state["update"] = update
         self._reported_update = update
         from .osactions import kernel_state
-        kernel = await asyncio.to_thread(kernel_state)
+        kernel = await kernel_state()
         if kernel is not None:
             state["kernel"] = kernel
         return state
@@ -322,7 +322,7 @@ class ManagerAgent:
         """update.status when the updater's journal changed since the last
         report (the update was confirmed and committed, or rolled back)."""
         from .update import update_state
-        current = await asyncio.to_thread(update_state)
+        current = await update_state()
         if current is not None and current != self._reported_update:
             if self.send_event(protocol.EVENT_UPDATE_STATUS, current):
                 self._reported_update = current
@@ -364,7 +364,7 @@ class ManagerAgent:
         self.config.update(protocol.clamp_config(ack.get("config")))
         if isinstance(ack.get("update_confirm"), str):
             from .update import confirm
-            if await asyncio.to_thread(confirm, ack["update_confirm"]):
+            if await confirm(ack["update_confirm"]):
                 logger.info("Manager: update to %s confirmed", ack["update_confirm"])
         if isinstance(ack.get("kernel_confirm"), str):
             from .osactions import kernel_confirm

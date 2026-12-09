@@ -259,6 +259,10 @@ class MockMadmindClient(MadmindClient):
         self.proxy_up = False
         self.certificates: dict[str, int] = {}      # host id -> unix time of its end
         self.listeners: dict = {"nginx": [], "processes": []}
+        # The machine: what host_query answers, the updater's files, the tasks asked
+        self.host_output: dict[str, str] = {}
+        self.host: dict = {"update": None, "kernel": None, "job": None}
+        self.host_tasks: list[dict] = []
         # Events madmind would have recorded (events_read)
         self.events: list[dict] = []
         # Blocked packets madmind would have read from NFLOG (blocked_read)
@@ -608,6 +612,15 @@ class MockMadmindClient(MadmindClient):
                     "reloaded": self.proxy_up and was and bool(changed), "without_certificate": []}
         if method == "proxy_check":
             return {"errors": []}
+        if method == "host_query":
+            out = self.host_output.get(params["what"])
+            return {"installed": out is not None, "success": out is not None, "output": out or "", "error": ""}
+        if method == "host_state":
+            return {**self.host, "job": self.host["job"] if (params or {}).get("job") else None}
+        if method == "host_task":
+            self.host_tasks.append(dict(params))
+            return {"changed": True, "unit": f"madmin-{params['action']}", "services": params.get("services") or [],
+                    "reboot_at": None, "kernel_trial": None}
         if method == "proxy_certificate":
             host = params["host"]
             if params["change"] == "revoke":

@@ -23,7 +23,6 @@ import fnmatch
 from . import remote
 import logging
 import importlib.util
-import subprocess
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -657,8 +656,9 @@ async def _import_plain_archive(session: AsyncSession, archive_path: str) -> dic
 
 def _schedule_restart():
     """Schedule MADMIN service restart after a short delay (allows HTTP response to complete)."""
-    from core.system.service import SystemService
-    SystemService.restart_madmin(3)
+    from core.concurrency import spawn_background
+    from core.services import service as services
+    spawn_background(services.restart_madmin(3), "madmin-restart")
 
 
 # ============== SCHEDULED BACKUP (uses export_config) ==============

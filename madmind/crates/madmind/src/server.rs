@@ -362,6 +362,22 @@ async fn handle(
                 Err(e) => Response::err(request.id, ErrorCode::Failed, e),
             },
         },
+        Call::HostTask(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => match crate::host::run(req).await {
+                Ok(reply) => Response::ok(request.id, &reply),
+                Err(crate::host::HostError::Busy(e)) => Response::err(request.id, ErrorCode::Busy, e),
+                Err(crate::host::HostError::Failed(e)) => Response::err(request.id, ErrorCode::Failed, e),
+            },
+        },
+        Call::HostQuery(req) => match crate::host::query(req).await {
+            Ok(reply) => Response::ok(request.id, &reply),
+            Err(e) => Response::err(request.id, ErrorCode::Failed, e),
+        },
+        Call::HostState(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => Response::ok(request.id, &crate::host::state(&req)),
+        },
         Call::CaptureCheck(req) => match req.check() {
             Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
             Ok(()) => match crate::capture::check(req).await {

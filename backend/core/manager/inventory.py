@@ -14,11 +14,12 @@ import platform
 import re
 import socket
 import subprocess
-import time
 from importlib import metadata
 from typing import Dict, List
 
 from config import build_info
+from core.madmind import host
+from core.madmind.client import MadmindError
 
 logger = logging.getLogger(__name__)
 
@@ -45,9 +46,8 @@ def _os_name() -> str:
     return platform.system()
 
 
-def _system_facts() -> dict:
+def _system_facts(ssh_ports: List[int]) -> dict:
     from core.network.service import NetworkService
-    from core.system.ssh import get_ssh_ports
     from core.system.service import SystemService
 
     interfaces = [
@@ -73,7 +73,7 @@ def _system_facts() -> dict:
         "kernel": platform.release(),
         "boot_time": uptime.get("boot_time"),
         "interfaces": interfaces,
-        "ssh_ports": get_ssh_ports(),
+        "ssh_ports": ssh_ports,
     }
 
 
@@ -122,27 +122,6 @@ _REBOOT_PACKAGES = {"libc6", "systemd", "dbus", "linux-base", "linux-firmware", 
 def _run_c(*cmd: str, timeout: int = 120) -> str:
     return subprocess.run(list(cmd), capture_output=True, text=True, timeout=timeout,
                           env={**os.environ, "LC_ALL": "C"}).stdout
-
-
-def _run_like_upgrade(*cmd: str, timeout: int = 120) -> str:
-    """Output of cmd run where os.upgrade runs it: a transient systemd unit.
-
-    madmin.service has PrivateTmp, so its own mount namespace, and apt treats
-    a process in a separate mount namespace like one in a chroot: it ignores
-    phasing. Simulated from here, Ubuntu's phased updates looked installable
-    by "Aggiorna tutto", which (run by systemd-run, outside that namespace)
-    then left them out. Falls back to running cmd here if systemd-run fails."""
-    try:
-        out = subprocess.run(["systemd-run", "--quiet", "--pipe", "--wait", "--collect",
-                              "--description=MADMIN apt simulation", "--setenv=LC_ALL=C", *cmd],
-                             capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-        if out.returncode == 0 and out.stdout:
-            return out.stdout
-        logger.warning("Manager inventory: systemd-run for the apt simulation failed (%s): run directly",
-                       out.stderr.strip()[-200:])
-    except (OSError, subprocess.SubprocessError) as e:
-        logger.warning("Manager inventory: systemd-run for the apt simulation failed (%s): run directly", e)
-    return _run_c(*cmd, timeout=timeout)
 
 
 def _list_after(out: str, header: str) -> List[str]:
@@ -197,7 +176,7 @@ def _policy(names: List[str]) -> Dict[str, dict]:
     return out
 
 
-def section_upgrades() -> list:
+async def section_upgrades() -> list:
     """What each OS action would install (ROADMAP 9.1), one item per package:
 
         all        installed by "Aggiorna tutto" (apt-get upgrade --with-new-pkgs)
@@ -208,11 +187,27 @@ def section_upgrades() -> list:
                    hold), kept (kept back: it would remove or need something else)
 
     Cached until the package lists or the installed packages change."""
-    stamp = _apt_stamp()
-    dpkg = os.path.getmtime("/var/lib/dpkg/status") if os.path.exists("/var/lib/dpkg/status") else 0
-    if _apt_cache["stamp"] == (stamp, dpkg) and "upgrades" in _apt_cache["data"]:
+    stamp = await asyncio.to_thread(_packages_stamp)
+    if _apt_cache["stamp"] == stamp and "upgrades" in _apt_cache["data"]:
         return _apt_cache["data"]["upgrades"]
-    sim = _run_like_upgrade("apt-get", "-s", "-o", "Debug::NoLocking=1", "--with-new-pkgs", "upgrade")
+    # madmind runs the simulation where os.upgrade runs: out of MADMIN's mount
+    # namespace (PrivateTmp), in which apt ignores Ubuntu's phased updates
+    reply = await host.query("upgrades")
+    if not reply["success"]:
+        raise RuntimeError(f"apt simulation failed: {reply['error'][-300:]}")
+    result = await asyncio.to_thread(parse_upgrades, reply["output"])
+    _apt_cache["stamp"] = stamp
+    _apt_cache["data"] = {"upgrades": result}
+    return result
+
+
+def _packages_stamp() -> tuple:
+    dpkg = os.path.getmtime("/var/lib/dpkg/status") if os.path.exists("/var/lib/dpkg/status") else 0
+    return (_apt_stamp(), dpkg)
+
+
+def parse_upgrades(sim: str) -> list:
+    """The items of section_upgrades from apt's simulation."""
     items: Dict[str, dict] = {}
     for line in sim.splitlines():
         m = _INST_RE.match(line)
@@ -255,17 +250,14 @@ def section_upgrades() -> list:
             if item["security"] else "updates"
         name = item["name"]
         item["reboot"] = name.startswith(("linux-image-", "linux-modules-")) or name in _REBOOT_PACKAGES
-    result = sorted(items.values(), key=lambda i: (i["name"], i["arch"]))
-    _apt_cache["stamp"] = (stamp, dpkg)
-    _apt_cache["data"] = {"upgrades": result}
-    return result
+    return sorted(items.values(), key=lambda i: (i["name"], i["arch"]))
 
 
-def _pending_updates() -> dict:
+async def _pending_updates() -> dict:
     """Counts for the facts, from section_upgrades (same simulation)."""
     try:
-        items = section_upgrades()
-    except (OSError, subprocess.SubprocessError) as e:
+        items = await section_upgrades()
+    except (MadmindError, RuntimeError, OSError, subprocess.SubprocessError) as e:
         logger.warning("Manager inventory: apt simulation failed: %s", e)
         return {}
     return {"pending_updates": sum(1 for i in items if i["all"]),
@@ -317,16 +309,23 @@ def _scheduled_reboot():
     return int(data["USEC"]) // 1_000_000
 
 
-def os_status() -> dict:
-    from .osactions import autoupdate_state, ensure_etc_files, kernel_state, needrestart_state
-    ensure_etc_files()
+async def os_status() -> dict:
+    from .osactions import kernel_state, needrestart_state
+    return {
+        **await needrestart_state(),
+        "kernel_trial": await kernel_state(),
+        **await asyncio.to_thread(_os_files),
+        **await _pending_updates(),
+    }
+
+
+def _os_files() -> dict:
+    from .osactions import autoupdate_state
     kernels = _installed_kernels()
     stamp = _apt_stamp()
     return {
-        **needrestart_state(),
         "autoupdate": autoupdate_state(),
         "reboot_scheduled_at": _scheduled_reboot(),
-        "kernel_trial": kernel_state(),
         "running_kernel": platform.release(),
         "newest_kernel": kernels[-1] if kernels else "",
         "kernels": kernels,
@@ -334,7 +333,6 @@ def os_status() -> dict:
         "reboot_packages": sorted(set(_read("/var/run/reboot-required.pkgs").split())),
         **_automatic_apt(),
         "apt_updated_at": int(stamp) if stamp else None,
-        **_pending_updates(),
     }
 
 
@@ -375,11 +373,13 @@ def section_digest(items: list) -> str:
 
 
 async def collect_section(name: str) -> list:
-    return await asyncio.to_thread(SECTIONS[name])
+    section = SECTIONS[name]
+    return await section() if asyncio.iscoroutinefunction(section) else await asyncio.to_thread(section)
 
 
 async def collect_facts() -> dict:
-    facts = await asyncio.to_thread(_system_facts)
+    from core.system.ssh import ssh_ports
+    facts = await asyncio.to_thread(_system_facts, await ssh_ports())
     try:
         facts["modules"] = await _modules()
     except Exception as e:
@@ -388,7 +388,7 @@ async def collect_facts() -> dict:
     # os_status, sections: protocol revision 1 additions (an older manager
     # ignores unknown facts)
     try:
-        facts["os_status"] = await asyncio.to_thread(os_status)
+        facts["os_status"] = await os_status()
     except Exception as e:
         logger.warning("Manager inventory: OS state not readable: %s", e)
     sections = {}

@@ -1,0 +1,162 @@
+"""The machine through madmind (2.36.0): MADMIN's update, OS packages, reboot
+and support SSH for the manager agent, the ports of sshd."""
+import asyncio
+import hashlib
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from config import get_settings
+from core.madmind import client as madmind
+from core.madmind import host
+from core.manager import identity, inventory, osactions, protocol, sshd, support, update
+from core.manager.commands import CommandContext, CommandError
+from core.system import ssh
+
+CORE = Path(__file__).resolve().parents[2] / "backend" / "core"
+
+
+@pytest.fixture
+def mock(monkeypatch, tmp_path):
+    c = madmind.MockMadmindClient()
+    monkeypatch.setattr(host, "get_client", lambda: c)
+    monkeypatch.setattr(get_settings(), "data_dir", str(tmp_path))
+    monkeypatch.setattr(ssh, "_cache", None)
+    for m in (osactions, update):
+        monkeypatch.setattr(m, "build_info", lambda: {"layout": 1, "release_id": "2.36.0+aaa"})
+    return c
+
+
+def ctx():
+    return CommandContext("0f8fad5b-d9cb-469f-a165-70867728950e", "ann", "manager")
+
+
+def refuse(monkeypatch, mock, code):
+    async def call(method, params=None, timeout=None):
+        raise madmind.MadmindError(code, "no")
+    monkeypatch.setattr(mock, "call", call)
+
+
+def test_ssh_ports(mock, monkeypatch):
+    assert asyncio.run(ssh.ssh_ports()) == []            # no OpenSSH server
+    mock.host_output["sshd"] = "port 2222\nport 22\naddressfamily any\nport 22"
+    assert asyncio.run(ssh.ssh_ports()) == []            # cached
+    monkeypatch.setattr(ssh, "_cache", None)
+    assert asyncio.run(ssh.ssh_ports()) == [22, 2222]
+    monkeypatch.setattr(ssh, "_cache", None)
+    refuse(monkeypatch, mock, "failed")
+    assert asyncio.run(ssh.ssh_ports()) == [22]          # protected anyway
+
+
+def test_update(mock, monkeypatch, tmp_path):
+    from core.manager.client import manager_agent
+    monkeypatch.setattr(manager_agent, "identity", object())
+    seen = {}
+
+    def download(_identity, release_id, sha256, dest, report):
+        Path(dest).parent.mkdir(parents=True)
+        Path(dest).write_bytes(b"release")
+        seen["dest"] = dest
+    monkeypatch.setattr(update, "_download", download)
+    sha = hashlib.sha256(b"release").hexdigest()
+    args = update.UpdateArgs(release_id="2.37.0+bbb", sha256=sha)
+    out = asyncio.run(update._update(args, ctx()))
+    assert out["unit"] == "madmin-update" and out["started"]
+    assert seen["dest"] == str(tmp_path / "downloads" / "2.37.0+bbb.release") and not Path(seen["dest"]).exists()
+    assert mock.host_tasks == [{"action": "update", "release_id": "2.37.0+bbb", "sha256": sha,
+                                "command_id": ctx().cmd_id, "deadline": None}]
+    mock.host["update"] = {"result": "verifying", "release_id": "2.37.0+bbb", "log_tail": "x", "pid": 1}
+    state = asyncio.run(update.update_state())
+    assert state["result"] == "verifying" and "log_tail" not in state and "pid" not in state
+    assert asyncio.run(update.confirm("2.37.0+bbb")) is True
+    with pytest.raises(CommandError) as e:
+        asyncio.run(update._update(args, ctx()))
+    assert e.value.code == protocol.ERR_BUSY
+
+
+def test_upgrade_follows_its_job(mock):
+    mock.host["job"] = {"state": "done", "scope": "security", "changed": 2, "pid": 7}
+    out = asyncio.run(osactions._os_upgrade(osactions.UpgradeArgs(scope="security"), ctx()))
+    assert out["changed"] == 2 and "pid" not in out
+    assert mock.host_tasks == []                         # sent again after a restart: not started twice
+    mock.host["job"] = {"state": "failed", "code": "busy", "detail": "another update is running"}
+    with pytest.raises(CommandError) as e:
+        asyncio.run(osactions._os_upgrade(osactions.UpgradeArgs(scope="all"), ctx()))
+    assert e.value.code == protocol.ERR_BUSY
+
+
+def test_reboot_once(mock, monkeypatch):
+    args = osactions.RebootArgs(delay_minutes=5, reason="new\tkernel  now")
+    out = asyncio.run(osactions._os_reboot(args, ctx()))
+    assert out["delay_minutes"] == 5 and "rebooted" not in out
+    assert mock.host_tasks == [{"action": "reboot", "delay_minutes": 5, "reason": "new kernel now (ann)"}]
+    # the same command again, after the boot
+    assert asyncio.run(osactions._os_reboot(args, ctx()))["rebooted"] is True and len(mock.host_tasks) == 1
+    other = CommandContext("1f8fad5b-d9cb-469f-a165-70867728950e", "ann", "manager")
+    real = mock.call
+
+    async def busy(method, params=None, timeout=None):
+        if method == "host_task":
+            raise madmind.MadmindError("busy", "another update is running")
+        return await real(method, params, timeout)
+    monkeypatch.setattr(mock, "call", busy)
+    for _ in range(2):      # refused: asked again it is tried again
+        with pytest.raises(CommandError) as e:
+            asyncio.run(osactions._os_reboot(args, other))
+        assert e.value.code == protocol.ERR_BUSY
+
+
+def test_services_and_kernel(mock, monkeypatch):
+    mock.host_output["needrestart"] = ("NEEDRESTART-KSTA: 3\nNEEDRESTART-SVC: ssh.service\n"
+                                       "NEEDRESTART-SVC: a;b.service\nNEEDRESTART-UCSTA: 1")
+    assert asyncio.run(osactions.needrestart_state()) == {
+        "kernel_outdated": True, "microcode_outdated": False, "restart_services": ["ssh.service"]}
+    out = asyncio.run(osactions._os_services_restart(
+        osactions.ServicesRestartArgs(services=["ssh.service"]), ctx()))
+    assert out["restarted"] == ["ssh.service"] and out["skipped"] == []
+    mock.host["kernel"] = {"result": "pending", "kernel": "1.2.3-other", "entry": "x"}
+    assert asyncio.run(osactions.kernel_state())["result"] == "pending"
+    assert asyncio.run(osactions.kernel_confirm("1.2.3-other")) is False     # not the one running
+
+
+def test_upgrades_cached(mock, monkeypatch):
+    sim = ("Inst libc6 [2.41-1] (2.41-2 Ubuntu:26.04/resolute-security [amd64])\n"
+           "Inst new-pkg (1.0 Ubuntu:26.04/resolute-updates [all])")
+    monkeypatch.setattr(inventory, "_run_c", lambda *a, **k: "")
+    monkeypatch.setattr(inventory, "_packages_stamp", lambda: (1.0, 2.0))
+    monkeypatch.setattr(inventory, "_apt_cache", {"stamp": None, "data": {}})
+    with pytest.raises(RuntimeError):
+        asyncio.run(inventory.section_upgrades())
+    mock.host_output["upgrades"] = sim
+    items = asyncio.run(inventory.collect_section("upgrades"))
+    assert [(i["name"], i["all"], i["reboot"]) for i in items] == [("libc6", True, True), ("new-pkg", True, False)]
+    mock.host_output.clear()
+    assert asyncio.run(inventory.section_upgrades()) == items
+
+
+def test_support_ssh(mock, monkeypatch, tmp_path):
+    with pytest.raises(RuntimeError):
+        asyncio.run(sshd.grant("inst", datetime.now(timezone.utc)))
+    identity.write_private("ssh_ca.pub", b"ssh-ed25519 AAAA manager\n")
+    end = asyncio.run(support._grant("inst", 30))
+    assert mock.host_tasks == [{"action": "ssh_trust", "ca": "ssh-ed25519 AAAA manager"},
+                               {"action": "ssh_grant", "instance_id": "inst", "expires_at": int(end.timestamp())}]
+    assert support.ssh_grant_active() and end - datetime.now(timezone.utc) < timedelta(minutes=31)
+    asyncio.run(support._revoke_grant())
+    assert mock.host_tasks[-1] == {"action": "ssh_revoke"} and not support.ssh_grant_active()
+    refuse(monkeypatch, mock, "unavailable")
+    with pytest.raises(RuntimeError):
+        asyncio.run(sshd.revoke())
+
+
+def test_core_runs_no_privileged_command():
+    """What is left reads what any user may read (dpkg-query, apt-cache,
+    systemctl is-active, ip route get, journalctl)."""
+    allowed = {"audit/service.py", "firewall/fastpath.py", "firewall/ir_vpn.py", "firewall/natpool.py",
+               "manager/inventory.py", "manager/osactions.py", "network/utils.py", "services/service.py",
+               "system/service.py"}
+    found = {f.relative_to(CORE).as_posix() for f in CORE.rglob("*.py")
+             if re.search(r"subprocess\.(run|Popen|call)|create_subprocess|os\.system", f.read_text())}
+    assert found == allowed

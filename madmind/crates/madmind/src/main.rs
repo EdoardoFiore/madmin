@@ -13,6 +13,7 @@ mod dns;
 mod eval;
 mod events;
 mod firewall;
+mod host;
 mod ipsec;
 mod lifecycle;
 mod monitor;
@@ -51,7 +52,7 @@ usage: madmind serve  [--socket PATH] [--allow-uid UID]... [--allow-gid GID]... 
        madmind fw-compile [FILE]   (IR JSON from FILE or stdin, nft script on stdout)
        madmind fw-boot [--state FILE] [--nft PATH]
                                    (boot copy of the firewall, or the fail-closed table)
-       madmind module-task | panel-task | cron-task
+       madmind module-task | panel-task | cron-task | host-task
                                    (what those calls run in a transient unit: JSON on stdin)
        madmind --version";
 
@@ -97,6 +98,7 @@ fn main() -> ExitCode {
         Some("module-task") => Some(lifecycle::command()),
         Some("panel-task") => Some(panel::command()),
         Some("cron-task") => Some(cron::command()),
+        Some("host-task") => Some(host::command()),
         _ => None,
     };
     if let Some(result) = task {

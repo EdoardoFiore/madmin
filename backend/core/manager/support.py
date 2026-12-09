@@ -167,15 +167,15 @@ def ssh_grant_active() -> bool:
     return exp is not None and exp > datetime.now(timezone.utc)
 
 
-def _grant(instance_id: str, minutes: int) -> datetime:
+async def _grant(instance_id: str, minutes: int) -> datetime:
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=minutes)
-    sshd.grant(instance_id, expires_at)
+    await sshd.grant(instance_id, expires_at)
     ident.write_private("ssh_grant.json", json.dumps({"expires_at": expires_at.isoformat()}).encode())
     return expires_at
 
 
-def _revoke_grant() -> None:
-    sshd.revoke()
+async def _revoke_grant() -> None:
+    await sshd.revoke()
     try:
         os.unlink(os.path.join(ident.manager_dir(), "ssh_grant.json"))
     except FileNotFoundError:
@@ -188,7 +188,7 @@ async def _ssh_grant(args: SshGrantArgs, ctx: CommandContext) -> dict:
     if manager_agent.identity is None:
         raise CommandError("istanza non registrata", protocol.ERR_PRECONDITION)
     try:
-        expires_at = await asyncio.to_thread(_grant, manager_agent.identity.instance_id, args.minutes)
+        expires_at = await _grant(manager_agent.identity.instance_id, args.minutes)
     except RuntimeError as e:
         raise CommandError(str(e))
     from core.events import service as events
@@ -203,7 +203,10 @@ async def _ssh_grant(args: SshGrantArgs, ctx: CommandContext) -> dict:
 
 @command(protocol.CMD_SUPPORT_SSH_REVOKE, timeout=30)
 async def _ssh_revoke(args: CommandArgs, ctx: CommandContext) -> dict:
-    await asyncio.to_thread(_revoke_grant)
+    try:
+        await _revoke_grant()
+    except RuntimeError as e:
+        raise CommandError(str(e))
     return {}
 
 
@@ -249,7 +252,7 @@ async def sweep_once() -> None:
         manager_agent.send_event(protocol.EVENT_SUPPORT_EXPIRED, {"ui": expired})
     exp = await asyncio.to_thread(_grant_state)
     if exp is not None and exp <= datetime.now(timezone.utc):
-        await asyncio.to_thread(_revoke_grant)
+        await _revoke_grant()
         logger.info("Manager support SSH grant expired")
         from core.events import service as events
         events.system("manager.support_expired", "manager support SSH access expired")
@@ -274,5 +277,9 @@ async def cleanup_all() -> None:
         await _delete_support_users()
     except Exception as e:
         logger.warning("Manager support accounts not removed: %s", e)
-    await asyncio.to_thread(_revoke_grant)
-    await asyncio.to_thread(sshd.remove_all)
+    try:
+        await _revoke_grant()
+        await sshd.remove_all()
+    except RuntimeError as e:
+        # an open grant still ends at its expiry-time, checked by sshd
+        logger.error("Manager: sshd setup not removed: %s", e)
