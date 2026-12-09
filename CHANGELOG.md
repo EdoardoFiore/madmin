@@ -8,6 +8,21 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.31.0] - 2026-12-09
+
+Phase 3 closed: the modules write no system file and run no privileged command (the reverse proxy's unit, certificates and preflight are phase 4).
+
+### Changed
+- Activating and deactivating WireGuard (1.12.0), OpenVPN (1.11.0), IPsec (1.9.0), DNS (1.6.0) and DHCP (1.4.0) goes through madmind: new call `module_task` (`module`, `action` = `setup`, `migrate` or `purge`), never a path, a unit or a command from outside. madmind's sandbox is not widened: the work runs in a transient unit (`systemd-run`) that starts the same binary as `madmind module-task`. What a deactivation removes is unchanged (everything of the service, MADMIN's or not). One that could not finish says so in the deactivation's warnings.
+- The one-time takeovers from older releases (wg-quick, swanctl files, old OpenVPN files, isc-dhcp-server) go through `module_task` too, and are tried again at the next start when madmind could not do them.
+
+### Removed
+- IPsec: the "Logs & Diagnostics" card of a tunnel and `GET /api/modules/strongswan/tunnels/{id}/logs` (they read the whole journal as root). Why an initiation failed is still in its answer, and SAs going up and down in Logs > Events.
+- The modules' own `net.ipv4.ip_forward` files under `/etc/sysctl.d` (MADMIN's `99-madmin.conf` sets it) and `modprobe wireguard` (the kernel loads it with the first interface). Files written by earlier versions go when the module is deactivated.
+
+### Tests
+- madmind: each task on a directory of its own with fake commands (package files kept, a symbolic link removed but not its target, only named interfaces taken over, a serving Kea not stopped). Unit: every hook goes through madmind, takeovers once and again after a failure, no command left in the modules but `qrencode` and `dig`. e2e: five modules deactivated with leftovers planted, then activated again.
+
 ## [2.30.1] - 2026-12-09
 
 ### Fixed
