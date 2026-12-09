@@ -86,6 +86,14 @@ async def register_module_chains(
 
 # --- INSTANCES ---
 
+def _instance_read(inst: WgInstance, running: bool, client_count: int) -> WgInstanceRead:
+    """Every field WgInstanceRead declares, from the row (keys and the imported
+    profile are not among them); status is the live one."""
+    values = {name: value for name in WgInstanceRead.model_fields
+              if (value := getattr(inst, name, None)) is not None}
+    return WgInstanceRead(**{**values, "status": "running" if running else "stopped", "client_count": client_count})
+
+
 @router.get("/instances", response_model=List[WgInstanceRead])
 async def list_instances(
     db: AsyncSession = Depends(get_session),
@@ -101,16 +109,7 @@ async def list_instances(
         count = await db.execute(
             select(func.count()).where(WgClient.instance_id == inst.id)
         )
-        response.append(WgInstanceRead(
-            id=inst.id, name=inst.name, port=inst.port, subnet=inst.subnet,
-            interface=inst.interface, public_key=inst.public_key,
-            tunnel_mode=inst.tunnel_mode, routes=inst.routes,
-            dns_servers=inst.dns_servers,
-            default_allowed_ips=inst.default_allowed_ips,
-            firewall_default_policy=inst.firewall_default_policy,
-            status="running" if inst.interface in live else "stopped",
-            client_count=count.scalar() or 0
-        ))
+        response.append(_instance_read(inst, inst.interface in live, count.scalar() or 0))
     return response
 
 
@@ -152,15 +151,7 @@ async def create_instance(
     # Brought up by /start (madmind, wg_apply): nothing on the system yet
     await db.commit()
     
-    return WgInstanceRead(
-        id=instance.id, name=instance.name, port=instance.port,
-        subnet=instance.subnet, interface=instance.interface,
-        public_key=instance.public_key, tunnel_mode=instance.tunnel_mode,
-        routes=instance.routes, dns_servers=instance.dns_servers,
-        default_allowed_ips=instance.default_allowed_ips,
-        firewall_default_policy=instance.firewall_default_policy,
-        status="stopped", client_count=0
-    )
+    return _instance_read(instance, running=False, client_count=0)
 
 
 @router.get("/instances/{instance_id}", response_model=WgInstanceRead)
@@ -179,17 +170,7 @@ async def get_instance(
         select(func.count()).where(WgClient.instance_id == instance.id)
     )
     
-    return WgInstanceRead(
-        id=instance.id, name=instance.name, port=instance.port,
-        subnet=instance.subnet, interface=instance.interface,
-        public_key=instance.public_key, tunnel_mode=instance.tunnel_mode,
-        routes=instance.routes, dns_servers=instance.dns_servers,
-        default_allowed_ips=instance.default_allowed_ips,
-        firewall_default_policy=instance.firewall_default_policy,
-        status="running" if instance.interface in await wgsync.status() else "stopped",
-        endpoint=instance.endpoint,
-        client_count=count.scalar() or 0
-    )
+    return _instance_read(instance, instance.interface in await wgsync.status(), count.scalar() or 0)
 
 
 class WgInstanceUpdate(VpnInstanceValidators):

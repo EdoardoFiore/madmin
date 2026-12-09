@@ -128,3 +128,18 @@ def test_mock_madmind_round_trip():
     from core.madmind.client import MadmindError
     with pytest.raises(MadmindError):
         asyncio.run(m.call("wg_apply", {"interfaces": [{**spec, "private_key": KEY}]}))
+
+
+def test_instance_read_carries_every_field():
+    """Up to 2.31.0 the API left out direction, site_to_site and the upstream
+    fields: a client instance looked like a server, site-to-site always off."""
+    from modules.wireguard.models import WgInstance
+    from modules.wireguard.router import _instance_read
+    inst = WgInstance(id="wg_up", name="up", interface="wg_up", private_key=_seal("wg_private"), public_key=KEY2,
+                      direction="client", upstream_endpoint="vpn.example.com:51820", upstream_status="connected",
+                      site_to_site=True, site_to_site_lans=["10.1.0.0/24"])
+    out = _instance_read(inst, running=True, client_count=2).model_dump()
+    assert out["direction"] == "client" and out["upstream_endpoint"] == "vpn.example.com:51820"
+    assert out["site_to_site"] is True and out["site_to_site_lans"] == ["10.1.0.0/24"]
+    assert out["upstream_status"] == "connected" and out["status"] == "running" and out["client_count"] == 2
+    assert inst.private_key not in str(out)
