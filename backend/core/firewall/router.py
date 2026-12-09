@@ -1075,14 +1075,26 @@ async def commit_state(
     return await commit.state(session)
 
 
+class CommitConfirmRequest(BaseModel):
+    """force: confirm even if the client asking would lose the panel."""
+    model_config = ConfigDict(extra="forbid")
+    force: bool = False
+
+
 @router.post("/commit/confirm")
 async def commit_confirm(
+    request: Request,
+    data: Optional[CommitConfirmRequest] = Body(None),
     current_user: User = Depends(require_permission("firewall.manage")),
 ):
-    """Keep the pending firewall change (it becomes the boot ruleset)."""
+    """Keep the pending firewall change (it becomes the boot ruleset). 409
+    when the client asking could not open the panel again, or that cannot be
+    known: the change stays on trial, `force` confirms it anyway."""
     from . import commit
     try:
-        return await commit.confirm()
+        return await commit.confirm(get_client_ip(request), force=bool(data and data.force))
+    except commit.ConfirmRefused as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except FirewallError as e:
         raise HTTPException(status_code=503, detail=str(e))
 

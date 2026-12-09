@@ -839,7 +839,9 @@
             "loadMore": "Carica altre",
             "empty": "Nessuna versione registrata",
             "diffHint": "rispetto alla versione precedente, in sintassi nft",
-            "parentPruned": "La versione precedente ({number}) non è più conservata: differenze non disponibili."
+            "parentPruned": "La versione precedente ({number}) non è più conservata: differenze non disponibili.",
+            "refusedTitle": "Conferma non eseguita",
+            "force": "Conferma comunque"
         },
         "moreActions": "Altre azioni"
     },

@@ -4,11 +4,13 @@
  * A firewall change that touches how the machine is reached (INPUT, the
  * gateway chains, PREROUTING, address sets) is loaded on trial: madmind rolls
  * it back by itself unless it is confirmed before the deadline. This banner,
- * shown on every page, counts down and offers Confirm / Cancel.
+ * shown on every page, counts down and offers Confirm / Cancel. The backend
+ * refuses (409) a confirmation from a client that could not open the panel
+ * again: the request itself travels on a connection that was already open.
  */
 import { apiGet, apiPost } from './api.js';
 import { t } from './i18n.js';
-import { escapeHtml, showToast, actionAttrs, registerActions } from './utils.js';
+import { escapeHtml, showToast, actionAttrs, registerActions, confirmDialog } from './utils.js';
 
 const IDLE_POLL = 10000;
 const PENDING_POLL = 4000;
@@ -102,12 +104,17 @@ function tick() {
     }
 }
 
-async function act(path, okKey) {
+async function act(path, okKey, body = {}) {
     if (busy) return;
     busy = true;
     render();
+    let refused = null;
     try {
-        await apiPost(path, {});
+        const done = await apiPost(path, body);
+        if (path.endsWith('/confirm') && done?.outcome !== 'confirmed') {
+            // Too late: it went back by itself in the meantime. poll() says so.
+            return;
+        }
         showToast(t(okKey), 'success');
         wasPending = false;
         // A rollback rewrote the rules: show them again
@@ -120,10 +127,15 @@ async function act(path, okKey) {
             await closeDeniedSessions({ title: t('firewall.sessions.afterConfirmTitle') });
         }
     } catch (e) {
-        showToast(e.message, 'error');
+        if (path.endsWith('/confirm') && e.status === 409 && !body.force) refused = e.message;
+        else showToast(e.message, 'error');
     } finally {
         busy = false;
         await poll();
+    }
+    if (refused && await confirmDialog(t('firewall.commit.refusedTitle'), refused, t('firewall.commit.force'),
+                                       'btn-danger', false, '')) {
+        await act(path, okKey, { force: true });
     }
 }
 

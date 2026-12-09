@@ -162,11 +162,15 @@ pub struct SessionsList {
     /// Add each session's verdict under the loaded ruleset.
     #[serde(default)]
     pub verdicts: bool,
+    /// Only the sessions this address opened (2.30.1): whether the panel's
+    /// client could still connect, before its firewall change is confirmed.
+    #[serde(default)]
+    pub src: Option<Ipv4Addr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionsListReply {
-    /// Sessions in the table (IPv4).
+    /// Sessions in the table (IPv4), or of `src` when it was given.
     pub total: u64,
     pub truncated: bool,
     pub sessions: Vec<Session>,

@@ -138,7 +138,7 @@ export async function apiPost(endpoint, data) {
 
     if (!response.ok) {
         const error = await response.json().catch(() => ({ detail: 'Request failed' }));
-        throw new Error(_extractDetail(error));
+        throw Object.assign(new Error(_extractDetail(error)), { status: response.status });
     }
 
     // Handle 204 No Content

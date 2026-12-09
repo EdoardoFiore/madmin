@@ -7,12 +7,13 @@ Two network namespaces hang off the machine on veth pairs:
 wan has no route back to 10.77.1.0/24: a reply from wan reaches lan only
 when the machine NATs it. The servers answer with the client address they see.
 """
+import json
 import subprocess
 import time
 
 import pytest
 
-from madmin_client import login, request, restart_madmin, sh, wait_for, wait_healthy
+from madmin_client import confirm_pending, login, request, restart_madmin, sh, wait_for, wait_healthy
 
 LAN, WAN = "10.77.1.1", "10.77.2.1"
 LAN_HOST, WAN_HOST = "10.77.1.2", "10.77.2.2"
@@ -603,3 +604,90 @@ def test_firewall_activity_history(token):
     for r in rows:
         assert set(r) == {"timestamp", "sessions", "sessions_max", "logged", "blocked"}, r
     assert request("GET", "/api/system/firewall/history?hours=48", token=token)[0] == 422
+
+
+# One kept-alive connection to the panel from the lan namespace: each line
+# read is a request ("METHOD path body"), each answer a line (status + body).
+PANEL_CLIENT = """
+import http.client, json, ssl, sys
+c = http.client.HTTPSConnection(sys.argv[1], 7443, context=ssl._create_unverified_context(), timeout=15)
+c.connect()
+c.auto_open = 0   # never a second connection
+print("up", flush=True)
+for line in sys.stdin:
+    method, path, body = line.rstrip("\\n").split(" ", 2)
+    c.request(method, path, body=body or None,
+              headers={"Authorization": "Bearer " + sys.argv[2], "Content-Type": "application/json"})
+    r = c.getresponse()
+    print(json.dumps([r.status, json.loads(r.read() or b"null")]), flush=True)
+"""
+
+
+def test_confirm_refused_to_a_client_that_would_be_locked_out(token):
+    """2.30.1: the rule opening the panel is turned off; the browser's open
+    connection still passes (ESTABLISHED), but its confirmation is refused:
+    from there the panel could not be opened again."""
+    panel = f"https://{LAN}:7443/api/health"
+    comment = "e2e-panel-lan"
+
+    def rule_id():
+        # looked up every time: a rollback writes the rules back with new ids
+        status, rules = request("GET", "/api/firewall/rules?chain=INPUT", token=token)
+        assert status == 200, rules
+        return next((r["id"] for r in rules if r["comment"] == comment), None)
+
+    def opens():
+        return sh("ip", "netns", "exec", "lan", "curl", "-sk", "--max-time", "3", panel, check=False).returncode == 0
+
+    def close_panel():
+        status, out = request("PATCH", f"/api/firewall/rules/{rule_id()}", {"enabled": False}, token=token)
+        assert status == 200, out
+
+    # the default rule opens the panel on the WAN only
+    add_rule(token, table_name="filter", chain="INPUT", action="ACCEPT", protocol="tcp", port="7443",
+             in_interface="e2elan", comment=comment)
+    confirm_pending()
+    assert opens(), "the panel answers the lan client before the change"
+    client = subprocess.Popen(["sudo", "-n", "ip", "netns", "exec", "lan", "python3", "-c", PANEL_CLIENT, LAN, token],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def ask(method, path, body=""):
+        client.stdin.write(f"{method} {path} {body}\n")
+        client.stdin.flush()
+        line = client.stdout.readline()
+        assert line, "the client lost its connection"
+        return json.loads(line)
+
+    try:
+        assert client.stdout.readline().strip() == "up"
+        assert ask("GET", "/api/firewall/commit")[0] == 200
+
+        # a change that leaves the panel open is confirmed as before
+        other = add_rule(token, table_name="filter", chain="INPUT", action="ACCEPT", protocol="tcp", port="18085")
+        status, out = ask("POST", "/api/firewall/commit/confirm", "{}")
+        assert status == 200 and out["outcome"] == "confirmed", out
+        delete_rule(token, other)
+        confirm_pending()
+
+        close_panel()
+        assert not opens(), "a new connection is dropped"
+        status, out = ask("POST", "/api/firewall/commit/confirm", "{}")
+        assert status == 409 and LAN_HOST in out["detail"], out
+        status, state = ask("GET", "/api/firewall/commit")
+        assert status == 200 and state["pending"], "still on trial: " + str(state)
+        status, out = request("POST", "/api/firewall/commit/rollback", token=token)
+        assert status == 200 and out["outcome"] == "rolled_back", out
+        assert opens(), "back after the rollback"
+
+        # asked for explicitly, it is confirmed
+        close_panel()
+        status, out = ask("POST", "/api/firewall/commit/confirm", '{"force": true}')
+        assert status == 200 and out["outcome"] == "confirmed", out
+        assert not opens()
+    finally:
+        client.stdin.close()   # its loop ends
+        client.wait(timeout=20)
+        left = rule_id()
+        if left:
+            delete_rule(token, {"id": left})
+        confirm_pending()

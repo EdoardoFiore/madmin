@@ -15,12 +15,17 @@ The database follows madmind, never the other way round:
   last confirmed version is written back to the database, the pending ones
   are marked rolled_back and a "rollback" version records the return.
 
+A confirmation is refused (ConfirmRefused) when the client asking for it
+could not open the panel again: its request travels on a connection the
+ESTABLISHED rule keeps accepting, so arriving proves nothing (2.30.1).
+
 Until the database knows, no ruleset built from it may be loaded (guard()):
 it would make the unconfirmed change the confirmed one. A watcher settles
 the database within seconds; at startup recover() does so before the first
 apply.
 """
 import asyncio
+import ipaddress
 import json
 import logging
 from datetime import datetime, timezone
@@ -194,7 +199,60 @@ async def recover(session) -> Optional[str]:
 
 # --- Requests -----------------------------------------------------------------
 
-async def confirm() -> dict:
+class ConfirmRefused(Exception):
+    """The client asking would lose the panel, or might: `uncertain`."""
+
+    def __init__(self, message: str, uncertain: bool):
+        super().__init__(message)
+        self.uncertain = uncertain
+
+
+def panel_verdict(sessions: list, port: int) -> str:
+    """allowed | denied | uncertain: whether the client these sessions belong
+    to could connect to the panel again, from madmind's verdict on each of
+    its connections to the panel's port. One address of the machine that
+    still answers is enough. The port is read on the reply side, where a
+    port forward has already been undone."""
+    found = {((s.get("verdict") or {}).get("decision") or "uncertain") for s in sessions
+             if s.get("proto") == 6 and (s.get("reply") or {}).get("sport") == port}
+    if "allowed" in found:
+        return "allowed"
+    if found == {"denied"}:
+        return "denied"
+    return "uncertain"
+
+
+async def _check_client(client_ip: str) -> None:
+    """Raise ConfirmRefused unless `client_ip` can open a new connection to
+    the panel under the loaded (pending) ruleset."""
+    from core.madmind import MadmindError, get_client
+    from core.settings.service import network_service
+    try:
+        ip = ipaddress.IPv4Address(client_ip)
+    except ValueError:
+        return   # IPv6 is not filtered by MADMIN
+    if ip.is_loopback:
+        return   # always accepted by the built-in rule (manager tunnel, local tools)
+    try:
+        reply = await get_client().call("sessions_list", {"src": str(ip), "verdicts": True, "limit": 10000},
+                                        timeout=30.0)
+        verdict = panel_verdict(reply.get("sessions") or [], await network_service._get_current_port())
+    except (MadmindError, OSError) as e:
+        logger.warning(f"Commit: access of {ip} to the panel not checked: {e}")
+        verdict = "uncertain"
+    if verdict == "denied":
+        raise ConfirmRefused(
+            f"Con questa modifica {ip} non può più aprire il pannello: funziona ancora solo perché la "
+            "connessione era già aperta. Confermando rischi di perdere l'accesso.", uncertain=False)
+    if verdict == "uncertain":
+        raise ConfirmRefused(
+            f"Non è possibile stabilire se {ip} potrà ancora aprire il pannello con questa modifica. "
+            "Prima di confermare prova ad aprirlo da una finestra in incognito.", uncertain=True)
+
+
+async def confirm(client_ip: Optional[str] = None, force: bool = False) -> dict:
+    """Keep the pending change. With `client_ip`, only if that client could
+    still connect to the panel (ConfirmRefused otherwise), unless `force`."""
     global _awaiting
     from core.database import async_session_maker
     from core.madmind import MadmindError, get_client
@@ -202,6 +260,8 @@ async def confirm() -> dict:
     from .naming import FirewallError
     async with resource_lock("firewall:apply"):
         try:
+            if client_ip and not force and (await madmind_status()).get("pending_until"):
+                await _check_client(client_ip)
             reply = await get_client().call("firewall_confirm", timeout=60.0)
         except MadmindError as e:
             raise FirewallError(f"nftables: {e.message}")
@@ -210,7 +270,7 @@ async def confirm() -> dict:
             count = await versions.resolve_pending("confirmed")
             from core.events import service as events
             events.user("firewall.confirmed", f"firewall change confirmed ({count} version(s))",
-                        data={"versions": count})
+                        data={"versions": count, "forced": force})
             return {"outcome": "confirmed", "versions": count}
         # Nothing pending in madmind any more: settle with what happened
         async with async_session_maker() as session:

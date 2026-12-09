@@ -839,7 +839,9 @@
             "loadMore": "Load more",
             "empty": "No versions recorded",
             "diffHint": "against the previous version, in nft syntax",
-            "parentPruned": "The previous version ({number}) is no longer kept: no changes to show."
+            "parentPruned": "The previous version ({number}) is no longer kept: no changes to show.",
+            "refusedTitle": "Not confirmed",
+            "force": "Confirm anyway"
         },
         "moreActions": "More actions"
     },

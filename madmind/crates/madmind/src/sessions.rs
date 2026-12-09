@@ -59,9 +59,17 @@ async fn delete(keys: Vec<SessionKey>) -> Result<(u64, u64), SessError> {
         .map_err(|e| SessError::Failed(format!("conntrack delete: {e}")))
 }
 
+/// The sessions `src` opened; all of them without it.
+fn opened_by(src: Option<Ipv4Addr>, mut sessions: Vec<Session>) -> Vec<Session> {
+    if let Some(src) = src {
+        sessions.retain(|s| s.orig.src == src);
+    }
+    sessions
+}
+
 pub async fn list(req: SessionsList, ruleset: Option<Ruleset>) -> Result<SessionsListReply, SessError> {
     let limit = req.limit.unwrap_or(LIST_DEFAULT).min(LIST_MAX) as usize;
-    let mut sessions = dump().await?;
+    let mut sessions = opened_by(req.src, dump().await?);
     let total = sessions.len() as u64;
     let truncated = sessions.len() > limit;
     sessions.truncate(limit);
@@ -209,6 +217,14 @@ mod tests {
         assert_eq!(keys.iter().map(|k| k.id).collect::<Vec<_>>(), vec![2]);
         assert_eq!(reply.samples.len(), 1);
         assert!(reply.samples[0].verdict.as_ref().is_some_and(|v| v.decision == Decision::Denied));
+    }
+
+    #[test]
+    fn opened_by_one_address() {
+        let table = || vec![tcp(1, [10, 0, 0, 5], 22), tcp(2, [10, 0, 0, 6], 7443), tcp(3, [10, 0, 0, 5], 7443)];
+        let ids = |v: Vec<Session>| v.iter().map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(ids(opened_by(Some(Ipv4Addr::new(10, 0, 0, 5)), table())), vec![1, 3]);
+        assert_eq!(ids(opened_by(None, table())), vec![1, 2, 3]);
     }
 
     #[test]

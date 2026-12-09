@@ -119,6 +119,90 @@ def test_mock_pending_rollback_and_timeout():
     assert status["last_commit"] == {"outcome": "rolled_back", "reason": "timeout", "at": status["last_commit"]["at"]}
 
 
+def _sess(decision, sport=7443, dport=7443, proto=6):
+    return {"proto": proto, "orig": {"dport": dport}, "reply": {"sport": sport}, "verdict": {"decision": decision}}
+
+
+@pytest.mark.parametrize("sessions,expected", [
+    ([_sess("denied")], "denied"),
+    ([_sess("allowed")], "allowed"),
+    ([_sess("uncertain")], "uncertain"),
+    ([], "uncertain"),
+    # another service of the machine still open says nothing about the panel
+    ([_sess("allowed", sport=22, dport=22), _sess("denied")], "denied"),
+    ([_sess("allowed", sport=22, dport=22)], "uncertain"),
+    # the panel behind a port forward: the port on the reply side counts
+    ([_sess("denied", dport=8443)], "denied"),
+    # one address of the machine still answers
+    ([_sess("denied"), _sess("allowed")], "allowed"),
+    ([_sess("denied"), _sess("uncertain")], "uncertain"),
+])
+def test_panel_verdict(sessions, expected):
+    assert commit.panel_verdict(sessions, 7443) == expected
+
+
+class _Daemon(MockMadmindClient):
+    def __init__(self, sessions):
+        super().__init__()
+        self.sessions, self.asked = sessions, []
+
+    async def call(self, method, params=None, timeout=10.0):
+        if method == "sessions_list":
+            self.asked.append(params["src"])
+            return {"total": len(self.sessions), "truncated": False, "sessions": self.sessions}
+        return await super().call(method, params, timeout)
+
+
+def _trial(monkeypatch, sessions):
+    """A change on trial, the panel on 7443, the database left out."""
+    from core import madmind
+    from core.events import service as events
+    from core.settings.service import network_service
+    from core.versions import service as versions
+    daemon = _Daemon(sessions)
+
+    async def port():
+        return 7443
+
+    async def resolved(outcome):
+        return 1
+
+    monkeypatch.setattr(madmind, "get_client", lambda: daemon)
+    monkeypatch.setattr(network_service, "_get_current_port", port)
+    monkeypatch.setattr(versions, "resolve_pending", resolved)
+    monkeypatch.setattr(events, "user", lambda *a, **k: None)
+    monkeypatch.setattr(commit, "_awaiting", True)
+    asyncio.run(daemon.call("firewall_apply_pending", {"ruleset": ruleset(), "confirm_timeout": 60}))
+    return daemon
+
+
+def test_confirm_refused_when_the_client_would_lose_the_panel(monkeypatch):
+    """2.30.1: the request arrives on a connection that was already open."""
+    daemon = _trial(monkeypatch, [_sess("denied")])
+    with pytest.raises(commit.ConfirmRefused) as e:
+        asyncio.run(commit.confirm("192.0.2.10"))
+    assert not e.value.uncertain and daemon.asked == ["192.0.2.10"]
+    assert daemon.pending_until is not None, "still on trial"
+    assert asyncio.run(commit.confirm("192.0.2.10", force=True))["outcome"] == "confirmed"
+    assert daemon.pending_until is None
+
+
+def test_confirm_warns_when_access_is_unknown(monkeypatch):
+    daemon = _trial(monkeypatch, [])
+    with pytest.raises(commit.ConfirmRefused) as e:
+        asyncio.run(commit.confirm("192.0.2.10"))
+    assert e.value.uncertain and daemon.pending_until is not None
+
+
+@pytest.mark.parametrize("client,sessions", [
+    ("192.0.2.10", [_sess("allowed")]), ("127.0.0.1", []), ("2001:db8::1", []), (None, []),
+])
+def test_confirm_goes_through(monkeypatch, client, sessions):
+    daemon = _trial(monkeypatch, sessions)
+    assert asyncio.run(commit.confirm(client))["outcome"] == "confirmed"
+    assert daemon.pending_until is None
+
+
 def test_guard_without_trial_is_noop(monkeypatch):
     monkeypatch.setattr(commit, "_awaiting", False)
     asyncio.run(commit.guard())
