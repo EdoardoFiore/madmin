@@ -822,6 +822,7 @@ mod tests {
             checkconf: script(dir, "checkconf", check),
             checkzone: script(dir, "checkzone", check),
             tmp,
+            net: dir.join("net"),
         }
     }
 

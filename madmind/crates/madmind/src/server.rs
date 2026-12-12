@@ -670,6 +670,7 @@ mod tests {
                     checkconf: dir.path().join("no-checkconf"),
                     checkzone: dir.path().join("no-checkzone"),
                     tmp: dir.path().to_path_buf(),
+                    net: dir.path().join("net"),
                 },
             )),
             dhcp: Arc::new(Dhcp::new(

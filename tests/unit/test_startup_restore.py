@@ -123,7 +123,7 @@ def test_dns_missing_interface_never_listens_everywhere(dns_madmind):
 
 def test_dns_madmind_failure_is_logged(dns_madmind, monkeypatch, caplog):
     async def refuse(method, params=None, timeout=None):
-        raise MadmindError("madmind is not running")
+        raise MadmindError("unavailable", "madmind is not running")
 
     monkeypatch.setattr(dns_madmind, "call", refuse)
     with caplog.at_level(logging.ERROR, logger="hook_on_startup"):
@@ -197,7 +197,7 @@ def test_wireguard_madmind_failure_is_logged(wg_madmind, monkeypatch, caplog):
     from modules.wireguard.models import WgInstance
 
     async def refuse(method, params=None, timeout=None):
-        raise MadmindError("madmind is not running")
+        raise MadmindError("unavailable", "madmind is not running")
 
     monkeypatch.setattr(wg_madmind, "call", refuse)
     rows = _wg_rows()

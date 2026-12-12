@@ -100,7 +100,7 @@ mod tests {
         let a = |x| Ipv4Addr::new(10, 0, 0, x);
         let found = [(2, a(1)), (3, a(2)), (2, a(3)), (3, a(2))];
         assert_eq!(pick(&[3, 2], &found), vec![a(2), a(1), a(3)]);
-        assert_eq!(pick(&[9], &found), vec![]);
+        assert!(pick(&[9], &found).is_empty());
     }
 
     #[test]
