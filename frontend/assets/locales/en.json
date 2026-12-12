@@ -1237,10 +1237,10 @@
         "retentionDays": "{days} days",
         "retentionForever": "Forever",
         "applyRetention": "Apply retention policy and delete older backups?",
-        "refreshDescription": "Reloads the MADMIN service to apply module activation/deactivation and firewall priorities. Takes a few seconds.",
-        "refreshConfirm": "Refresh MADMIN? The panel will be unreachable for a few seconds, then the page will reload by itself.",
-        "refreshDone": "Refreshing. The page will reload in 5 seconds...",
-        "refreshing": "Refreshing...",
+        "refreshDescription": "Reloads the MADMIN service to apply module activation/deactivation and firewall priorities. Takes a few seconds. From the arrow next to it: reboot of the whole machine.",
+        "refreshConfirm": "Reload MADMIN? The panel will be unreachable for a few seconds, then the page will reload by itself.",
+        "refreshDone": "Reloading. The page will reload in 5 seconds...",
+        "refreshing": "Reloading...",
         "refreshRequired": "Refresh MADMIN to make the change effective.",
         "goToRefresh": "Go to Refresh MADMIN",
         "regenerateCert": "Regenerate Certificate",
@@ -1280,7 +1280,7 @@
         "automatic": "Automatic",
         "retentionUnlimited": "0 = unlimited",
         "systemManagement": "System Management",
-        "refreshMadmin": "Refresh MADMIN",
+        "refreshMadmin": "Reload MADMIN",
         "insufficientPerms": "Insufficient permissions",
         "restoreConfig": "Restore Configuration",
         "uploadFile": "Upload file",
@@ -1371,7 +1371,7 @@
         "colorReset": "Color reset to default",
         "lastBackupStatus": "Last backup: {date} - {status}",
         "noBackupRun": "No backup run",
-        "refreshError": "Refresh error: {error}",
+        "refreshError": "Reload error: {error}",
         "backupInProgress": "Backup...",
         "portChangeMsg": "You are about to move the panel to port <strong>{port}</strong>.",
         "portFwCloneTitle": "Firewall rules opening port {old}: they will be copied for port {port}",
@@ -1427,7 +1427,9 @@
         "syslogSaved": "Syslog settings saved",
         "syslogTest": "Send test",
         "syslogTestSent": "Test message sent to the syslog server",
-        "syslogTestError": "Syslog send error: {error}"
+        "syslogTestError": "Syslog send error: {error}",
+        "moreSystemActions": "More system actions",
+        "rebootHost": "Reboot firewall"
     },
     "time": {
         "now": "Now",
@@ -1441,5 +1443,24 @@
         "good": "Good",
         "strong": "Strong",
         "strengthLabel": "Password strength"
+    },
+    "reboot": {
+        "title": "Reboot firewall",
+        "message": "Reboots the whole machine. A newer installed kernel boots on trial: if the machine is not healthy again within 15 minutes it reboots by itself into the previous kernel.",
+        "warning": "During the reboot traffic, VPNs and the panel stop for a few minutes.",
+        "confirm": "Reboot now",
+        "started": "Reboot started: the panel will be reachable again in a few minutes.",
+        "banner": {
+            "title": "Reboot needed.",
+            "kernel": "Kernel {kernel} is installed and is used after the reboot",
+            "packages": "installed updates that need a reboot: {packages}",
+            "scheduled": "Reboot scheduled: {at}",
+            "later": "Later"
+        }
+    },
+    "reauth": {
+        "password": "Password",
+        "otp": "2FA code",
+        "hint": "This action needs you to confirm your identity."
     }
 }

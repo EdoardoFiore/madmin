@@ -8,6 +8,20 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.42.0] - 2026-12-12
+
+Reboot of the machine from the panel.
+
+### Added
+- Settings > System management: the yellow button is now **Reload MADMIN** (restarts the service only, as before). The arrow next to it opens the red **Riavvia firewall**: a reboot of the whole machine through madmind, confirmed with the password and, for users with 2FA, the code (`POST /api/system/reboot`, `services.manage`). A wrong confirmation is counted by the login rate limiter and never logs the user out.
+- **Riavvio necessario** banner on every page (`GET /api/system/host`): installed packages that ask for a reboot, a kernel newer than the running one, a reboot already scheduled. "Riavvia firewall" for who may; "Più tardi" hides it until the next login or a new reason.
+- A kernel booted on trial is confirmed by MADMIN itself on an instance without a manager: madmind answering, the physical interfaces that were up before the reboot up again, for 5 minutes. Before, only the manager confirmed it, so a reboot of a standalone instance always went back to the previous kernel after 15 minutes. An instance with a manager still waits for the manager.
+- `core/auth/reauth.py`: the confirmation of a sensitive action (password, 2FA code), for the reboot and, next, the manager's support consent, connection mode and restore. `reauthDialog` in `utils.js`.
+
+### Tests
+- Unit: reboot records the interfaces and is refused while an update or a restore runs; local kernel confirmation (confirmed, left to the manager, not confirmed with an interface down); re-authentication (password, 2FA required, code not replayed).
+- e2e: the reboot is refused without the right password; `/api/system/host` answers.
+
 ## [2.41.0] - 2026-12-12
 
 Reverse proxy 1.9.0: the custom configuration of a host is checked against a list of allowed directives (issue #4).

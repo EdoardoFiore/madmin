@@ -10,6 +10,7 @@ import { showToast, loadingSpinner, watchTablerComponents, escapeHtml, actionAtt
 import { init as i18nInit, t, getLang, detectLang, translateDOM, loadModuleTranslations } from './i18n.js';
 import { openProfileModal } from './profile.js';
 import { startCommitBanner } from './commit-banner.js';
+import { startRebootBanner } from './reboot-banner.js';
 
 registerActions({ reloadPage: () => location.reload() });
 
@@ -97,6 +98,8 @@ async function init() {
     if (hasPermission('firewall.view')) {
         startCommitBanner({ canManage: hasPermission('firewall.manage') });
     }
+    // Reboot needed after the nightly security updates: banner on every page
+    startRebootBanner({ canManage: hasPermission('services.manage'), otp: !!currentUser?.totp_enabled });
 
     // Handle initial route
     handleRoute();

@@ -1237,10 +1237,10 @@
         "retentionDays": "{days} giorni",
         "retentionForever": "Per sempre",
         "applyRetention": "Applicare la policy di retention ed eliminare i backup più vecchi?",
-        "refreshDescription": "Ricarica il servizio MADMIN per applicare attivazione/disattivazione dei moduli e priorità firewall. Richiede pochi secondi.",
-        "refreshConfirm": "Eseguire il Refresh di MADMIN? Il pannello resterà irraggiungibile per qualche secondo, poi la pagina si ricaricherà da sola.",
-        "refreshDone": "Refresh in corso. La pagina si ricaricherà tra 5 secondi...",
-        "refreshing": "Refresh...",
+        "refreshDescription": "Ricarica il servizio MADMIN per applicare attivazione/disattivazione dei moduli e priorità firewall. Richiede pochi secondi. Dalla freccia accanto: riavvio dell'intera macchina.",
+        "refreshConfirm": "Eseguire il reload di MADMIN? Il pannello resterà irraggiungibile per qualche secondo, poi la pagina si ricaricherà da sola.",
+        "refreshDone": "Reload in corso. La pagina si ricaricherà tra 5 secondi...",
+        "refreshing": "Reload...",
         "refreshRequired": "Esegui il Refresh MADMIN per rendere effettiva la modifica.",
         "goToRefresh": "Vai a Refresh MADMIN",
         "regenerateCert": "Rigenera Certificato",
@@ -1280,7 +1280,7 @@
         "automatic": "Automatico",
         "retentionUnlimited": "0 = illimitato",
         "systemManagement": "Gestione Sistema",
-        "refreshMadmin": "Refresh MADMIN",
+        "refreshMadmin": "Reload MADMIN",
         "insufficientPerms": "Permessi insufficienti",
         "restoreConfig": "Ripristina Configurazione",
         "uploadFile": "Carica file",
@@ -1371,7 +1371,7 @@
         "colorReset": "Colore ripristinato al predefinito",
         "lastBackupStatus": "Ultimo backup: {date} - {status}",
         "noBackupRun": "Nessun backup eseguito",
-        "refreshError": "Errore refresh: {error}",
+        "refreshError": "Errore reload: {error}",
         "backupInProgress": "Backup...",
         "portChangeMsg": "Stai per spostare il pannello alla porta <strong>{port}</strong>.",
         "portFwCloneTitle": "Regole firewall che aprono la porta {old}: verranno copiate per la porta {port}",
@@ -1427,7 +1427,9 @@
         "syslogSaved": "Impostazioni syslog salvate",
         "syslogTest": "Invia test",
         "syslogTestSent": "Messaggio di test inviato al server syslog",
-        "syslogTestError": "Errore invio syslog: {error}"
+        "syslogTestError": "Errore invio syslog: {error}",
+        "moreSystemActions": "Altre azioni di sistema",
+        "rebootHost": "Riavvia firewall"
     },
     "time": {
         "now": "Adesso",
@@ -1441,5 +1443,24 @@
         "good": "Buona",
         "strong": "Robusta",
         "strengthLabel": "Robustezza password"
+    },
+    "reboot": {
+        "title": "Riavvia firewall",
+        "message": "Riavvia l'intera macchina. Se è installato un kernel più recente parte in prova: se la macchina non torna in salute entro 15 minuti si riavvia da sola con il kernel precedente.",
+        "warning": "Durante il riavvio il traffico, le VPN e il pannello si interrompono per qualche minuto.",
+        "confirm": "Riavvia ora",
+        "started": "Riavvio avviato: il pannello tornerà raggiungibile tra qualche minuto.",
+        "banner": {
+            "title": "Riavvio necessario.",
+            "kernel": "Il kernel {kernel} è installato e si usa dopo il riavvio",
+            "packages": "aggiornamenti installati che chiedono il riavvio: {packages}",
+            "scheduled": "Riavvio pianificato: {at}",
+            "later": "Più tardi"
+        }
+    },
+    "reauth": {
+        "password": "Password",
+        "otp": "Codice 2FA",
+        "hint": "Per questa azione serve confermare la tua identità."
     }
 }

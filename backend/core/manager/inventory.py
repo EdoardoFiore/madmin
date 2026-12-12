@@ -319,6 +319,26 @@ async def os_status() -> dict:
     }
 
 
+def _reboot_files() -> dict:
+    kernels = _installed_kernels()
+    running = platform.release()
+    newest = kernels[-1] if kernels else ""
+    return {
+        "reboot_required": os.path.exists("/var/run/reboot-required"),
+        "reboot_packages": sorted(set(_read("/var/run/reboot-required.pkgs").split())),
+        "running_kernel": running,
+        "newest_kernel": newest,
+        "kernel_newer": bool(newest) and _kernel_key(newest) > _kernel_key(running),
+        "reboot_scheduled_at": _scheduled_reboot(),
+    }
+
+
+async def reboot_status() -> dict:
+    """What the panel's reboot banner shows: files only, cheap enough to poll."""
+    from .osactions import kernel_state
+    return {**await asyncio.to_thread(_reboot_files), "kernel_trial": await kernel_state()}
+
+
 def _os_files() -> dict:
     from .osactions import autoupdate_state
     kernels = _installed_kernels()

@@ -4,7 +4,8 @@
 
 import { apiGet, apiPatch, apiPost, apiDelete } from '../api.js';
 import { showToast, escapeHtml, inputDialog, confirmDialog } from '../utils.js';
-import { checkPermission, applyTheme, getCurrentTheme } from '../app.js';
+import { checkPermission, applyTheme, getCurrentTheme, getUser } from '../app.js';
+import { rebootHost } from '../reboot.js';
 import { t, init as i18nInit, getLang } from '../i18n.js';
 import { actionAttrs, registerActions } from '../utils.js';
 
@@ -589,9 +590,19 @@ export async function render(container, params = []) {
                             </div>
                             <div class="col-md-4 text-end">
                                 ${canManageServices ? `
-                                <button class="btn btn-warning" id="btn-restart-madmin">
-                                    <i class="ti ti-refresh me-1"></i>${t('settings.refreshMadmin')}
-                                </button>
+                                <div class="btn-group">
+                                    <button class="btn btn-warning" id="btn-restart-madmin">
+                                        <i class="ti ti-refresh me-1"></i>${t('settings.refreshMadmin')}
+                                    </button>
+                                    <button type="button" class="btn btn-warning dropdown-toggle dropdown-toggle-split"
+                                            data-bs-toggle="dropdown" aria-expanded="false"
+                                            aria-label="${escapeHtml(t('settings.moreSystemActions'))}"></button>
+                                    <div class="dropdown-menu dropdown-menu-end">
+                                        <button type="button" class="dropdown-item text-danger" id="btn-reboot-host">
+                                            <i class="ti ti-power me-2"></i>${t('settings.rebootHost')}
+                                        </button>
+                                    </div>
+                                </div>
                                 ` : `<span class="text-muted">${t('settings.insufficientPerms')}</span>`}
                             </div>
                         </div>
@@ -1230,6 +1241,11 @@ function setupEventListeners() {
             btn.disabled = false;
         }
     });
+
+    // Riavvia firewall: reboots the whole machine, behind the dropdown and
+    // confirmed with the password (and the 2FA code)
+    document.getElementById('btn-reboot-host')?.addEventListener('click',
+        () => rebootHost({ otp: !!getUser()?.totp_enabled }));
 
     // Backup Locale - exports and saves on server
     document.getElementById('backup-local-btn')?.addEventListener('click', async () => {

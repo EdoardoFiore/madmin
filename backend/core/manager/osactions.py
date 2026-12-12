@@ -108,6 +108,112 @@ def _prune_markers(days: int = 30) -> None:
             pass
 
 
+# --- Reboot (os.reboot from the manager, "Riavvia firewall" in the panel) ---
+
+# Physical interfaces up when the reboot was asked: a new kernel whose driver
+# does not bring one of them back is not confirmed (local_kernel_confirm)
+REBOOT_INTERFACES = "reboot-interfaces.json"
+KERNEL_CONFIRM_AFTER = 300
+_CONFIRM_POLL = 30
+
+
+def physical_up() -> List[str]:
+    """Physical network interfaces (with a device) that are up now."""
+    names = []
+    try:
+        entries = sorted(os.listdir("/sys/class/net"))
+    except OSError:
+        return names
+    for name in entries:
+        base = os.path.join("/sys/class/net", name)
+        if not os.path.exists(os.path.join(base, "device")):
+            continue
+        try:
+            with open(os.path.join(base, "operstate")) as f:
+                if f.read().strip() == "up":
+                    names.append(name)
+        except OSError:
+            pass
+    return names
+
+
+async def check_reboot() -> None:
+    """CommandError (precondition) when a reboot cannot start now."""
+    _require_updater()
+    busy = await _busy()
+    if busy:
+        raise CommandError(busy, protocol.ERR_PRECONDITION)
+
+
+async def reboot(delay_minutes: int, reason: str) -> dict:
+    """Reboot through madmind, the newest kernel on trial. Raises CommandError
+    (precondition: an update or a restore is running; busy: another job)."""
+    await check_reboot()
+    # One printable line: it ends up in the wall message
+    text = "".join(c for c in " ".join(reason.split()) if c.isprintable())[:400]
+    try:
+        from . import identity as ident
+        ident.write_private(REBOOT_INTERFACES, json.dumps(await asyncio.to_thread(physical_up)).encode())
+    except OSError as e:
+        logger.warning("Interfaces before the reboot not recorded: %s", e)
+    return await host_task("riavvio rifiutato", "reboot", delay_minutes=delay_minutes, reason=text)
+
+
+def _managed() -> bool:
+    """Connected to a manager, which confirms a kernel on trial itself."""
+    from . import identity as ident
+    try:
+        identity = ident.load_identity()
+    except Exception:
+        return False
+    return identity is not None and not identity.revoked
+
+
+def _interfaces_back() -> bool:
+    from . import identity as ident
+    raw = ident.read_file(REBOOT_INTERFACES)
+    try:
+        before = set(json.loads(raw)) if raw else set()
+    except (ValueError, TypeError):
+        before = set()
+    return before <= set(physical_up())
+
+
+async def local_kernel_confirm() -> None:
+    """A kernel on trial on an instance without a manager: confirmed here once
+    MADMIN and madmind stay healthy and the physical interfaces that were up
+    before the reboot are up again, for KERNEL_CONFIRM_AFTER seconds.
+    Otherwise madmin-boot-check reboots into the previous kernel (15 minutes)."""
+    from core.madmind.client import get_client
+    healthy_since = None
+    while True:
+        try:
+            st = kernel_summary((await host.state())["kernel"]) or {}
+        except MadmindError:
+            # madmind not answering yet (early in the boot): try again
+            await asyncio.sleep(_CONFIRM_POLL or 0)
+            continue
+        if st.get("result") != "pending" or st.get("kernel") != os.uname().release:
+            return
+        if _managed():
+            return      # the manager confirms it when the instance reaches it
+        try:
+            await get_client().health()
+            ok = await asyncio.to_thread(_interfaces_back)
+        except MadmindError:
+            ok = False
+        now = time.monotonic()
+        if not ok:
+            healthy_since = None
+        elif healthy_since is None:
+            healthy_since = now
+        elif now - healthy_since >= KERNEL_CONFIRM_AFTER:
+            if await kernel_confirm(st["kernel"]):
+                logger.info("Kernel %s confirmed locally (no manager)", st["kernel"])
+            return
+        await asyncio.sleep(_CONFIRM_POLL)
+
+
 # --- os.refresh ---
 
 @command(protocol.CMD_OS_REFRESH, timeout=900, progress=True)
@@ -187,10 +293,8 @@ async def _os_reboot(args: RebootArgs, ctx: CommandContext) -> dict:
     _prune_markers()
     with open(marker, "w") as f:
         json.dump({"delay_minutes": args.delay_minutes, "at": None, "kernel_trial": None}, f)
-    # One printable line: it ends up in the wall message
-    text = "".join(c for c in " ".join(f"{args.reason} ({ctx.operator})".split()) if c.isprintable())
     try:
-        data = await host_task("riavvio rifiutato", "reboot", delay_minutes=args.delay_minutes, reason=text)
+        data = await reboot(args.delay_minutes, f"{args.reason} ({ctx.operator})")
     except CommandError as e:
         os.unlink(marker)
         raise CommandError(str(e), protocol.ERR_BUSY if e.code == protocol.ERR_BUSY else protocol.ERR_PRECONDITION)

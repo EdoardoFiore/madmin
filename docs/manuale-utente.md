@@ -885,6 +885,15 @@ Le chiavi delle VPN (chiavi WireGuard, PSK IPsec, chiavi e password dei profili 
 
 Inoltra l'audit log a un server syslog (RFC 5424) via UDP, TCP o TLS: host, porta, facility, nome applicazione, quali eventi inoltrare (tutti, solo errori) e se includere le letture. Con TLS si può indicare il certificato CA e la verifica del server. **Invia test** manda un messaggio di prova. Modificare la destinazione richiede i permessi `settings.manage` e `logs.view`.
 
+### Gestione sistema
+
+Richiede il permesso `services.manage`.
+
+- **Reload MADMIN** (giallo): riavvia solo il servizio MADMIN, in pochi secondi. Serve dopo l'attivazione o la disattivazione di un modulo; il traffico non si ferma.
+- **Riavvia firewall** (rosso, nella freccia accanto a Reload MADMIN): riavvia l'intera macchina. Va confermato con la password, e con il codice 2FA se attivo. Traffico, VPN e pannello si fermano per qualche minuto. Se è installato un kernel più recente parte in prova: senza manager MADMIN lo conferma da solo quando la macchina è tornata in salute (servizi attivi, interfacce di rete fisiche di nuovo su) per 5 minuti; altrimenti dopo 15 minuti la macchina si riavvia con il kernel precedente.
+
+Gli aggiornamenti di sicurezza del sistema (kernel compreso) si installano ogni notte e il riavvio non è mai automatico. Quando un aggiornamento richiede il riavvio, ogni pagina mostra il banner **Riavvio necessario** con il motivo e, a chi ha il permesso, il pulsante **Riavvia firewall**. **Più tardi** lo nasconde fino al prossimo accesso.
+
 ---
 
 ## 10. Configurazioni Comuni

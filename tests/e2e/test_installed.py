@@ -184,6 +184,17 @@ def test_api_requires_token():
     assert status == 401
 
 
+def test_reboot_needs_the_password(token):
+    """"Riavvia firewall": a session alone is not enough (never the right
+    password here: the runner must not reboot)."""
+    status, _ = request("POST", "/api/system/reboot", {"password": "Wrong-pass1!"}, token=token)
+    assert status == 403
+    status, _ = request("POST", "/api/system/reboot", {}, token=token)
+    assert status == 422
+    status, host = request("GET", "/api/system/host", token=token)
+    assert status == 200 and "reboot_required" in host and "kernel_newer" in host
+
+
 def test_init_closed_after_install():
     status, _ = request("POST", "/api/auth/init", {"username": "x2", "password": "Another-pass1!"})
     assert status >= 400

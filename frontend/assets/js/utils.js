@@ -432,6 +432,67 @@ export function inputDialog(title, label, placeholder = '', type = 'text') {
 }
 
 /**
+ * Confirmation of a sensitive action with the password (and the 2FA code).
+ * Resolves {password, otp} or null when cancelled. The values never leave
+ * the dialog except in the resolved object.
+ * @param {{title: string, message: string, confirmText?: string, confirmClass?: string, otp?: boolean, html?: boolean}} opts
+ */
+export function reauthDialog({ title, message, confirmText = null, confirmClass = 'btn-danger', otp = false, html = false }) {
+    return new Promise((resolve) => {
+        const modalId = `reauth-modal-${Date.now()}`;
+        const modalHtml = `
+            <div class="modal modal-blur fade" id="${modalId}" tabindex="-1">
+                <div class="modal-dialog">
+                    <div class="modal-content">
+                        <div class="modal-header">
+                            <h5 class="modal-title">${escapeHtml(title)}</h5>
+                            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                        </div>
+                        <form id="${modalId}-form" autocomplete="off">
+                            <div class="modal-body">
+                                <div class="mb-3">${html ? message : escapeHtml(message)}</div>
+                                <div class="mb-3">
+                                    <label class="form-label required" for="${modalId}-password">${escapeHtml(t('reauth.password'))}</label>
+                                    <input type="password" class="form-control" id="${modalId}-password" autocomplete="current-password" required>
+                                </div>
+                                ${otp ? `
+                                <div class="mb-1">
+                                    <label class="form-label required" for="${modalId}-otp">${escapeHtml(t('reauth.otp'))}</label>
+                                    <input type="text" class="form-control" id="${modalId}-otp" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required>
+                                </div>` : ''}
+                                <div class="form-hint">${escapeHtml(t('reauth.hint'))}</div>
+                            </div>
+                            <div class="modal-footer">
+                                <button type="button" class="btn btn-link" data-bs-dismiss="modal">${t('common.cancel')}</button>
+                                <button type="submit" class="btn ${confirmClass}">${escapeHtml(confirmText || t('common.confirm'))}</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            </div>
+        `;
+        document.body.insertAdjacentHTML('beforeend', modalHtml);
+        const modalEl = document.getElementById(modalId);
+        const modal = new bootstrap.Modal(modalEl);
+        const passwordEl = document.getElementById(`${modalId}-password`);
+        const otpEl = document.getElementById(`${modalId}-otp`);
+        let result = null;
+        document.getElementById(`${modalId}-form`).addEventListener('submit', (e) => {
+            e.preventDefault();
+            if (!passwordEl.value || (otpEl && !otpEl.value.trim())) return;
+            result = { password: passwordEl.value, otp: otpEl ? otpEl.value.trim() : null };
+            modal.hide();
+        });
+        modalEl.addEventListener('hidden.bs.modal', () => {
+            resolve(result);
+            modalEl.remove();
+        });
+        modal.show();
+        setTimeout(() => passwordEl.focus(), 300);
+    });
+}
+
+/**
  * Validate IPv4 CIDR notation (e.g. 192.168.1.1/24)
  * @param {string} val
  * @returns {boolean}

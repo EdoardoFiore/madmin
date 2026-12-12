@@ -108,6 +108,59 @@ def test_reboot_once(mock, monkeypatch):
         assert e.value.code == protocol.ERR_BUSY
 
 
+def test_reboot_records_the_interfaces(mock, monkeypatch):
+    monkeypatch.setattr(osactions, "physical_up", lambda: ["eth0", "eth1"])
+    asyncio.run(osactions.reboot(0, "dal\tpannello (ann)"))
+    assert mock.host_tasks == [{"action": "reboot", "delay_minutes": 0, "reason": "dal pannello (ann)"}]
+    assert identity.read_file(osactions.REBOOT_INTERFACES) == b'["eth0", "eth1"]'
+
+
+def test_reboot_refused_while_busy(mock, monkeypatch):
+    async def busy():
+        return "aggiornamento di MADMIN in corso"
+    monkeypatch.setattr(osactions, "_busy", busy)
+    with pytest.raises(CommandError) as e:
+        asyncio.run(osactions.check_reboot())
+    assert e.value.code == protocol.ERR_PRECONDITION and mock.host_tasks == []
+
+
+def _trial(mock, monkeypatch, managed=False, up=("eth0",)):
+    import os
+    mock.host["kernel"] = {"result": "pending", "kernel": os.uname().release, "entry": "x"}
+    monkeypatch.setattr(madmind, "get_client", lambda: mock)
+    monkeypatch.setattr(osactions, "_managed", lambda: managed)
+    monkeypatch.setattr(osactions, "physical_up", lambda: list(up))
+    monkeypatch.setattr(osactions, "KERNEL_CONFIRM_AFTER", 0)
+    monkeypatch.setattr(osactions, "_CONFIRM_POLL", 0)
+    identity.write_private(osactions.REBOOT_INTERFACES, b'["eth0"]')
+
+
+def confirmed(mock):
+    return [t for t in mock.host_tasks if t["action"] == "kernel_confirm"]
+
+
+def test_kernel_confirmed_locally_without_manager(mock, monkeypatch):
+    _trial(mock, monkeypatch)
+    asyncio.run(osactions.local_kernel_confirm())
+    assert len(confirmed(mock)) == 1
+
+
+def test_kernel_left_to_the_manager(mock, monkeypatch):
+    _trial(mock, monkeypatch, managed=True)
+    asyncio.run(osactions.local_kernel_confirm())
+    assert confirmed(mock) == []
+
+
+def test_kernel_not_confirmed_when_an_interface_stays_down(mock, monkeypatch):
+    _trial(mock, monkeypatch, up=())
+
+    async def run():
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(osactions.local_kernel_confirm(), 0.2)
+    asyncio.run(run())
+    assert confirmed(mock) == []     # madmin-boot-check goes back to the previous kernel
+
+
 def test_services_and_kernel(mock, monkeypatch):
     mock.host_output["needrestart"] = ("NEEDRESTART-KSTA: 3\nNEEDRESTART-SVC: ssh.service\n"
                                        "NEEDRESTART-SVC: a;b.service\nNEEDRESTART-UCSTA: 1")
