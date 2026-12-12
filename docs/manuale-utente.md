@@ -896,6 +896,19 @@ Gli aggiornamenti di sicurezza del sistema (kernel compreso) si installano ogni 
 
 ---
 
+### Manager: assistenza e backup
+
+Se l'istanza è collegata a un MADMIN Manager, la pagina **Manager** del menu (solo superuser) mostra il collegamento e due cose che decide il cliente.
+
+**Assistenza.** Gli operatori del manager non entrano senza il tuo consenso:
+
+- **Consenti assistenza**: scegli pannello (un superuser temporaneo), shell root via SSH o entrambi, e per quanto (da 1 a 24 ore). Si conferma con la password, e con il codice 2FA se attivo. Gli accessi aperti dall'operatore finiscono al più tardi con il consenso.
+- Quando un operatore chiede assistenza, su ogni pagina compare un avviso con il suo nome e il motivo: **Consenti** apre la stessa finestra, **Rifiuta** lo comunica al manager.
+- Finché il consenso è attivo un avviso rosso dice fino a quando: **Revoca** chiude subito gli accessi aperti, senza chiedere la password.
+- **Sempre consentita** (pannello e/o SSH): gli operatori entrano senza chiedere, finché non la disattivi. Ogni accesso resta registrato negli eventi.
+
+**Backup sul manager.** Il manager conserva i backup della configurazione ma non li ripristina: lo fai da qui con **Ripristina** (password e 2FA; la configurazione attuale viene sostituita e MADMIN si riavvia). Dalla shell di root: `python -m core.manager backups` e `python -m core.manager restore --latest` (dalla directory `backend` con il venv). Una reinstallazione con il token del manager può ripristinare subito l'ultimo backup: `setup-madmin.sh ... --manager-token-file <file> --manager-restore latest`.
+
 ## 10. Configurazioni Comuni
 
 Esempi tipici con il firewall del portale. Negli esempi `eth0` è la WAN e `eth1` la LAN.
