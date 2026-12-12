@@ -279,16 +279,12 @@ class ManagerIdentity:
     enrolled_at: str
     backup_passphrase: str
     # Address being tried (manager.relocate): becomes manager_url after a
-    # successful hello there, is dropped otherwise
+    # report answered there, is dropped otherwise
     manager_url_next: str = ""
 
-    @staticmethod
-    def ws_url_of(manager_url: str) -> str:
-        return "wss://" + manager_url.split("://", 1)[1] + "/agent/ws"
-
-    @property
-    def ws_url(self) -> str:
-        return self.ws_url_of(self.manager_url)
+    def wss_url(self, path: str) -> str:
+        """wss:// address of an agent endpoint (session, tunnels) on the manager."""
+        return "wss://" + self.manager_url.split("://", 1)[1] + path
 
     def ssl_context(self) -> ssl.SSLContext:
         """mTLS context: manager CA as the only anchor, our certificate as client."""
@@ -346,16 +342,21 @@ def mark_revoked() -> None:
         save_state(identity)
 
 
-def state_mtime() -> tuple:
-    """Changes when the CLI enrolls, registers or unenrolls (the agent
-    reloads on change)."""
+def file_mtimes(names) -> tuple:
+    """Modification times of files of the manager directory (0 when missing)."""
     stamps = []
-    for name in ("state.json", "pending.json"):
+    for name in names:
         try:
             stamps.append(os.stat(_path(name)).st_mtime)
         except FileNotFoundError:
             stamps.append(0.0)
     return tuple(stamps)
+
+
+def state_mtime() -> tuple:
+    """Changes when the CLI enrolls, registers or unenrolls (the agent
+    reloads on change)."""
+    return file_mtimes(("state.json", "pending.json"))
 
 
 # --- Registration waiting for approval ---

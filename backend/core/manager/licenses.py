@@ -120,7 +120,7 @@ def _valid_licenses() -> Dict[str, dict]:
 
 
 def license_ids() -> list:
-    """Ids of the licenses installed here and valid now (hello.state)."""
+    """Ids of the licenses installed here and valid now (report.state)."""
     now = time.time()
     return sorted(lid for lid, p in _valid_licenses().items() if _in_validity(p, now))
 

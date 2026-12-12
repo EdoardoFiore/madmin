@@ -1,31 +1,42 @@
 """
-Manager agent: the outbound control connection of this instance to its manager.
+Manager agent: how this instance talks to its manager (madmin-manager
+docs/PROTOCOL.md).
 
-One background task (started from the lifespan) keeps a WSS connection with
-mutual TLS to <manager>/agent/ws. Nothing listens on the instance: the manager reaches
-it only through this connection, and through the per-connection tunnels the
-agent opens on request (tunnel.py).
+Nothing listens on the instance and nothing stays open. One background task
+(started from the lifespan) sends a report, POST <manager>/agent/report with
+mutual TLS, every `next_in` seconds: the manager decides (60 s by default, 10 s
+while something is going on for this instance), and the agent adds ±20 %
+jitter so a fleet does not report in step. The answer carries the commands
+queued for this instance; their results go in the following reports until
+the manager acknowledges them. A finished command, or a change the manager
+must know about (support access expired, an OS action done), sends the next
+report early (wake(), at most every MIN_GAP seconds).
 
-A session is three tasks (reader, writer, heartbeat); when any of them ends
-the others are cancelled and the agent reconnects with an exponential backoff
-(1 s to 60 s, jittered so a manager restart is not hit by every instance at once).
-Close code 4401 means the manager revoked this instance: the agent removes the
-support access the manager opened, stops and waits for a new enrollment instead
-of retrying forever. 4403 (suspended) keeps everything and retries every
-15 minutes; 4429 (manager busy) waits the seconds given in the close reason.
-Any other close code is a lost connection: reconnect with backoff.
+The session channel (session.py) is opened only when an answer asks for it,
+for what must happen now (support access, tunnels), and the manager closes it
+when it is no longer needed.
 
-Commands are deduplicated by id and their results cached: the manager re-sends
-the commands it has no result for after a reconnect, and gets the cached
-result instead of a second execution.
+Refusals: 403 "revoked" means the manager revoked this instance: the agent
+removes the support access the manager opened, stops and waits for a new
+enrollment. 403 "suspended" keeps everything and reports again in 15 minutes;
+429 waits Retry-After. Any other failure (network, another status, a body that
+is not the protocol's JSON, a 403 from nginx) retries with a growing,
+jittered delay up to backoff_max.
 
-Every hello carries the state the manager must not lose track of (open
-support access, installed licenses, running and finished commands): events
-are best effort, the manager reconciles with this state at each connection.
+Commands are deduplicated by id and their results cached: a command the
+manager sends again (it lost the answer) gets the cached result, never a
+second execution. Results of commands that restart MADMIN are persisted
+(results.json) and reported again after the restart.
 
-The manager tunes the agent through hello_ack.config (heartbeat and facts
+Every report carries the state the manager must not lose track of (open
+support access, installed licenses, running commands, trusted CAs, the
+updater's journal, a kernel trial): there are no events, the manager
+compares the state. Capabilities and facts travel only when their digest
+changes, or when the manager asks for them (it restarted).
+
+The manager tunes the agent through the answer's config (report and facts
 intervals, longest backoff), each value clamped to protocol.CONFIG_LIMITS;
-frames, fields and config keys this agent does not know are ignored.
+fields, wants and config keys this agent does not know are ignored.
 
 Without an enrollment (DATA_DIR/manager/state.json) the task only watches that
 file, so `python -m core.manager enroll` takes effect without a restart. With a
@@ -39,11 +50,10 @@ import random
 import time
 from collections import OrderedDict
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Callable, Optional
 from urllib.parse import urlsplit
 
-from websockets.asyncio.client import connect
-from websockets.exceptions import ConnectionClosed, InvalidStatus
+import httpx
 
 from config import MADMIN_VERSION
 from core.concurrency import spawn_background
@@ -51,16 +61,25 @@ from core.concurrency import spawn_background
 from . import commands, identity as ident, protocol
 from .identity import ManagerIdentity, ManagerIdentityError
 from .inventory import collect_facts, collect_stats, facts_digest
+from .session import Session
 
 logger = logging.getLogger("madmin.manager")
 
 RENEW_CHECK_INTERVAL = 6 * 3600
 STATE_POLL_INTERVAL = 30
+# Two reports are at least this far apart; a wake waits this long for more
+MIN_GAP = 3.0
+WAKE_DEBOUNCE = 2.0
+JITTER = 0.2
+STATUS_REFRESH = 300
+DETAIL_POINTS = 240
 _RESULT_CACHE = 500
+_UNACKED_MAX = 200
 _PERSISTED_RESULTS = 50
-_HANDSHAKE_TIMEOUT = 15
+_MAX_COMMANDS = 100
+_TIMEOUT = httpx.Timeout(30.0, connect=15.0)
 
-# Abilities of this agent that are not commands (hello.features)
+# Abilities of this agent that are not commands (report.features)
 FEATURES: list = []
 
 
@@ -76,39 +95,62 @@ class _Wait(Exception):
         self.seconds = seconds
 
 
-def _check_close(code, reason) -> None:
-    """Raise what a close code from the manager means for the main loop."""
-    if code == protocol.CLOSE_REVOKED:
-        raise _Revoked()
-    if code == protocol.CLOSE_SUSPENDED:
-        raise _Wait(protocol.SUSPENDED_RETRY, "istanza sospesa dal manager")
-    if code == protocol.CLOSE_TRY_LATER:
-        raise _Wait(protocol.try_later_delay(reason), "manager occupato")
+class _Failed(Exception):
+    pass
+
+
+def _refusal(r: httpx.Response) -> Optional[str]:
+    """The protocol's refusal code of an answer, None when it is not one (a
+    403 from nginx is HTML, never a revocation)."""
+    try:
+        body = r.json()
+    except ValueError:
+        return None
+    code = body.get("code") if isinstance(body, dict) else None
+    return code if isinstance(code, str) else None
 
 
 class ManagerAgent:
     def __init__(self) -> None:
         self.identity: Optional[ManagerIdentity] = None
         self.connected = False
-        self._outbox: Optional[asyncio.Queue] = None
+        self.session = Session(self)
+        # Results by command id: the cache answers repeats, the unacknowledged
+        # ones go in the reports
         self._results: "OrderedDict[str, dict]" = OrderedDict()
+        self._unacked: "OrderedDict[str, dict]" = OrderedDict()
+        self._progress: dict = {}
         self._running: set = set()
         self._state_mtime: tuple = ()
         self._last_renew_check = 0.0
-        self._facts_digest: Optional[str] = None
-        self._facts_due = False
-        # Set by the manager in hello_ack (kept across sessions, reset by a restart)
+        self._wake: Optional[asyncio.Event] = None
+        self._last_report = 0.0
+        self._client: Optional[httpx.AsyncClient] = None
+        self._client_key: tuple = ()
+        self._status: tuple = (None, None, 0.0)
+        # What the manager holds: capabilities and facts are sent when it does not
+        self._caps_sent = False
+        self._facts: Optional[dict] = None
+        self._facts_digest = ""
+        self._facts_at = 0.0
+        self._facts_due = True
+        self._facts_sent = ""
+        self._history_at = 0.0
+        # Asked for by the last answer, for the next report
+        self._want: dict = {}
+        # Set by the manager in the answers (kept across reports, reset by a restart)
         self.config = {key: default for key, (_, _, default) in protocol.CONFIG_LIMITS.items()}
         self.revision = 0
         self.manager_features: set = set()
-        # Trusted CAs as last reported (hello.state.ca, then ca.updated)
-        self._reported_ca: Optional[list] = None
-        # Updater journal as last reported (hello.state.update, then update.status)
-        self._reported_update: Optional[dict] = None
 
     # --- Status file (read by `python -m core.manager status`) ---
 
     def _write_status(self, error: Optional[str] = None) -> None:
+        """When the connection state or the error changes, or every STATUS_REFRESH."""
+        now = time.monotonic()
+        if (self.connected, error) == self._status[:2] and now - self._status[2] < STATUS_REFRESH:
+            return
+        self._status = (self.connected, error, now)
         try:
             ident.write_private("status.json", json.dumps({
                 "connected": self.connected,
@@ -118,12 +160,24 @@ class ManagerAgent:
         except OSError:
             pass
 
+    async def _set_connected(self, connected: bool, error: Optional[str] = None) -> None:
+        if connected != self.connected:
+            from core.events import service as events
+            url = self.identity.manager_url if self.identity else ""
+            if connected:
+                logger.info("Manager: reporting to %s", url)
+                events.system("manager.connected", f"reporting to the manager {url}", data={"url": url})
+            else:
+                events.system("manager.disconnected", f"the manager does not answer: {error}", level="warning")
+        self.connected = connected
+        await asyncio.to_thread(self._write_status, error)
+
     # --- Main loop ---
 
     async def run(self) -> None:
+        self._wake = asyncio.Event()
         await asyncio.to_thread(self._load_persisted_results)
-        backoff = 1.0
-        failing = False
+        failures = 0
         while True:
             try:
                 self._state_mtime = await asyncio.to_thread(ident.state_mtime)
@@ -133,65 +187,65 @@ class ManagerAgent:
                 identity = None
             if identity is None or identity.revoked:
                 self.identity = None
+                await self._drop_client()
                 interval = await self._poll_pending()
                 if interval == 0:
-                    continue  # approved: identity saved, connect now
-                await self._wait_state_change(timeout=interval)
+                    continue  # approved: identity saved, report now
+                await self._sleep(interval, wakeable=False)
                 continue
+            if self.identity is None or self.identity.instance_id != identity.instance_id:
+                # Enrolled (again): the manager knows nothing of this agent yet
+                self._caps_sent = False
+                self._facts_sent = ""
+                self._history_at = 0.0
             self.identity = identity
 
             await self._maybe_renew(identity)
-            started = time.monotonic()
-            error = None
+            wakeable = True
             try:
-                await self._session(identity)
+                delay = await self._report(identity)
+                failures = 0
             except asyncio.CancelledError:
                 raise
             except _Revoked:
-                logger.error(
-                    "Manager: this instance was revoked by the manager. The agent stays stopped "
-                    "until a new enrollment (python -m core.manager enroll)."
-                )
-                await asyncio.to_thread(ident.mark_revoked)
-                await asyncio.to_thread(self._write_status, "revocata dal manager")
-                # Support access opened by the manager goes now, not at its expiry:
-                # hidden accounts, SSH grant and the sshd CA/drop-in (a new
-                # enrollment installs them again at the next grant)
-                try:
-                    from .support import cleanup_all
-                    await cleanup_all()
-                    logger.info("Manager: support access removed after the revocation")
-                except Exception:
-                    logger.exception("Manager: support access not removed after the revocation")
+                await self._revoked()
                 continue
             except _Wait as w:
-                logger.warning("Manager: %s, next attempt in %ds", w, int(w.seconds))
-                await asyncio.to_thread(self._write_status, str(w))
-                backoff = 1.0
-                failing = False
-                await self._wait_state_change(timeout=w.seconds)
-                continue
-            except InvalidStatus as e:
-                error = f"handshake rifiutato (HTTP {e.response.status_code})"
-            except (OSError, ConnectionClosed, asyncio.TimeoutError, protocol.ProtocolError,
-                    ManagerIdentityError) as e:
-                error = f"{type(e).__name__}: {e}"
+                logger.warning("Manager: %s, next report in %ds", w, int(w.seconds))
+                await self._set_connected(False, str(w))
+                delay, wakeable = w.seconds, False
             except Exception as e:
-                logger.exception("Manager agent session error")
+                if not isinstance(e, (httpx.HTTPError, OSError, protocol.ProtocolError,
+                                      ManagerIdentityError, _Failed)):
+                    logger.exception("Manager agent report error")
                 error = f"{type(e).__name__}: {e}"
-
-            if time.monotonic() - started > 60:
-                # The session was up: a new streak of failures starts here
-                backoff = 1.0
-                failing = False
-            if error:
                 # The first failure of a streak is a warning, the retries are debug
-                (logger.debug if failing else logger.warning)("Manager: connection lost/failed: %s", error)
-                failing = True
-                await asyncio.to_thread(self._write_status, error)
-            delay = backoff * random.uniform(0.5, 1.0)
-            backoff = min(self.config["backoff_max"], backoff * 2)
-            await self._wait_state_change(timeout=delay)
+                (logger.debug if failures else logger.warning)("Manager: report failed: %s", error)
+                failures += 1
+                await self._drop_client()
+                await self._set_connected(False, error)
+                delay = min(self.config["backoff_max"], 5 * 2 ** min(failures, 8)) * random.uniform(0.5, 1.0)
+                wakeable = False
+            await self._sleep(delay, wakeable)
+
+    async def _revoked(self) -> None:
+        logger.error(
+            "Manager: this instance was revoked by the manager. The agent stays stopped "
+            "until a new enrollment (python -m core.manager enroll)."
+        )
+        await asyncio.to_thread(ident.mark_revoked)
+        await self._set_connected(False, "revocata dal manager")
+        await self.session.close()
+        await self._drop_client()
+        # Support access opened by the manager goes now, not at its expiry:
+        # hidden accounts, SSH grant and the sshd CA/drop-in (a new
+        # enrollment installs them again at the next grant)
+        try:
+            from .support import cleanup_all
+            await cleanup_all()
+            logger.info("Manager: support access removed after the revocation")
+        except Exception:
+            logger.exception("Manager: support access not removed after the revocation")
 
     async def _poll_pending(self) -> Optional[float]:
         """
@@ -209,7 +263,7 @@ class ManagerAgent:
             logger.debug("Manager: registration check failed: %s", e)
             return self.config["backoff_max"]
         if status == "approved":
-            logger.info("Manager: registration approved, connecting")
+            logger.info("Manager: registration approved")
             return 0
         if status in ("rejected", "expired"):
             logger.error("Manager: registration %s by the manager. Register again with "
@@ -218,15 +272,36 @@ class ManagerAgent:
             return None
         return max(30, int(pending.get("poll_interval") or 60))
 
-    async def _wait_state_change(self, timeout: Optional[float] = None) -> None:
+    def wake(self) -> None:
+        """Report soon (a result to deliver, a change the manager must know)."""
+        if self._wake is not None:
+            self._wake.set()
+
+    def facts_changed(self) -> None:
+        """Something the facts describe changed now (an OS action): they are
+        collected and sent with the next report, which comes soon."""
+        self._facts_due = True
+        self.wake()
+
+    async def _sleep(self, timeout: Optional[float], wakeable: bool = True) -> None:
         """Sleep `timeout` seconds (forever if None), returning early when the
-        enrollment state file changes."""
+        enrollment state file changes or, if wakeable, after a wake()."""
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
-            step = STATE_POLL_INTERVAL if deadline is None else min(STATE_POLL_INTERVAL, deadline - time.monotonic())
-            if step <= 0:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
                 return
-            await asyncio.sleep(step)
+            if wakeable and self._wake.is_set():
+                await asyncio.sleep(max(WAKE_DEBOUNCE, self._last_report + MIN_GAP - time.monotonic()))
+                return
+            step = STATE_POLL_INTERVAL if remaining is None else min(STATE_POLL_INTERVAL, remaining)
+            if wakeable:
+                try:
+                    await asyncio.wait_for(self._wake.wait(), step)
+                except asyncio.TimeoutError:
+                    pass
+            else:
+                await asyncio.sleep(step)
             if await asyncio.to_thread(ident.state_mtime) != self._state_mtime:
                 return
 
@@ -245,56 +320,133 @@ class ManagerAgent:
             logger.warning("Manager: certificate renewal failed (retried later): %s", e)
             self._last_renew_check = time.monotonic() - RENEW_CHECK_INTERVAL + 600
 
-    # --- Session ---
+    # --- Report ---
+
+    async def _http(self, identity: ManagerIdentity) -> httpx.AsyncClient:
+        """One client, rebuilt when the certificate or the CAs change. The
+        connection is kept only for a burst of reports (FAST next_in), not
+        between ordinary ones."""
+        key = await asyncio.to_thread(ident.file_mtimes, ("identity.pem", "ca.pem"))
+        if self._client is None or key != self._client_key:
+            await self._drop_client()
+            ctx = await asyncio.to_thread(identity.ssl_context)
+            self._client = httpx.AsyncClient(
+                verify=ctx, timeout=_TIMEOUT,
+                limits=httpx.Limits(max_connections=1, max_keepalive_connections=1, keepalive_expiry=15),
+                headers={"User-Agent": f"madmin-agent/{MADMIN_VERSION}", "Content-Type": "application/json"})
+            self._client_key = key
+        return self._client
+
+    async def _drop_client(self) -> None:
+        client, self._client = self._client, None
+        if client is not None:
+            try:
+                await client.aclose()
+            except Exception:
+                pass
 
     def _end_move(self, identity: ManagerIdentity, url: str, ok: bool) -> None:
         """manager.relocate: keep the address that answered, or drop it."""
         if ok:
             identity.manager_url = url
-            logger.info("Manager: now connected through %s", url)
+            logger.info("Manager: now reporting to %s", url)
         else:
             logger.error("Manager: %s did not answer, staying on %s", url, identity.manager_url)
         identity.manager_url_next = ""
         ident.save_state(identity)
-        # Our own change: not a reason to end the session
+        # Our own change: not a reason to reload
         self._state_mtime = ident.state_mtime()
 
-    async def _session(self, identity: ManagerIdentity) -> None:
-        ssl_ctx = await asyncio.to_thread(identity.ssl_context)
-        # A move being tried (manager.relocate) is one attempt: kept after a
-        # hello_ack from there, dropped on any failure before it
+    async def _report(self, identity: ManagerIdentity) -> float:
+        """One report; returns the seconds to the next one."""
+        # A move being tried (manager.relocate) is one attempt: kept after an
+        # answer from there, dropped on any failure before it
         trying = identity.manager_url_next
+        url = trying or identity.manager_url
         settled = not trying
         try:
-            async with connect(
-                identity.ws_url_of(trying or identity.manager_url),
-                ssl=ssl_ctx,
-                open_timeout=_HANDSHAKE_TIMEOUT,
-                ping_interval=20,
-                ping_timeout=20,
-                close_timeout=5,
-                max_size=protocol.MAX_FRAME,
-                user_agent_header=f"madmin-agent/{MADMIN_VERSION}",
-            ) as ws:
-                await self._handshake(ws, identity)
-                if not settled:
-                    await asyncio.to_thread(self._end_move, identity, trying, True)
-                    settled = True
-                await self._serve(ws, identity)
-        except ConnectionClosed as e:
-            if e.rcvd is not None:
-                _check_close(e.rcvd.code, e.rcvd.reason)
-            raise
+            body = await self._build(identity)
+            client = await self._http(identity)
+            self._last_report = time.monotonic()
+            r = await client.post(f"{url}/agent/report", content=protocol.dumps(body))
+            if r.status_code == 403:
+                code = _refusal(r)
+                if code == protocol.REFUSED_REVOKED:
+                    raise _Revoked()
+                if code == protocol.REFUSED_SUSPENDED:
+                    raise _Wait(protocol.SUSPENDED_RETRY, "istanza sospesa dal manager")
+            if r.status_code == 429:
+                raise _Wait(protocol.clamp_seconds(r.headers.get("retry-after"), protocol.RETRY_AFTER_RANGE, 60),
+                            "manager occupato")
+            if r.status_code != 200:
+                raise _Failed(f"HTTP {r.status_code}: {_refusal(r) or r.text[:100]}")
+            answer = protocol.parse_report(r.content)
+            if not settled:
+                await asyncio.to_thread(self._end_move, identity, trying, True)
+                settled = True
         finally:
             if not settled:
                 await asyncio.to_thread(self._end_move, identity, trying, False)
+        return await self._apply(identity, body, answer)
+
+    async def _build(self, identity: ManagerIdentity) -> dict:
+        self._wake.clear()
+        now = time.monotonic()
+        want = self._want
+        caps = commands.capabilities()
+        body = {
+            "v": protocol.PROTOCOL_VERSION,
+            "instance_id": identity.instance_id,
+            "revision_min": protocol.PROTOCOL_REVISION_MIN,
+            "revision_max": protocol.PROTOCOL_REVISION,
+            "caps_digest": protocol.caps_digest(caps, FEATURES),
+        }
+        if not self._caps_sent or want.get(protocol.WANT_CAPABILITIES):
+            body["capabilities"] = caps
+            body["features"] = FEATURES
+        body["stats"] = await collect_stats()
+
+        if self._facts is None or self._facts_due or want.get(protocol.WANT_FACTS) \
+                or now - self._facts_at >= self.config["facts_interval"]:
+            self._facts_due = False
+            self._facts = await collect_facts()
+            self._facts_digest = facts_digest(self._facts)
+            self._facts_at = now
+        body["facts_digest"] = self._facts_digest
+        if self._facts_digest != self._facts_sent or want.get(protocol.WANT_FACTS):
+            body["facts"] = self._facts
+
+        from . import stats
+        if now - self._history_at >= protocol.STATS_HISTORY_INTERVAL:
+            history = await stats.history(24, protocol.STATS_HISTORY_POINTS)
+            if history is not None:
+                body["stats_history"] = history
+        detail = want.get(protocol.WANT_STATS_DETAIL)
+        hours = detail.get("hours") if isinstance(detail, dict) else None
+        if isinstance(hours, int) and not isinstance(hours, bool) and 1 <= hours <= 24:
+            history = await stats.history(hours, DETAIL_POINTS)
+            if history is not None:
+                body["stats_detail"] = history
+
+        body["state"] = await self._state()
+        # Running and finished in one step (no await between them): a command
+        # is always in one of the two lists, or the manager would think it lost
+        body["state"]["commands"] = {"running": sorted(self._running)}
+        results, size = [], 0
+        for cmd_id, result in self._unacked.items():
+            size += len(json.dumps(result))
+            if results and size > protocol.RESULTS_BUDGET:
+                break   # the rest goes with the next report
+            results.append({"id": cmd_id, "result": result})
+        body["results"] = results
+        body["progress"] = [{"id": k, "progress": v} for k, v in self._progress.items()]
+        return body
 
     async def _state(self) -> dict:
-        """hello.state: what the manager reconciles at each connection."""
-        state: dict = {"commands": {"running": sorted(self._running), "finished": list(self._results)}}
+        """report.state: what the manager compares with what it believes."""
+        state: dict = {}
         try:
             state["ca"] = await asyncio.to_thread(ident.trusted_ca_fingerprints)
-            self._reported_ca = state["ca"]
         except Exception as e:
             logger.warning("Manager: trusted CAs not readable: %s", e)
         try:
@@ -311,159 +463,83 @@ class ManagerAgent:
         update = await update_state()
         if update is not None:
             state["update"] = update
-        self._reported_update = update
         from .osactions import kernel_state
         kernel = await kernel_state()
         if kernel is not None:
             state["kernel"] = kernel
         return state
 
-    async def _report_update(self) -> None:
-        """update.status when the updater's journal changed since the last
-        report (the update was confirmed and committed, or rolled back)."""
-        from .update import update_state
-        current = await update_state()
-        if current is not None and current != self._reported_update:
-            if self.send_event(protocol.EVENT_UPDATE_STATUS, current):
-                self._reported_update = current
-
-    async def _report_ca(self) -> None:
-        """ca.updated when the trusted CAs changed since the last report (a
-        bundle accepted after the hello, or at a certificate renewal)."""
-        try:
-            current = await asyncio.to_thread(ident.trusted_ca_fingerprints)
-        except Exception:
-            return
-        if self._reported_ca is not None and current != self._reported_ca:
-            if self.send_event(protocol.EVENT_CA_UPDATED, {"ca": current}):
-                self._reported_ca = current
-
-    async def _handshake(self, ws, identity: ManagerIdentity) -> None:
-        facts = await collect_facts()
-        await ws.send(protocol.frame(protocol.HELLO, {
-            "protocol": protocol.PROTOCOL_VERSION,
-            "revision_min": protocol.PROTOCOL_REVISION_MIN,
-            "revision_max": protocol.PROTOCOL_REVISION,
-            "instance_id": identity.instance_id,
-            "capabilities": commands.capabilities(),
-            "features": FEATURES,
-            "facts": facts,
-            "state": await self._state(),
-        }))
-        msg = protocol.parse(await asyncio.wait_for(ws.recv(), _HANDSHAKE_TIMEOUT))
-        if msg["type"] != protocol.HELLO_ACK:
-            raise protocol.ProtocolError(f"expected hello_ack, got {msg['type']}")
-        ack = msg["payload"]
-        revision = ack.get("revision")
+    async def _apply(self, identity: ManagerIdentity, body: dict, answer: dict) -> float:
+        revision = answer.get("revision")
         if not isinstance(revision, int) or not (
                 protocol.PROTOCOL_REVISION_MIN <= revision <= protocol.PROTOCOL_REVISION):
             raise protocol.ProtocolError(f"revision {revision!r} chosen by the manager not spoken here")
         self.revision = revision
-        features = ack.get("features")
+        features = answer.get("features")
         self.manager_features = {str(f)[:50] for f in features[:200]} if isinstance(features, list) else set()
-        self.config.update(protocol.clamp_config(ack.get("config")))
-        if isinstance(ack.get("update_confirm"), str):
+        self.config.update(protocol.clamp_config(answer.get("config")))
+
+        # What the manager stored
+        if "capabilities" in body:
+            self._caps_sent = True
+        if "facts" in body:
+            self._facts_sent = body["facts_digest"]
+        if "stats_history" in body:
+            self._history_at = time.monotonic()
+        ack = answer.get("ack") if isinstance(answer.get("ack"), dict) else {}
+        for cmd_id in (ack.get("results") if isinstance(ack.get("results"), list) else []):
+            if isinstance(cmd_id, str):
+                self._unacked.pop(cmd_id, None)
+        for p in body["progress"]:
+            if self._progress.get(p["id"]) is p["progress"]:
+                del self._progress[p["id"]]
+        want = answer.get("want")
+        self._want = want if isinstance(want, dict) else {}
+        await self._set_connected(True)
+
+        if isinstance(answer.get("update_confirm"), str):
             from .update import confirm
-            if await confirm(ack["update_confirm"]):
-                logger.info("Manager: update to %s confirmed", ack["update_confirm"])
-        if isinstance(ack.get("kernel_confirm"), str):
+            if await confirm(answer["update_confirm"]):
+                logger.info("Manager: update to %s confirmed", answer["update_confirm"])
+        if isinstance(answer.get("kernel_confirm"), str):
             from .osactions import kernel_confirm
-            if await kernel_confirm(ack["kernel_confirm"]):
-                logger.info("Manager: kernel %s confirmed, now the default", ack["kernel_confirm"])
+            if await kernel_confirm(answer["kernel_confirm"]):
+                logger.info("Manager: kernel %s confirmed, now the default", answer["kernel_confirm"])
                 self.facts_changed()
-        if ack.get("ca_bundle"):
+        if answer.get("ca_bundle"):
             try:
-                added = await asyncio.to_thread(ident.accept_ca_bundle, str(ack["ca_bundle"]).encode())
+                added = await asyncio.to_thread(ident.accept_ca_bundle, str(answer["ca_bundle"]).encode())
                 if added:
                     logger.info("Manager: new CA trusted (%s)", ", ".join(fp[:16] for fp in added))
+                    self.wake()
             except ManagerIdentityError as e:
                 logger.warning("Manager: CA bundle refused: %s", e)
-        self._facts_digest = facts_digest(facts)
 
-    async def _serve(self, ws, identity: ManagerIdentity) -> None:
-        outbox: asyncio.Queue = asyncio.Queue(maxsize=1000)
-        self._outbox = outbox
-        self.connected = True
-        await asyncio.to_thread(self._write_status)
-        logger.info("Manager: connected to %s as %s", identity.manager_url, identity.instance_id)
-        from core.events import service as events
-        events.system("manager.connected", f"connected to the manager {identity.manager_url}",
-                      data={"url": identity.manager_url})
-        await self._report_ca()
         manager_host = urlsplit(identity.manager_url).hostname or ""
-        tasks = [
-            asyncio.create_task(self._reader(ws, manager_host), name="manager-reader"),
-            asyncio.create_task(self._writer(ws, outbox), name="manager-writer"),
-            asyncio.create_task(self._heartbeat(outbox, identity), name="manager-heartbeat"),
-        ]
-        try:
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for t in done:
-                t.result()  # re-raise what ended the session
-        finally:
-            self.connected = False
-            self._outbox = None
-            from core.events import service as events
-            events.system("manager.disconnected", "connection to the manager closed", level="warning")
-            for t in tasks:
-                t.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            await asyncio.to_thread(self._write_status)
-        _check_close(ws.close_code, ws.close_reason)
+        cmds = answer.get("commands")
+        for payload in (cmds if isinstance(cmds, list) else [])[:_MAX_COMMANDS]:
+            cmd_id = payload.get("id") if isinstance(payload, dict) else None
+            if isinstance(cmd_id, str) and 1 <= len(cmd_id) <= 64:
+                self.dispatch(cmd_id, payload, manager_host)
+        if answer.get("open_session") is True:
+            self.session.open(identity)
 
-    async def _reader(self, ws, manager_host: str) -> None:
-        async for raw in ws:
-            try:
-                msg = protocol.parse(raw)
-            except protocol.ProtocolError as e:
-                await ws.close(protocol.CLOSE_PROTOCOL, str(e)[:100])
-                raise
-            if msg["type"] == protocol.CMD:
-                self._dispatch(msg["id"], msg["payload"], manager_host)
-            else:
-                # Unknown types are ignored: a newer manager may send frames
-                # this agent does not know
-                logger.debug("Manager: ignored frame %s", msg["type"])
-
-    async def _writer(self, ws, outbox: asyncio.Queue) -> None:
-        while True:
-            await ws.send(await outbox.get())
-
-    def facts_changed(self) -> None:
-        """Something the facts describe changed now (an OS action): they are
-        collected and sent with the next heartbeat, not at the next interval."""
-        self._facts_due = True
-
-    async def _heartbeat(self, outbox: asyncio.Queue, identity: ManagerIdentity) -> None:
-        last_facts = time.monotonic()
-        while True:
-            await asyncio.sleep(self.config["heartbeat_interval"])
-            payload = {"stats": await collect_stats()}
-            if self._facts_due or time.monotonic() - last_facts >= self.config["facts_interval"]:
-                self._facts_due = False
-                last_facts = time.monotonic()
-                facts = await collect_facts()
-                digest = facts_digest(facts)
-                if digest != self._facts_digest:
-                    self._facts_digest = digest
-                    payload["facts"] = facts
-            self._send(protocol.frame(protocol.HEARTBEAT, payload))
-            # Unenrolled / re-enrolled from the CLI: end this session
-            if await asyncio.to_thread(ident.state_mtime) != self._state_mtime:
-                return
-            await self._maybe_renew(identity)
-            await self._report_ca()
-            await self._report_update()
+        next_in = protocol.clamp_seconds(answer.get("next_in"), protocol.NEXT_IN_RANGE,
+                                         self.config["report_interval"])
+        return next_in * random.uniform(1 - JITTER, 1 + JITTER)
 
     # --- Commands ---
 
     def _load_persisted_results(self) -> None:
+        """Results that survived a restart: answered again in the next reports
+        (the manager ignores the ones it already has)."""
         raw = ident.read_file("results.json")
         if not raw:
             return
         try:
             for cmd_id, result in json.loads(raw):
                 self._results[cmd_id] = result
+                self._unacked[cmd_id] = result
         except (ValueError, TypeError):
             pass
 
@@ -476,46 +552,51 @@ class ManagerAgent:
         kept = [e for e in kept if e[0] != cmd_id][-(_PERSISTED_RESULTS - 1):] + [[cmd_id, result]]
         ident.write_private("results.json", json.dumps(kept).encode())
 
-    def _send(self, text: str) -> bool:
-        outbox = self._outbox
-        if outbox is None:
-            return False
-        try:
-            outbox.put_nowait(text)
-            return True
-        except asyncio.QueueFull:
-            logger.warning("Manager: outbox full, frame dropped")
-            return False
-
-    def send_event(self, name: str, data: Optional[dict] = None) -> bool:
-        return self._send(protocol.frame(protocol.EVENT, {"name": name, "data": data or {}}))
-
-    def _dispatch(self, cmd_id: str, payload: dict, manager_host: str) -> None:
+    def dispatch(self, cmd_id: str, payload: dict, manager_host: str,
+                 reply: Optional[Callable[[str], None]] = None) -> None:
+        """A command from an answer (reply None: progress and result go in the
+        reports) or from the session (reply sends a frame on it)."""
         if cmd_id in self._results:
-            self._send(protocol.frame(protocol.CMD_RESULT, self._results[cmd_id], cmd_id))
+            if reply is not None:
+                reply(protocol.frame(protocol.CMD_RESULT, self._results[cmd_id], cmd_id))
+            else:
+                self._unacked[cmd_id] = self._results[cmd_id]
+                self.wake()
             return
         if cmd_id in self._running:
-            # Re-sent while still running (a reconnect): the result follows
-            self._send(protocol.frame(protocol.CMD_PROGRESS, {"state": "running"}, cmd_id))
+            # Sent again while still running: the result follows
+            if reply is not None:
+                reply(protocol.frame(protocol.CMD_PROGRESS, {"state": "running"}, cmd_id))
             return
         self._running.add(cmd_id)
-        spawn_background(self._run_command(cmd_id, payload, manager_host), f"manager-cmd-{cmd_id[:8]}")
+        spawn_background(self._run_command(cmd_id, payload, manager_host, reply), f"manager-cmd-{cmd_id[:8]}")
 
-    async def _run_command(self, cmd_id: str, payload: dict, manager_host: str) -> None:
+    async def _run_command(self, cmd_id: str, payload: dict, manager_host: str,
+                           reply: Optional[Callable[[str], None]]) -> None:
+        if reply is not None:
+            def progress(data: dict) -> None:
+                reply(protocol.frame(protocol.CMD_PROGRESS, data, cmd_id))
+        else:
+            def progress(data: dict) -> None:
+                self._progress[cmd_id] = data
         try:
-            result = await commands.execute(
-                cmd_id, payload, manager_host,
-                progress=lambda data: self._send(protocol.frame(protocol.CMD_PROGRESS, data, cmd_id)))
+            result = await commands.execute(cmd_id, payload, manager_host, progress=progress)
         finally:
             self._running.discard(cmd_id)
+            self._progress.pop(cmd_id, None)
         self._results[cmd_id] = result
         while len(self._results) > _RESULT_CACHE:
             self._results.popitem(last=False)
         if commands.persists_result(payload.get("name")):
             await asyncio.to_thread(self._persist_result, cmd_id, result)
-        # Sent on the current session; if there is none, the manager re-sends the
-        # command after the reconnect and gets the cached result
-        self._send(protocol.frame(protocol.CMD_RESULT, result, cmd_id))
+        if reply is not None:
+            # On the session only: if it is gone, the manager's caller gave up
+            reply(protocol.frame(protocol.CMD_RESULT, result, cmd_id))
+            return
+        self._unacked[cmd_id] = result
+        while len(self._unacked) > _UNACKED_MAX:
+            self._unacked.popitem(last=False)
+        self.wake()
 
 
 manager_agent = ManagerAgent()
@@ -523,4 +604,4 @@ manager_agent = ManagerAgent()
 
 def load_command_handlers() -> None:
     """Register the commands implemented by the other modules of the package."""
-    from . import backups, licenses, osactions, relocate, stats, support, tunnel, update  # noqa: F401
+    from . import backups, licenses, osactions, relocate, support, tunnel, update  # noqa: F401

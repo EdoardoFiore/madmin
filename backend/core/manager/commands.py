@@ -9,16 +9,17 @@ local administrator can always see what the manager did.
 
 Handlers are registered by the modules of this package (backups, support,
 licenses) when imported; capabilities() is what the agent advertises in its
-hello ({name: version}), and the manager offers only those. A command's
+reports ({name: version}), and the manager offers only those. A command's
 version is bumped when its arguments or its result change: the manager keeps
 sending the older shape to agents that advertise an older version.
 
 A failure is {"ok": false, "error": {"code", "message"}} with a code from
 protocol.ERR_*: the manager acts on the code, the message is for the operator.
 
-Long commands (progress=True) send cmd_progress {"state": "running"} when they
-start, and the handler may report its steps with ctx.report(); the manager then
-waits for the execution timeout instead of the delivery deadline (exp).
+Long commands (progress=True) report {"state": "running"} when they start
+(report.progress, or cmd_progress on the session), and the handler may report
+its steps with ctx.report(); the manager then waits for the execution timeout
+instead of the delivery deadline (exp).
 """
 import asyncio
 import json

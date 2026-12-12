@@ -9,10 +9,12 @@ manager:<operator>. Without an enrollment it does nothing.
 
     identity.py   certificate identity, DATA_DIR/manager/
     enroll.py     enrollment (CA pinned by the token), renewal, unenroll
-    client.py     control WebSocket (mTLS), reconnects, command dispatch
+    client.py     periodic report (HTTPS, mTLS): state out, commands in; command dispatch
+    session.py    session channel (WSS), opened only when the manager asks (support)
     protocol.py   wire format, shared with madmin-manager (keep identical)
     commands.py   command registry + audit
     inventory.py  facts and stats sent to the manager
+    stats.py      resource and traffic history for the reports
     backups.py    backup.run / backup.restore (to/from the manager only)
     support.py    temporary support accounts, one-time tickets, SSH grants
     sshd.py       OpenSSH CA + principals for support SSH

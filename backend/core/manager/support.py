@@ -211,7 +211,7 @@ async def _ssh_revoke(args: CommandArgs, ctx: CommandContext) -> dict:
 
 
 async def support_state() -> dict:
-    """Support access open here (hello.state.support): the manager closes the
+    """Support access open here (report.state.support): the manager closes the
     sessions it still believes open."""
     from core.auth.models import User
     from core.database import async_session_maker
@@ -249,14 +249,14 @@ async def sweep_once() -> None:
         logger.info("Manager support accounts expired: %s", ", ".join(expired))
         from core.events import service as events
         events.system("manager.support_expired", f"manager support access expired: {', '.join(expired)}")
-        manager_agent.send_event(protocol.EVENT_SUPPORT_EXPIRED, {"ui": expired})
+        manager_agent.wake()   # the next report's state tells the manager
     exp = await asyncio.to_thread(_grant_state)
     if exp is not None and exp <= datetime.now(timezone.utc):
         await _revoke_grant()
         logger.info("Manager support SSH grant expired")
         from core.events import service as events
         events.system("manager.support_expired", "manager support SSH access expired")
-        manager_agent.send_event(protocol.EVENT_SUPPORT_EXPIRED, {"ssh": True})
+        manager_agent.wake()
 
 
 async def sweeper() -> None:

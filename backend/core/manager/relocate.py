@@ -4,10 +4,10 @@ manager.relocate: move this instance to another address of the same manager.
 The manager names an https://host:port, never a CA: the new address must
 present a certificate under the CA this instance already trusts, and must
 serve the agent endpoint. It is checked here first, then saved as
-manager_url_next: the agent connects there at once, and only a hello_ack
-received from it makes it the manager_url (client.py). If that connection
-fails, the next address is dropped and the agent stays where it was, so a
-wrong address can never cut the instance off.
+manager_url_next: the next report goes there, and only an answer from it
+makes it the manager_url (client.py). If that report fails, the next
+address is dropped and the agent stays where it was, so a wrong address can
+never cut the instance off.
 """
 import hashlib
 

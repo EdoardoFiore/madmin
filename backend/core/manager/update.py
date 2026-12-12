@@ -8,11 +8,11 @@ the signature (madmin-update verify, the check the updater repeats) on a copy
 of its own and starts `madmin-update install` in a transient systemd unit,
 which outlives the restart of MADMIN. The command's result
 only says the update started; its outcome is the updater's journal,
-reported in hello.state.update and, when it changes, in update.status.
+reported in every report's state.update.
 
 The updater's health gate waits for the manager: after the restart the
-hello carries state.update {result: "verifying"}, the manager answers with
-hello_ack.update_confirm = <release id>, and the agent has madmind write it
+report carries state.update {result: "verifying"}, the manager answers with
+update_confirm = <release id>, and the agent has madmind write it
 to state/update-confirm. A release that starts but cannot reach the manager
 is rolled back.
 """
@@ -61,7 +61,7 @@ async def update_state() -> Optional[dict]:
 
 
 async def confirm(release_id: str) -> bool:
-    """hello_ack.update_confirm: lets the updater's health gate pass when it
+    """answer.update_confirm: lets the updater's health gate pass when it
     is the release being verified."""
     try:
         return (await host.task("update_confirm", release_id=release_id))["changed"]

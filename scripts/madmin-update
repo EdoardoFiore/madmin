@@ -56,7 +56,7 @@ An update, every step written to the journal before it starts:
     start      MADMIN started: migrations run at startup
     verify     health gate within the deadline: unit active, /api/health 200, and,
                when enrolled, the manager's confirmation (the agent writes the
-               release id it received in hello_ack to state/update-confirm)
+               release id the answer to its report confirmed to state/update-confirm)
     commit     result ok; old releases and snapshots pruned; the updater, the
                rescue and the keys replaced by the new release's, last
 
@@ -172,7 +172,7 @@ def read_json(path: str):
 
 
 def journal(**changes) -> dict:
-    """Update the journal (read by the agent: hello.state.update)."""
+    """Update the journal (read by the agent: report.state.update)."""
     data = read_json(JOURNAL) or {}
     data.update(changes)
     data["updated_at"] = now_iso()

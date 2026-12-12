@@ -8,6 +8,17 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.43.0] - 2026-12-12
+
+Manager agent on protocol v1 as rewritten in MADMIN Manager 1.13.0 (no manager was in production): **this release talks only to Manager 1.13.0 or later, and earlier releases do not talk to it**. Instances enrolled before enroll again.
+
+### Changed
+- Manager agent: no socket stays open. Instead of the control WebSocket (`/agent/ws`), the instance sends a report (`POST /agent/report`, mutual TLS) every `next_in` seconds as the manager says (60 s by default, 10 s while something is going on), with ±20 % jitter, and gets its commands in the answer. Results go in the following reports until the manager acknowledges them; a finished command, an expired support access or an OS action sends the next report early (at least 3 s apart). Capabilities and facts are sent only when their digest changes or the manager asks; the state (support access, licenses, running commands, CAs, update journal, kernel trial) is in every report, so there are no events any more.
+- Support access and tunnels: the session channel (`WSS /agent/session`) is opened only when an answer asks for it and closed by the manager; its commands answer on it.
+- Resource history for the manager: in the reports (24 hours at 15-minute resolution every 15 minutes, a point a minute when the manager asks) instead of the `stats.history` command.
+- Refusals: 403 `revoked` stops the agent and removes the support access, 403 `suspended` keeps everything and reports again in 15 minutes, 429 waits `Retry-After`. A 403 from nginx (an expired certificate) is a failure that is retried, never a revocation.
+- `madmin-rescue` acts also when MADMIN runs but its agent's status file is older than 15 minutes (agent stuck).
+
 ## [2.42.0] - 2026-12-12
 
 Reboot of the machine from the panel.

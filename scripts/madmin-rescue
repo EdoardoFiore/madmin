@@ -5,7 +5,7 @@ does not run (a broken release, a rollback that failed, a crash loop).
 
 Standard library only, run by madmin-rescue.timer every 5 minutes from
 /opt/madmin/updater/ (never from a release). While MADMIN runs and its
-agent is connected it does nothing. Otherwise:
+agent's reports are answered it does nothing. Otherwise:
 
 1. an update left half done (no updater running) is recovered;
 2. it calls POST <manager>/agent/rescue with the instance's client
@@ -38,6 +38,9 @@ RESCUE_STATE = f"{STATE}/rescue.json"
 UPDATER = f"{ROOT}/updater/madmin-update"
 DOWNLOADS = f"{STATE}/downloads"
 TIMEOUT = 30
+# The agent rewrites status.json at least every 5 minutes while its reports
+# are answered: older than this, the agent is stuck even if it says connected
+STATUS_STALE = 900
 
 
 def read_json(path):
@@ -64,10 +67,14 @@ def out(cmd, timeout=120):
 
 
 def all_well() -> bool:
-    """MADMIN runs and its agent is connected to the manager (status.json is
-    rewritten at every connection and disconnection)."""
+    """MADMIN runs and its agent's reports are answered by the manager
+    (status.json: rewritten when that changes, and every 5 minutes)."""
     status = read_json(f"{MANAGER_DIR}/status.json") or {}
-    return bool(status.get("connected")) and \
+    try:
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(str(status.get("at")))).total_seconds()
+    except (TypeError, ValueError):
+        return False
+    return bool(status.get("connected")) and age < STATUS_STALE and \
         out(["systemctl", "is-active", "madmin.service"]).strip() == "active"
 
 

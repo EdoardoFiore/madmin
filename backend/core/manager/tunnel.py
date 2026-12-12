@@ -3,11 +3,11 @@ Support tunnels: how the manager reaches the panel and SSH of an instance that
 accepts no inbound connection.
 
 For every TCP connection an operator makes to the manager's support port, the manager
-sends tunnel.open {conn_id, target} on the control channel; the agent connects
-to the local endpoint, then opens a dedicated WSS (same client certificate) to
-<manager>/agent/tunnel/<conn_id> and copies bytes both ways as binary frames.
-One WebSocket per TCP connection: TCP's own flow control applies end to end,
-and a busy tunnel never delays the control channel.
+sends tunnel.open {conn_id, target} on the session channel (session.py); the
+agent connects to the local endpoint, then opens a dedicated WSS (same client
+certificate) to <manager>/agent/tunnel/<conn_id> and copies bytes both ways as
+binary frames. One WebSocket per TCP connection: TCP's own flow control applies
+end to end, and a busy tunnel never delays the session.
 
 Targets are names, mapped here: the manager cannot ask for any other host or
 port. A target is served only while the matching support access is open
@@ -104,7 +104,7 @@ async def _tunnel_open(args: TunnelOpenArgs, ctx: CommandContext) -> dict:
         raise CommandError(f"endpoint locale {args.target} non raggiungibile: {e}")
     try:
         ssl_ctx = await asyncio.to_thread(identity.ssl_context)
-        url = identity.ws_url.rsplit("/ws", 1)[0] + f"/tunnel/{args.conn_id}"
+        url = identity.wss_url(f"/agent/tunnel/{args.conn_id}")
         ws = await connect(url, ssl=ssl_ctx, open_timeout=15, ping_interval=20,
                            ping_timeout=20, max_size=protocol.MAX_FRAME, compression=None)
     except Exception as e:

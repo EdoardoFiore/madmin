@@ -11,9 +11,10 @@ attaches to the job already running instead of starting a second one.
 
 A reboot with a newer kernel installed boots it once on trial; the running
 kernel stays the default until the manager confirms the new one
-(hello_ack.kernel_confirm, after the reconnection). Not confirmed within
-15 minutes of the boot, madmin-boot-check.timer reboots into the previous
-kernel. The trial is reported in hello.state.kernel.
+(kernel_confirm in the answer to the first report after the boot), or, on an
+instance without a manager, until local_kernel_confirm sees it healthy. Not
+confirmed within 15 minutes of the boot, madmin-boot-check.timer reboots into
+the previous kernel. The trial is reported in every report's state.kernel.
 """
 import asyncio
 import json
@@ -63,7 +64,7 @@ async def kernel_state() -> Optional[dict]:
 
 
 async def kernel_confirm(kernel: str) -> bool:
-    """hello_ack.kernel_confirm: the trial kernel came up and reconnected."""
+    """answer.kernel_confirm: the trial kernel came up and reached the manager."""
     st = await kernel_state() or {}
     if st.get("result") != "pending" or st.get("kernel") != kernel or os.uname().release != kernel:
         return False

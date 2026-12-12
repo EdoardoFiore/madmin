@@ -2,7 +2,7 @@
 Configuration backups kept by the manager.
 
 The archive goes only to the manager this instance is enrolled with, over the
-same mutual-TLS identity as the control channel: the manager cannot name another
+same mutual-TLS identity as the reports: the manager cannot name another
 destination. It is encrypted with the per-instance passphrase agreed at
 enrollment (archive_crypto), so the manager can restore it on a reinstalled
 instance as well.
