@@ -249,9 +249,9 @@ def test_imported_written_address_becomes_object(token):
 
 
 def test_input_builtins():
-    """input: IPv6 left through, the jumps (gateway, modules), established,
-    loopback, ..., implicit drop; the app always reaches itself."""
-    lines = [l for l in input_rules() if not l.startswith(" jump ") and "MADMIN_IPV6_UNMANAGED" not in l]
+    """input: IPv6 out to its own chain, the jumps (gateway, modules),
+    established, loopback, ..., implicit drop; the app always reaches itself."""
+    lines = [l for l in input_rules() if not l.startswith(" jump ") and "MADMIN_IPV6" not in l]
     assert "MADMIN_BUILTIN_ESTABLISHED" in lines[0], lines
     assert 'iifname "lo"' in lines[1] and "MADMIN_BUILTIN_LOOPBACK" in lines[1] and " accept " in lines[1], lines
     assert "MADMIN_INPUT_IMPLICIT_DENY" in lines[-1] and " drop " in lines[-1], lines

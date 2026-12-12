@@ -200,6 +200,79 @@ def _ours(sessions, port):
     return [s for s in sessions if s["orig"]["src"] == LAN_HOST and s["orig"].get("dport") == port]
 
 
+V6_SERVER = """
+import socket, sys
+s = socket.socket(socket.AF_INET6)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind((sys.argv[1], int(sys.argv[2])))
+s.listen()
+while True:
+    c, _ = s.accept()
+    c.sendall(b"ok")
+    c.close()
+"""
+
+V6_CLIENT = """
+import socket, sys
+try:
+    c = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=3)
+    print(c.recv(16).decode())
+except OSError:
+    print("none")
+"""
+
+
+def test_ipv6_blocked(token):
+    """IPv6 is not supported (2.39.0): nothing new reaches the machine or
+    crosses it over IPv6, even where an IPv4 rule accepts the same port; the
+    machine's own IPv6 (neighbor discovery, replies to what it opened) works."""
+    host6, wan6, lan6, lanhost6 = "fd77:2::1", "fd77:2::2", "fd77:1::1", "fd77:1::2"
+    forwarding = sh("sysctl", "-n", "net.ipv6.conf.all.forwarding").stdout.strip()
+    sh("sysctl", "-qw", "net.ipv6.conf.all.forwarding=1")
+    for ns, dev, mine, theirs in (("wan", "e2ewan", host6, wan6), ("lan", "e2elan", lan6, lanhost6)):
+        sh("ip", "-6", "addr", "add", f"{mine}/64", "dev", dev, "nodad")
+        sh("ip", "netns", "exec", ns, "ip", "-6", "addr", "add", f"{theirs}/64", "dev", "eth0", "nodad")
+    sh("ip", "netns", "exec", "lan", "ip", "-6", "route", "add", "default", "via", lan6)
+    sh("ip", "netns", "exec", "wan", "ip", "-6", "route", "add", "fd77:1::/64", "via", host6)
+    servers = [
+        subprocess.Popen(["sudo", "-n", "python3", "-c", V6_SERVER, host6, "18090"]),
+        subprocess.Popen(["sudo", "-n", "ip", "netns", "exec", "wan", "python3", "-c", V6_SERVER, wan6, "18091"]),
+    ]
+    rules = []
+    try:
+        time.sleep(1.5)
+        rules = [
+            add_rule(token, table_name="filter", chain="INPUT", action="ACCEPT", protocol="tcp", port="18090",
+                     in_interface="e2ewan"),
+            add_rule(token, table_name="filter", chain="FORWARD", action="ACCEPT", protocol="tcp", port="18091",
+                     in_interface="e2elan", out_interface="e2ewan"),
+        ]
+        ruleset = sh("nft", "list", "table", "inet", "madmin").stdout
+        assert 'meta nfproto ipv6 jump ipv6_input comment "MADMIN_IPV6"' in ruleset, ruleset
+        assert 'meta nfproto ipv6 drop comment "MADMIN_IPV6"' in ruleset, ruleset
+
+        def connect(ns, addr, port):
+            cmd = ["python3", "-c", V6_CLIENT, addr, str(port)]
+            return sh(*(["ip", "netns", "exec", ns] if ns else []), *cmd, check=False).stdout.strip()
+
+        assert connect("wan", host6, 18090) == "none", "IPv6 reached the machine"
+        assert sh("ip", "netns", "exec", "wan", "ping", "-6", "-c", "1", "-W", "2", host6,
+                  check=False).returncode != 0, "echo request over IPv6 answered"
+        assert connect("lan", wan6, 18091) == "none", "IPv6 crossed the machine"
+        # the machine's own IPv6: neighbor discovery and replies to what it opened
+        assert connect(None, wan6, 18091) == "ok"
+        assert sh("ping", "-6", "-c", "1", "-W", "2", wan6, check=False).returncode == 0
+    finally:
+        for rule in rules:
+            delete_rule(token, rule)
+        for p in servers:
+            p.terminate()
+        sh("pkill", "-f", "socket.AF_INET6", check=False)
+        for ns, dev, mine, theirs in (("wan", "e2ewan", host6, wan6), ("lan", "e2elan", lan6, lanhost6)):
+            sh("ip", "-6", "addr", "del", f"{mine}/64", "dev", dev, check=False)
+        sh("sysctl", "-qw", f"net.ipv6.conf.all.forwarding={forwarding}")
+
+
 def test_sessions_judged_and_closed(token):
     """madmind reads conntrack, judges each connection against the loaded
     ruleset, and closes the ones no longer allowed (ctnetlink)."""

@@ -241,7 +241,7 @@ async def _check_client(client_ip: str) -> None:
     try:
         ip = ipaddress.IPv4Address(client_ip)
     except ValueError:
-        return   # IPv6 is not filtered by MADMIN
+        return   # IPv6 never opens a new connection here (blocked before any rule)
     if ip.is_loopback:
         return   # always accepted by the built-in rule (manager tunnel, local tools)
     try:

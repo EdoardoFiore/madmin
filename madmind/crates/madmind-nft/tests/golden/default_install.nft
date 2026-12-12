@@ -7,9 +7,16 @@ table inet madmin {
 		auto-merge
 		elements = { 192.168.10.1 }
 	}
+	chain ipv6_input {
+		iifname "lo" accept comment "MADMIN_IPV6"
+		ct state established,related accept comment "MADMIN_IPV6"
+		icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, mld-listener-query, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept comment "MADMIN_IPV6"
+		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept comment "MADMIN_IPV6"
+		drop comment "MADMIN_IPV6"
+	}
 	chain input {
 		type filter hook input priority filter; policy accept;
-		meta nfproto ipv6 accept comment "MADMIN_IPV6_UNMANAGED"
+		meta nfproto ipv6 jump ipv6_input comment "MADMIN_IPV6"
 		jump gw_excepts
 		jump gw_protect
 		ct state established,related accept comment "MADMIN_BUILTIN_ESTABLISHED"
@@ -24,7 +31,7 @@ table inet madmin {
 	}
 	chain forward {
 		type filter hook forward priority filter; policy accept;
-		meta nfproto ipv6 accept comment "MADMIN_IPV6_UNMANAGED"
+		meta nfproto ipv6 drop comment "MADMIN_IPV6"
 		ct state established,related accept comment "MADMIN_BUILTIN_ESTABLISHED"
 		oifname "ens18" jump mfwd_any_ens18
 		counter drop comment "MADMIN_IMPLICIT_DENY"
@@ -35,11 +42,11 @@ table inet madmin {
 	}
 	chain prerouting {
 		type nat hook prerouting priority dstnat; policy accept;
-		meta nfproto ipv6 accept comment "MADMIN_IPV6_UNMANAGED"
+		meta nfproto ipv6 accept comment "MADMIN_IPV6"
 	}
 	chain postrouting {
 		type nat hook postrouting priority srcnat; policy accept;
-		meta nfproto ipv6 accept comment "MADMIN_IPV6_UNMANAGED"
+		meta nfproto ipv6 accept comment "MADMIN_IPV6"
 		oifname "ens18" ct mark and 0x00ff0000 == 0x00010000 counter masquerade comment "MADMIN_AUTO_NAT_0b5c1d2e-0000-4000-8000-000000000001"
 	}
 }

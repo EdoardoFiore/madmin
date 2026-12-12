@@ -585,7 +585,7 @@ mod tests {
             {"rule":{"family":"inet","table":"madmin","chain":"input","handle":4,"comment":"ID_a",
               "expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"eth0"}},
                       {"counter":{"packets":7,"bytes":420}},{"accept":null}]}},
-            {"rule":{"family":"inet","table":"madmin","chain":"input","handle":5,"comment":"MADMIN_IPV6_UNMANAGED",
+            {"rule":{"family":"inet","table":"madmin","chain":"input","handle":5,"comment":"MADMIN_IPV6",
               "expr":[{"accept":null}]}},
             {"rule":{"family":"inet","table":"madmin","chain":"input","handle":6,
               "expr":[{"counter":{"packets":1,"bytes":1}},{"drop":null}]}}]}"#;

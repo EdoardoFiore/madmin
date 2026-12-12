@@ -627,6 +627,9 @@ pub struct Flowtable {
     pub devices: Vec<IfName>,
 }
 
+/// Names the compiler gives its own chains (madmind-nft `IPV6_CHAIN`).
+pub const RESERVED_NAMES: &[&str] = &["ipv6_input"];
+
 /// The whole MADMIN ruleset (table `inet madmin`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -688,6 +691,10 @@ impl Ruleset {
             if !sets.insert(set.name.as_str()) {
                 return err(format!("set {} defined twice", set.name));
             }
+        }
+        let mut names = self.chains.iter().map(|c| c.name.as_str()).chain(self.sets.iter().map(|s| s.name.as_str()));
+        if let Some(name) = names.find(|n| RESERVED_NAMES.contains(n)) {
+            return err(format!("name {name} is reserved"));
         }
         let mut chains: HashMap<&str, &Chain> = HashMap::new();
         let mut hooks = HashSet::new();
@@ -916,6 +923,17 @@ mod tests {
 
     fn ruleset(json: &str) -> Ruleset {
         serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}: {json}"))
+    }
+
+    #[test]
+    fn reserved_names_refused() {
+        for json in [
+            r#"{"chains":[{"name":"ipv6_input","hook":"input"}]}"#,
+            r#"{"chains":[{"name":"input","hook":"input"},{"name":"ipv6_input"}]}"#,
+            r#"{"sets":[{"name":"ipv6_input"}],"chains":[{"name":"input","hook":"input"}]}"#,
+        ] {
+            assert!(ruleset(json).check().is_err(), "{json}");
+        }
     }
 
     #[test]

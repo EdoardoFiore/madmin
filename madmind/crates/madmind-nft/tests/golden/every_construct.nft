@@ -23,9 +23,16 @@ table inet madmin {
 		devices = { "lo" };
 		counter;
 	}
+	chain ipv6_input {
+		iifname "lo" accept comment "MADMIN_IPV6"
+		ct state established,related accept comment "MADMIN_IPV6"
+		icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, mld-listener-query, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept comment "MADMIN_IPV6"
+		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept comment "MADMIN_IPV6"
+		drop comment "MADMIN_IPV6"
+	}
 	chain input {
 		type filter hook input priority filter; policy accept;
-		meta nfproto ipv6 accept comment "MADMIN_IPV6_UNMANAGED"
+		meta nfproto ipv6 jump ipv6_input comment "MADMIN_IPV6"
 		iifname "eth*" ip saddr @ao_1a2b3c4d tcp dport { 22, 80, 1000-2000 } ct state new limit rate 10/minute burst 5 packets counter accept
 		meta l4proto icmp limit rate 2/second accept
 		meta l4proto 47 drop
@@ -37,7 +44,7 @@ table inet madmin {
 	}
 	chain forward {
 		type filter hook forward priority filter; policy accept;
-		meta nfproto ipv6 accept comment "MADMIN_IPV6_UNMANAGED"
+		meta nfproto ipv6 drop comment "MADMIN_IPV6"
 		meta l4proto { tcp, udp } ct state established meta ipsec missing rt ipsec missing flow add @fastpath comment "MADMIN_FASTPATH"
 		iifname "ens19" oifname "wg0" ip saddr @rs_0b5c1d2e0000 ip daddr @ag_5e6f7a8b jump mfwd_ens19_wg0
 		ct state invalid drop
@@ -48,7 +55,7 @@ table inet madmin {
 	}
 	chain prerouting {
 		type nat hook prerouting priority dstnat; policy accept;
-		meta nfproto ipv6 accept comment "MADMIN_IPV6_UNMANAGED"
+		meta nfproto ipv6 accept comment "MADMIN_IPV6"
 		iifname "ens18" tcp dport 8080 counter dnat ip to 192.168.1.10:80
 		iifname "ens18" tcp dport 9000-9010 dnat ip to 192.168.1.10:9000-9010
 		iifname "ens18" ip daddr 198.51.100.4 dnat ip to 192.168.1.11
@@ -57,7 +64,7 @@ table inet madmin {
 	}
 	chain postrouting {
 		type nat hook postrouting priority srcnat; policy accept;
-		meta nfproto ipv6 accept comment "MADMIN_IPV6_UNMANAGED"
+		meta nfproto ipv6 accept comment "MADMIN_IPV6"
 		oifname "ens18" ct mark and 0x00ff0000 == 0x00020000 snat ip to 198.51.100.7
 		oifname "ens18" ct mark and 0x00ff0000 == 0x00030000 snat ip to 198.51.100.8-198.51.100.20 persistent
 		oifname "ens18" ct mark 0x00040000 snat ip prefix to 198.51.100.0/24
