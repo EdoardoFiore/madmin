@@ -386,7 +386,7 @@ def remove_pending() -> None:
 def remove_identity() -> None:
     for name in ("state.json", "identity.pem", "ca.pem", "ssh_ca.pub", "license.pub",
                  "licenses.json", "results.json", "status.json", "ssh_grant.json",
-                 "pending.json", "pending_key.pem"):
+                 "pending.json", "pending_key.pem", "policy.json"):
         try:
             os.unlink(_path(name))
         except FileNotFoundError:

@@ -193,7 +193,7 @@ def test_support_ssh(mock, monkeypatch, tmp_path):
     with pytest.raises(RuntimeError):
         asyncio.run(sshd.grant("inst", datetime.now(timezone.utc)))
     identity.write_private("ssh_ca.pub", b"ssh-ed25519 AAAA manager\n")
-    end = asyncio.run(support._grant("inst", 30))
+    end = asyncio.run(support._grant("inst", datetime.now(timezone.utc) + timedelta(minutes=30)))
     assert mock.host_tasks == [{"action": "ssh_trust", "ca": "ssh-ed25519 AAAA manager"},
                                {"action": "ssh_grant", "instance_id": "inst", "expires_at": int(end.timestamp())}]
     assert support.ssh_grant_active() and end - datetime.now(timezone.utc) < timedelta(minutes=31)

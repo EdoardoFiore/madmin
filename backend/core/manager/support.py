@@ -10,6 +10,11 @@ audit log under its name (mgr-<operator>-<suffix>).
 
 SSH: see sshd.py (certificate + principal for root while the grant is open).
 
+Neither opens without the customer: support.ui.open and support.ssh.grant
+check policy.py (a consent until a time, or the standing "sempre consentita")
+and refuse with "precondition" otherwise; under a consent the account and the
+grant end with it, and withdrawing it ends them now (end_support).
+
 A sweeper removes expired accounts and grants every minute, and tells the
 manager; the expiry is also enforced on every request (get_current_user) and by
 sshd itself (certificate validity, expiry-time on the principal).
@@ -28,7 +33,7 @@ import uuid
 from pydantic import Field
 from sqlmodel import select
 
-from . import identity as ident, protocol, sshd
+from . import identity as ident, policy, protocol, sshd
 from .commands import CommandArgs, CommandContext, CommandError, command
 from core.timeutil import as_utc, utcnow
 
@@ -75,12 +80,27 @@ class UiOpenArgs(CommandArgs):
     username: Optional[str] = Field(default=None, pattern=r"^mgr-[a-z0-9._-]{1,45}$")
 
 
-@command(protocol.CMD_SUPPORT_UI_OPEN, UiOpenArgs, timeout=30)
+def _allowed_until(kind: str, minutes: int) -> datetime:
+    """The end of an access of `kind` asked for `minutes`, within what the
+    customer allowed; CommandError "precondition" when nothing is allowed."""
+    allowed = policy.allowance(kind)
+    if allowed is None:
+        what = "al pannello" if kind == "ui" else "SSH"
+        raise CommandError(f"assistenza {what} non consentita dal cliente", protocol.ERR_PRECONDITION)
+    end = time.time() + minutes * 60
+    if allowed != float("inf"):
+        end = min(end, allowed)
+    return datetime.fromtimestamp(int(end), timezone.utc)
+
+
+# Version 2: refused without the customer's consent (policy.py)
+@command(protocol.CMD_SUPPORT_UI_OPEN, UiOpenArgs, timeout=30, version=2)
 async def _ui_open(args: UiOpenArgs, ctx: CommandContext) -> dict:
     from core.auth.models import User
     from core.auth.service import get_password_hash
     from core.database import async_session_maker
 
+    until = (await asyncio.to_thread(_allowed_until, "ui", args.minutes)).replace(tzinfo=None)
     async with async_session_maker() as session:
         if args.username:
             user = (await session.execute(select(User).where(
@@ -95,7 +115,7 @@ async def _ui_open(args: UiOpenArgs, ctx: CommandContext) -> dict:
                 is_active=True,
                 is_superuser=True,
                 is_manager_support=True,
-                expires_at=utcnow() + timedelta(minutes=args.minutes),
+                expires_at=until,
             )
             session.add(user)
             await session.commit()
@@ -167,8 +187,7 @@ def ssh_grant_active() -> bool:
     return exp is not None and exp > datetime.now(timezone.utc)
 
 
-async def _grant(instance_id: str, minutes: int) -> datetime:
-    expires_at = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+async def _grant(instance_id: str, expires_at: datetime) -> datetime:
     await sshd.grant(instance_id, expires_at)
     ident.write_private("ssh_grant.json", json.dumps({"expires_at": expires_at.isoformat()}).encode())
     return expires_at
@@ -182,13 +201,15 @@ async def _revoke_grant() -> None:
         pass
 
 
-@command(protocol.CMD_SUPPORT_SSH_GRANT, SshGrantArgs, timeout=60)
+# Version 2: refused without the customer's consent (policy.py)
+@command(protocol.CMD_SUPPORT_SSH_GRANT, SshGrantArgs, timeout=60, version=2)
 async def _ssh_grant(args: SshGrantArgs, ctx: CommandContext) -> dict:
     from .client import manager_agent
     if manager_agent.identity is None:
         raise CommandError("istanza non registrata", protocol.ERR_PRECONDITION)
+    until = await asyncio.to_thread(_allowed_until, "ssh", args.minutes)
     try:
-        expires_at = await _grant(manager_agent.identity.instance_id, args.minutes)
+        expires_at = await _grant(manager_agent.identity.instance_id, until)
     except RuntimeError as e:
         raise CommandError(str(e))
     from core.events import service as events
@@ -225,6 +246,7 @@ async def support_state() -> dict:
     return {
         "ui": sorted(users),
         "ssh": {"open": ssh_open, "expires_at": int(expires.timestamp()) if ssh_open else None},
+        **await asyncio.to_thread(policy.state),
     }
 
 
@@ -239,11 +261,44 @@ async def ui_session_active() -> bool:
     return row is not None
 
 
+# --- End of the customer's consent ---
+
+async def end_support(kinds) -> list:
+    """Closes the support access of `kinds` ("ui", "ssh") now: the accounts,
+    the SSH grant, and the session channel when nothing is allowed any more.
+    Returns what was closed."""
+    from .client import manager_agent
+    closed = []
+    if "ui" in kinds:
+        closed += await _delete_support_users()
+    if "ssh" in kinds and await asyncio.to_thread(ssh_grant_active):
+        try:
+            await _revoke_grant()
+            closed.append("ssh")
+        except RuntimeError as e:
+            # the grant still ends at its expiry-time, checked by sshd
+            logger.error("Manager: SSH grant not revoked: %s", e)
+    if all(await asyncio.to_thread(policy.allowance, k) is None for k in protocol.SUPPORT_KINDS):
+        await manager_agent.session.close()
+    manager_agent.wake()
+    return closed
+
+
+def not_standing(kinds) -> list:
+    s = policy.standing()
+    return [k for k in kinds if not s[k]]
+
+
 # --- Expiry ---
 
 async def sweep_once() -> None:
     from .client import manager_agent
     _purge_tickets()
+    if await asyncio.to_thread(policy.expire):
+        logger.info("Manager support consent ended")
+        from core.events import service as events
+        events.system("manager.support_consent_ended", "customer consent to manager support ended")
+        await end_support(not_standing(protocol.SUPPORT_KINDS))
     expired = await _delete_support_users(only_expired=True)
     if expired:
         logger.info("Manager support accounts expired: %s", ", ".join(expired))

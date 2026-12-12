@@ -58,7 +58,7 @@ import httpx
 from config import MADMIN_VERSION
 from core.concurrency import spawn_background
 
-from . import commands, identity as ident, protocol
+from . import commands, identity as ident, policy, protocol
 from .identity import ManagerIdentity, ManagerIdentityError
 from .inventory import collect_facts, collect_stats, facts_digest
 from .session import Session
@@ -97,6 +97,21 @@ class _Wait(Exception):
 
 class _Failed(Exception):
     pass
+
+
+def _support_request(raw) -> Optional[dict]:
+    """answer.support_request, checked: what the banner may show."""
+    if not isinstance(raw, dict):
+        return None
+    rid = raw.get("id")
+    exp = raw.get("expires_at")
+    kinds = raw.get("kinds") if isinstance(raw.get("kinds"), list) else []
+    kinds = [k for k in protocol.SUPPORT_KINDS if k in kinds]
+    if not isinstance(rid, str) or not 1 <= len(rid) <= 64 or not kinds \
+            or not isinstance(exp, int) or isinstance(exp, bool) or exp <= time.time():
+        return None
+    return {"id": rid, "operator": str(raw.get("operator", ""))[:100], "reason": str(raw.get("reason", ""))[:500],
+            "kinds": kinds, "expires_at": exp}
 
 
 def _refusal(r: httpx.Response) -> Optional[str]:
@@ -144,6 +159,9 @@ class ManagerAgent:
         self.config = {key: default for key, (_, _, default) in protocol.CONFIG_LIMITS.items()}
         self.revision = 0
         self.manager_features: set = set()
+        # An operator's open support request (answer.support_request), shown to
+        # the administrators until they allow or refuse it
+        self.support_request: Optional[dict] = None
 
     # --- Status file (read by `python -m core.manager status`) ---
 
@@ -237,6 +255,7 @@ class ManagerAgent:
         )
         await asyncio.to_thread(ident.mark_revoked)
         await self._set_connected(False, "revocata dal manager")
+        self.support_request = None
         await self.session.close()
         await self._drop_client()
         # Support access opened by the manager goes now, not at its expiry:
@@ -497,6 +516,10 @@ class ManagerAgent:
                 del self._progress[p["id"]]
         want = answer.get("want")
         self._want = want if isinstance(want, dict) else {}
+        request = _support_request(answer.get("support_request"))
+        if request is not None and request["id"] in await asyncio.to_thread(policy.rejected):
+            request = None
+        self.support_request = request
         await self._set_connected(True)
 
         if isinstance(answer.get("update_confirm"), str):
