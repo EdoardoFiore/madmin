@@ -49,6 +49,11 @@ class DnsZone(SQLModel, table=True):
     forward_servers: Optional[str] = Field(default=None, max_length=500)  # JSON array for forward zones
     description: str = Field(default="", max_length=500)
     created_at: datetime = Field(default_factory=utcnow)
+    # Master zones (2.40.0). NULL: the default (ns1.<zone> at 127.0.0.1; a
+    # reverse zone localhost, no address)
+    soa_mname: Optional[str] = Field(default=None, max_length=255)
+    soa_rname: Optional[str] = Field(default=None, max_length=255)   # mailbox as a name: hostmaster.example.test
+    nameservers: Optional[str] = Field(default=None, max_length=2000)  # JSON [{"name", "ipv4"?, "ipv6"?}]
 
     # Relationships
     records: List["DnsRecord"] = Relationship(
@@ -141,6 +146,88 @@ def _zone_name(v):
     return validation.hostname(str(v).rstrip("."), "nome zona")
 
 
+def _soa_name(v, field):
+    if v in (None, ""):
+        return None
+    return validation.hostname(str(v).strip().rstrip("."), field)
+
+
+def _rname(v):
+    """SOA RNAME: an e-mail address (hostmaster@example.test) or the mailbox
+    as a name (hostmaster.example.test); stored as a name."""
+    if v in (None, ""):
+        return None
+    v = str(v).strip().rstrip(".")
+    if "@" in v:
+        local, _, domain = v.partition("@")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,63}", local):
+            raise ValueError("soa_rname: prima di @ solo lettere, cifre, '-' e '_'")
+        v = f"{local}.{domain}"
+    return validation.hostname(v, "soa_rname")
+
+
+MAX_NAMESERVERS = 13
+
+
+def _nameservers(v):
+    """JSON array of {"name", "ipv4"?, "ipv6"?}: each name once, at most 13."""
+    if v in (None, ""):
+        return None
+    try:
+        items = json.loads(v) if isinstance(v, str) else v
+    except (TypeError, ValueError):
+        raise ValueError("nameservers: serve un array JSON")
+    if not isinstance(items, list) or len(items) > MAX_NAMESERVERS:
+        raise ValueError(f"nameservers: un array JSON di al massimo {MAX_NAMESERVERS} server")
+    out, seen = [], set()
+    for item in items:
+        if not isinstance(item, dict) or set(item) - {"name", "ipv4", "ipv6"}:
+            raise ValueError("nameservers: ogni server è {name, ipv4, ipv6}")
+        name = validation.hostname(str(item.get("name") or "").strip().rstrip("."), "nameservers")
+        if name.lower() in seen:
+            raise ValueError(f"nameservers: {name} ripetuto")
+        seen.add(name.lower())
+        ns = {"name": name}
+        for key, version in (("ipv4", 4), ("ipv6", 6)):
+            if item.get(key):
+                ns[key] = validation.ip_address(item[key], f"nameservers {name}", version=version)
+        out.append(ns)
+    return json.dumps(out) if out else None
+
+
+def in_zone(name: str, zone: str) -> bool:
+    name, zone = name.rstrip(".").lower(), zone.rstrip(".").lower()
+    return name == zone or name.endswith("." + zone)
+
+
+def is_reverse(zone: str) -> bool:
+    return in_zone(zone, "in-addr.arpa") or in_zone(zone, "ip6.arpa")
+
+
+def authority_problem(zone_name: str, zone_type: str, soa_mname, soa_rname, nameservers, records) -> Optional[str]:
+    """Why SOA/NS of a zone cannot be written as configured, or None: only on
+    a master zone; addresses only for a name inside the zone; a name inside
+    the zone needs an address (given here or as an A/AAAA record)."""
+    servers = json.loads(nameservers) if nameservers else []
+    if zone_type != "master":
+        return "SOA e name server si configurano solo sulle zone master" if (
+            soa_mname or soa_rname or servers) else None
+    zone = zone_name.rstrip(".").lower()
+    owned = set()
+    for r in records or []:
+        if r.record_type in ("A", "AAAA"):
+            owner = r.name.rstrip(".").lower() if r.name.endswith(".") else (
+                zone if r.name == "@" else f"{r.name.lower()}.{zone}")
+            owned.add(owner)
+    for ns in servers:
+        inside = in_zone(ns["name"], zone)
+        if not inside and (ns.get("ipv4") or ns.get("ipv6")):
+            return f"{ns['name']} è fuori dalla zona: gli indirizzi (glue) valgono solo per i nomi della zona"
+        if inside and not (ns.get("ipv4") or ns.get("ipv6")) and ns["name"].lower() not in owned:
+            return f"{ns['name']} è nella zona: serve un indirizzo IPv4 o IPv6 (o un record A/AAAA)"
+    return None
+
+
 def _seconds(v, field):
     if v is not None and not 0 <= int(v) <= 2_147_483_647:
         raise ValueError(f"{field}: valore non valido")
@@ -195,6 +282,21 @@ class _ZoneValidators(SQLModel):
     @classmethod
     def v_seconds(cls, v, info):
         return _seconds(v, info.field_name)
+
+    @field_validator('soa_mname', mode='before', check_fields=False)
+    @classmethod
+    def v_mname(cls, v):
+        return _soa_name(v, "soa_mname")
+
+    @field_validator('soa_rname', mode='before', check_fields=False)
+    @classmethod
+    def v_rname(cls, v):
+        return _rname(v)
+
+    @field_validator('nameservers', mode='before', check_fields=False)
+    @classmethod
+    def v_nameservers(cls, v):
+        return _nameservers(v)
 
 
 class _RecordValidators(SQLModel):
@@ -251,6 +353,9 @@ class DnsZoneCreate(_ZoneValidators):
     soa_minimum: int = 86400
     forward_servers: Optional[str] = None
     description: str = ""
+    soa_mname: Optional[str] = None
+    soa_rname: Optional[str] = None
+    nameservers: Optional[str] = None
 
 
 class DnsZoneRead(SQLModel):
@@ -280,6 +385,9 @@ class DnsZoneUpdate(_ZoneValidators):
     soa_minimum: Optional[int] = None
     forward_servers: Optional[str] = None
     description: Optional[str] = None
+    soa_mname: Optional[str] = None
+    soa_rname: Optional[str] = None
+    nameservers: Optional[str] = None
 
 
 # Records

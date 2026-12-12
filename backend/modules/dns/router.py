@@ -23,6 +23,7 @@ from .models import (
     DnsSettings, DnsSettingsUpdate,
     DnsZone, DnsZoneCreate, DnsZoneRead, DnsZoneUpdate,
     DnsRecord, DnsRecordCreate, DnsRecordRead, DnsRecordUpdate,
+    authority_problem, is_reverse,
 )
 from .service import dns_service, VALID_RECORD_TYPES
 from . import sync as dnssync
@@ -142,8 +143,8 @@ async def restart_service(
 async def get_interfaces(
     _user: User = Depends(require_permission("dns.view")),
 ):
-    """List available network interfaces for listening."""
-    return NetworkService.get_interfaces()
+    """Interfaces the server can listen on, tunnels (wg, tun) included."""
+    return NetworkService.get_interfaces(include_virtual=True)
 
 
 # ============================================================
@@ -287,8 +288,18 @@ async def create_zone(
                 detail="servers deve essere un array JSON valido di indirizzi IP"
             )
 
+    problem = authority_problem(data.name, data.zone_type, data.soa_mname, data.soa_rname, data.nameservers, [])
+    if problem:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=problem)
+
     zone = DnsZone(**data.dict())
     session.add(zone)
+    await session.flush()
+    # named-checkzone on the new zone before it is saved
+    refused = await _refused(session)
+    if refused:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Zona non valida: {refused}")
     await session.commit()
     await session.refresh(zone)
 
@@ -335,6 +346,10 @@ async def get_zone(
         "soa_minimum": zone.soa_minimum,
         "forward_servers": zone.forward_servers,
         "description": zone.description,
+        "soa_mname": zone.soa_mname,
+        "soa_rname": zone.soa_rname,
+        "nameservers": zone.nameservers,
+        "is_reverse": is_reverse(zone.name),
         "created_at": zone.created_at.isoformat(),
         "records": [
             {
@@ -361,7 +376,9 @@ async def update_zone(
     _user: User = Depends(require_permission("dns.zones")),
 ):
     """Update a DNS zone."""
-    result = await session.execute(select(DnsZone).where(DnsZone.id == zone_id))
+    result = await session.execute(
+        select(DnsZone).where(DnsZone.id == zone_id).options(selectinload(DnsZone.records))
+    )
     zone = result.scalar_one_or_none()
     if not zone:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Zona non trovata")
@@ -392,10 +409,23 @@ async def update_zone(
                 detail="servers deve essere un array JSON valido di indirizzi IP"
             )
 
+    merged = {k: update_data.get(k, getattr(zone, k))
+              for k in ("name", "zone_type", "soa_mname", "soa_rname", "nameservers")}
+    problem = authority_problem(merged["name"], merged["zone_type"], merged["soa_mname"], merged["soa_rname"],
+                                merged["nameservers"], zone.records)
+    if problem:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=problem)
+
     for key, value in update_data.items():
         setattr(zone, key, value)
 
     session.add(zone)
+    await session.flush()
+    # named-checkzone / named-checkconf before it is saved
+    refused = await _refused(session)
+    if refused:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Zona non valida: {refused}")
     await session.commit()
     await session.refresh(zone)
 

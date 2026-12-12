@@ -1,6 +1,7 @@
 """DNS through madmind (2.23.0): the configuration built from the rows, the
 replies read back."""
 import asyncio
+import json
 import uuid
 from types import SimpleNamespace as NS
 
@@ -18,7 +19,8 @@ def _settings(**kw):
 
 def _zone(**kw):
     base = dict(id=uuid.uuid4(), name="lab.local", zone_type="master", enabled=True, ttl_default=3600,
-                soa_refresh=3600, soa_retry=600, soa_expire=604800, soa_minimum=86400, forward_servers=None)
+                soa_refresh=3600, soa_retry=600, soa_expire=604800, soa_minimum=86400, forward_servers=None,
+                soa_mname=None, soa_rname=None, nameservers=None)
     base.update(kw)
     return NS(**base)
 
@@ -31,7 +33,7 @@ def _rec(record_type="A", name="www", value="10.0.0.5", **kw):
 
 def test_options_spec():
     o = sync.options_spec(_settings())
-    assert o == {"mode": "recursive", "listen": [], "allow_query": ["localnets"],
+    assert o == {"mode": "recursive", "listen": [], "listen_interfaces": [], "allow_query": ["localnets"],
                  "forwarders": ["1.1.1.1", "8.8.8.8"], "dnssec_validation": False}
     o = sync.options_spec(_settings(mode="weird", system_forwarders='["1.1.1.1", "x; }"]',
                                     allow_query="any; }; include \"/etc/shadow\""))
@@ -44,23 +46,48 @@ def test_acl():
     assert sync.acl("") == ["localnets"]
 
 
-def test_listen_addresses(monkeypatch):
+def test_listen_spec():
+    # by name: madmind reads the addresses and follows them (wg0, tun0 too)
+    assert sync.listen_spec('["eth1", "wg0", "eth1"]') == ([], ["eth1", "wg0"])
+    assert sync.listen_spec("[]") == ([], [])
+    assert sync.listen_spec(None) == ([], [])
+    # never widened to every address by a bad stored value
+    assert sync.listen_spec("not json") == (["127.0.0.1"], [])
+    assert sync.listen_spec('["eth+", "a; b"]') == (["127.0.0.1"], [])
+    assert sync.listen_spec('["eth+", "eth1"]') == ([], ["eth1"])
+
+
+def test_firewall_follows_the_listener():
+    """Port 53 opens where named listens, not on every interface (2.40.0)."""
+    from modules.dns.hooks.firewall_ir import rules_for
+
+    every = rules_for([], [])
+    assert len(every) == 2 and all("iif" not in r for r in every)
+    chosen = rules_for([], ["eth1", "wg0"])
+    assert sorted({r["iif"] for r in chosen}) == ["eth1", "wg0"] and len(chosen) == 4
+    assert {r["dport"] == every[0]["dport"] for r in chosen} == {True}
+    assert rules_for(["127.0.0.1"], []) == []
+
+
+def test_dns_interfaces_include_tunnels(monkeypatch):
+    """The DNS page lists wg/tun interfaces; the other callers keep the
+    physical inventory (issue #6)."""
+    from types import SimpleNamespace as S
+
     from core.network import service as net
 
-    monkeypatch.setattr(net.network_service, "get_interfaces",
-                        lambda: [{"name": "eth1", "ipv4": "192.168.1.1/24"}, {"name": "eth2"}])
-    assert sync.listen_addresses('["eth1", "eth2"]') == ["192.168.1.1"]
-    assert sync.listen_addresses("[]") == []
-    # chosen interfaces with no address never become listen-on { any; }
-    assert sync.listen_addresses('["eth2"]') == ["127.0.0.1"]
-    assert sync.listen_addresses('["gone0"]') == ["127.0.0.1"]
-    assert sync.listen_addresses("not json") == ["127.0.0.1"]
-
-    def broken():
-        raise OSError("no psutil")
-
-    monkeypatch.setattr(net.network_service, "get_interfaces", broken)
-    assert sync.listen_addresses('["eth1"]') == ["127.0.0.1"]
+    fam = lambda n: S(name=n)  # noqa: E731
+    addrs = {
+        "lo": [S(family=fam("AF_INET"), address="127.0.0.1", netmask="255.0.0.0")],
+        "eth0": [S(family=fam("AF_INET"), address="192.0.2.1", netmask="255.255.255.0")],
+        "wg0": [S(family=fam("AF_INET"), address="10.8.0.1", netmask="255.255.255.0")],
+    }
+    monkeypatch.setattr(net.psutil, "net_if_addrs", lambda: addrs)
+    monkeypatch.setattr(net.psutil, "net_if_stats", lambda: {})
+    monkeypatch.setattr(net.psutil, "net_io_counters", lambda pernic=True: {})
+    names = lambda **kw: [i["name"] for i in net.NetworkService.get_interfaces(**kw)]  # noqa: E731
+    assert names() == ["eth0"]
+    assert names(include_virtual=True) == ["eth0", "wg0"]
 
 
 def test_settings_validators():
@@ -132,3 +159,56 @@ def test_mock_madmind_dns():
     assert not r["changed"] and not r["reloaded"]
     assert asyncio.run(m.call("dns_apply", {**config, "running": False}))["stopped"]
     assert asyncio.run(m.call("dns_status"))["state"] == "inactive"
+
+
+def test_zone_authority_validators():
+    """SOA MNAME/RNAME and name servers of a master zone (issue #7)."""
+    from modules.dns.models import DnsZoneUpdate
+
+    z = DnsZoneUpdate(soa_mname="ns1.example.test.", soa_rname="hostmaster@example.test",
+                      nameservers='[{"name": "ns1.example.test.", "ipv4": "192.0.2.53", "ipv6": "2001:db8::53"},'
+                                  ' {"name": "ns.example.net"}]')
+    assert z.soa_mname == "ns1.example.test" and z.soa_rname == "hostmaster.example.test"
+    assert json.loads(z.nameservers) == [
+        {"name": "ns1.example.test", "ipv4": "192.0.2.53", "ipv6": "2001:db8::53"}, {"name": "ns.example.net"}]
+    assert DnsZoneUpdate(nameservers="[]").nameservers is None
+    assert DnsZoneUpdate(soa_rname="").soa_rname is None
+    for bad in [dict(soa_rname="host.master@example.test"), dict(soa_mname="ns1;example"),
+                dict(nameservers='[{"name": "a.example.test"}, {"name": "A.example.test."}]'),
+                dict(nameservers='[{"name": "a.example.test", "ipv4": "2001:db8::1"}]'),
+                dict(nameservers='[{"name": "a.example.test", "ttl": 1}]'),
+                dict(nameservers=json.dumps([{"name": f"ns{i}.example.test"} for i in range(14)]))]:
+        with pytest.raises(ValueError):
+            DnsZoneUpdate(**bad)
+
+
+def test_authority_problem():
+    from modules.dns.models import authority_problem
+
+    inside = json.dumps([{"name": "ns1.example.test", "ipv4": "192.0.2.53"}])
+    assert authority_problem("example.test", "master", None, None, inside, []) is None
+    # glue outside the zone, an inside name without an address
+    assert authority_problem("example.test", "master", None, None,
+                             json.dumps([{"name": "ns.example.net", "ipv4": "192.0.2.1"}]), [])
+    bare = json.dumps([{"name": "ns1.example.test"}])
+    assert authority_problem("example.test", "master", None, None, bare, [])
+    assert authority_problem("example.test", "master", None, None, bare, [_rec("A", "ns1", "192.0.2.53")]) is None
+    assert authority_problem("example.test", "master", None, None, bare,
+                             [_rec("A", "ns1.example.test.", "192.0.2.53")]) is None
+    assert authority_problem("example.test", "forward", "ns1.example.test", None, None, [])
+    assert authority_problem("example.test", "forward", None, None, None, []) is None
+
+
+def test_zone_spec_authority():
+    """Stored as configured; absent means madmind's default (the file zones
+    had before 2.40.0); glue outside the zone never sent (issue #8)."""
+    plain = sync.zone_spec(_zone(), [])
+    assert "nameservers" not in plain and "soa_mname" not in plain and "soa_rname" not in plain
+    z = sync.zone_spec(_zone(name="example.test", soa_mname="ns1.example.test.", soa_rname="hostmaster.example.test",
+                             nameservers=json.dumps([{"name": "ns1.example.test", "ipv4": "192.0.2.53"},
+                                                     {"name": "ns.example.net", "ipv4": "198.51.100.1"},
+                                                     {"name": "bad name"}])), [])
+    assert z["soa_mname"] == "ns1.example.test" and z["soa_rname"] == "hostmaster.example.test"
+    assert z["nameservers"] == [{"name": "ns1.example.test", "ipv4": "192.0.2.53"}, {"name": "ns.example.net"}]
+    rev = sync.zone_spec(_zone(name="2.0.192.in-addr.arpa"), [_rec("PTR", "10", "host.example.test")])
+    assert rev["records"][0]["type"] == "PTR" and "nameservers" not in rev

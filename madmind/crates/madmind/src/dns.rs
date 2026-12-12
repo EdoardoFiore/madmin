@@ -12,17 +12,19 @@
 //! comes up at boot without the backend.
 
 use std::io::{self, Write as _};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use madmind_api::dns::{
     DnsApply, DnsApplyReply, DnsCheckReply, DnsMode, DnsOptions, DnsRecord, DnsRecordType, DnsStatusReply, DnsZone,
-    DnsZoneKind,
+    DnsZoneKind, in_zone, is_reverse,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 
+use crate::ifaddr;
 use crate::sysutil::{self, remove};
 
 pub const STATE_PATH: &str = "/var/lib/madmind/dns.json";
@@ -46,6 +48,8 @@ pub struct Paths {
     pub checkzone: PathBuf,
     /// Scratch directories for the checks (madmind's private /tmp).
     pub tmp: PathBuf,
+    /// /sys/class/net: the interfaces listened on.
+    pub net: PathBuf,
 }
 
 impl Default for Paths {
@@ -56,6 +60,7 @@ impl Default for Paths {
             checkconf: "/usr/bin/named-checkconf".into(),
             checkzone: "/usr/bin/named-checkzone".into(),
             tmp: std::env::temp_dir(),
+            net: "/sys/class/net".into(),
         }
     }
 }
@@ -81,21 +86,41 @@ fn list<T: std::fmt::Display>(items: &[T]) -> String {
     items.iter().map(|i| format!("{i}; ")).collect::<String>()
 }
 
-/// named.conf.options.
-pub fn options(o: &DnsOptions) -> String {
+/// The addresses named listens on besides 127.0.0.1, `listen` then those
+/// of `listen_interfaces` as they are now; None: every address. Interfaces
+/// that have no address (or cannot be read) add none, never all.
+pub fn listen_on(p: &Paths, o: &DnsOptions) -> Option<Vec<Ipv4Addr>> {
+    if o.listen.is_empty() && o.listen_interfaces.is_empty() {
+        return None;
+    }
+    let mut out = o.listen.clone();
+    if !o.listen_interfaces.is_empty() {
+        let names: Vec<String> = o.listen_interfaces.iter().map(|n| n.as_str().to_owned()).collect();
+        match ifaddr::ipv4_of(&p.net, &names) {
+            Ok(found) => out.extend(found),
+            Err(e) => warn!("dns: addresses of {names:?} not read, not listened on: {e}"),
+        }
+    }
+    Some(out)
+}
+
+/// named.conf.options, listening on 127.0.0.1 and `listen` (None: every
+/// address, [`listen_on`]).
+pub fn options(o: &DnsOptions, listen: Option<&[Ipv4Addr]>) -> String {
     let mut c = String::from(HEADER);
     c.push_str("options {\n    directory \"/var/cache/bind\";\n");
-    if o.listen.is_empty() {
-        c.push_str("    listen-on { any; };\n");
-    } else {
-        // the backend queries 127.0.0.1 (test query, local resolver)
-        let mut addrs = vec![std::net::Ipv4Addr::LOCALHOST];
-        for a in &o.listen {
-            if !addrs.contains(a) {
-                addrs.push(*a);
+    match listen {
+        None => c.push_str("    listen-on { any; };\n"),
+        Some(listen) => {
+            // the backend queries 127.0.0.1 (test query, local resolver)
+            let mut addrs = vec![Ipv4Addr::LOCALHOST];
+            for a in listen {
+                if !addrs.contains(a) {
+                    addrs.push(*a);
+                }
             }
+            c.push_str(&format!("    listen-on {{ {}}};\n", list(&addrs)));
         }
-        c.push_str(&format!("    listen-on {{ {}}};\n", list(&addrs)));
     }
     c.push_str("    listen-on-v6 { none; };\n");
     c.push_str(&format!("    allow-query {{ {}}};\n", list(&o.allow_query)));
@@ -187,15 +212,50 @@ fn record(r: &DnsRecord) -> String {
     format!("{:<20} {ttl}IN  {:<7} {data}\n", r.name, r.rtype.as_str())
 }
 
-/// The file of a master zone with this serial.
-pub fn zone_file(z: &DnsZone, serial: u32) -> String {
+/// SOA and NS of a master zone. Without name servers: `ns1.<zone>` at
+/// 127.0.0.1 (zones from before 2.40.0 keep their file), `localhost` with no
+/// address for a reverse zone. With them: their NS records, and their
+/// addresses only for the names inside the zone (glue).
+fn authority(z: &DnsZone, serial: u32) -> String {
     let n = &z.name;
-    let mut c = String::from(ZONE_HEADER);
-    c.push_str(&format!("$TTL {}\n", z.ttl_default));
-    c.push_str(&format!("@   IN  SOA ns1.{n}. admin.{n}. (\n"));
+    let reverse = is_reverse(n);
+    let (default_ns, default_mail) = if reverse {
+        ("localhost".to_owned(), "root.localhost".to_owned())
+    } else {
+        (format!("ns1.{n}"), format!("admin.{n}"))
+    };
+    let first = z.nameservers.first().map(|s| s.name.clone());
+    let mname = z.soa_mname.clone().or(first).unwrap_or_else(|| default_ns.clone());
+    let rname = z.soa_rname.clone().unwrap_or(default_mail);
+    let mut c = format!("@   IN  SOA {} {} (\n", absolute(&mname), absolute(&rname));
     c.push_str(&format!("        {serial} {SERIAL_MARK}\n"));
     c.push_str(&format!("        {} {} {} {} )\n", z.soa_refresh, z.soa_retry, z.soa_expire, z.soa_minimum));
-    c.push_str(&format!("@   IN  NS  ns1.{n}.\nns1 IN  A   127.0.0.1\n"));
+    if z.nameservers.is_empty() {
+        c.push_str(&format!("@   IN  NS  {}\n", absolute(&default_ns)));
+        if !reverse {
+            c.push_str("ns1 IN  A   127.0.0.1\n");
+        }
+        return c;
+    }
+    for ns in &z.nameservers {
+        c.push_str(&format!("@   IN  NS  {}\n", absolute(&ns.name)));
+    }
+    for ns in z.nameservers.iter().filter(|ns| in_zone(&ns.name, n)) {
+        if let Some(a) = ns.ipv4 {
+            c.push_str(&format!("{} IN  A   {a}\n", absolute(&ns.name)));
+        }
+        if let Some(a) = ns.ipv6 {
+            c.push_str(&format!("{} IN  AAAA {a}\n", absolute(&ns.name)));
+        }
+    }
+    c
+}
+
+/// The file of a master zone with this serial.
+pub fn zone_file(z: &DnsZone, serial: u32) -> String {
+    let mut c = String::from(ZONE_HEADER);
+    c.push_str(&format!("$TTL {}\n", z.ttl_default));
+    c.push_str(&authority(z, serial));
     for r in &z.records {
         c.push_str(&record(r));
     }
@@ -235,8 +295,9 @@ pub struct File {
 
 /// Every file of the configuration.
 pub fn files(p: &Paths, spec: &DnsApply) -> Vec<File> {
+    let listen = listen_on(p, &spec.options);
     let mut out = vec![
-        File { path: p.options(), content: options(&spec.options), zone: None },
+        File { path: p.options(), content: options(&spec.options, listen.as_deref()), zone: None },
         File { path: p.local(), content: local(p, &spec.zones), zone: None },
     ];
     for z in spec.zones.iter().filter(|z| z.kind == DnsZoneKind::Master) {
@@ -444,17 +505,56 @@ fn save(path: &Path, state: &State) -> io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// How often the addresses of the interfaces listened on are read again.
+pub const WATCH_INTERVAL: Duration = Duration::from_secs(15);
+
 /// The DNS server as madmind keeps it: one apply at a time.
 pub struct Dns {
     path: PathBuf,
     paths: Paths,
     state: Mutex<State>,
+    /// named.conf.options the watcher applied and named refused: not tried
+    /// again until it changes.
+    refused: Mutex<Option<String>>,
 }
 
 impl Dns {
     pub fn new(path: PathBuf, paths: Paths) -> Self {
         let state = load(&path);
-        Self { path, paths, state: Mutex::new(state) }
+        Self { path, paths, state: Mutex::new(state), refused: Mutex::new(None) }
+    }
+
+    /// named in line with the addresses of the interfaces it listens on (one
+    /// came up, changed or went away): the configuration applied again when
+    /// the options file it would get is not the one on disk.
+    pub async fn watch(&self) {
+        let spec = self.state.lock().await.spec.clone();
+        let Some(spec) = spec.filter(|s| !s.options.listen_interfaces.is_empty()) else { return };
+        let p = self.paths.clone();
+        let o = spec.options.clone();
+        let text = tokio::task::spawn_blocking(move || {
+            let text = options(&o, listen_on(&p, &o).as_deref());
+            (std::fs::read_to_string(p.options()).ok().as_deref() != Some(text.as_str())).then_some(text)
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some(text) = text else { return };
+        if self.refused.lock().await.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        info!("dns: addresses of the interfaces listened on changed, applying again");
+        let refused = match self.apply(spec).await {
+            Ok(r) => r.error.map(|e| {
+                warn!("dns: {e}");
+                text
+            }),
+            Err(e) => {
+                warn!("dns: {e}");
+                None
+            }
+        };
+        *self.refused.lock().await = refused;
     }
 
     /// The last configuration again (at start: after a reboot named is down).
@@ -515,6 +615,8 @@ impl Dns {
 
 #[cfg(test)]
 mod tests {
+    use madmind_api::firewall::IfName;
+
     use super::*;
 
     fn rec(name: &str, t: DnsRecordType, value: &str) -> DnsRecord {
@@ -540,6 +642,9 @@ mod tests {
             soa_minimum: 86_400,
             servers: vec![],
             records: vec![rec("www", DnsRecordType::A, "10.0.0.5")],
+            soa_mname: None,
+            soa_rname: None,
+            nameservers: vec![],
         }
     }
 
@@ -550,6 +655,7 @@ mod tests {
             options: DnsOptions {
                 mode: DnsMode::Recursive,
                 listen: vec!["192.168.1.1".parse().unwrap_or_else(|e| panic!("{e}"))],
+                listen_interfaces: vec![],
                 allow_query: vec!["localnets".into(), "10.0.0.0/8".into()],
                 forwarders: vec!["1.1.1.1".parse().unwrap_or_else(|e| panic!("{e}"))],
                 dnssec_validation: false,
@@ -561,7 +667,7 @@ mod tests {
     #[test]
     fn configuration_files() {
         let mut s = spec();
-        let o = options(&s.options);
+        let o = options(&s.options, listen_on(&Paths::default(), &s.options).as_deref());
         for l in [
             "listen-on { 127.0.0.1; 192.168.1.1; };",
             "allow-query { localnets; 10.0.0.0/8; };",
@@ -573,7 +679,7 @@ mod tests {
         }
         s.options.mode = DnsMode::NonRecursive;
         s.options.listen.clear();
-        let o = options(&s.options);
+        let o = options(&s.options, listen_on(&Paths::default(), &s.options).as_deref());
         assert!(o.contains("recursion no;") && o.contains("listen-on { any; };") && !o.contains("forwarders"));
 
         s.zones.push(DnsZone {
@@ -595,6 +701,30 @@ mod tests {
     }
 
     #[test]
+    fn listened_interfaces_never_widen_to_any() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let p = Paths { net: dir.path().to_path_buf(), ..Paths::default() };
+        let mut o = spec().options;
+        o.listen.clear();
+        let name = |n: &str| IfName::try_from(n.to_owned()).unwrap_or_else(|e| panic!("{e:?}"));
+        // chosen, not there: 127.0.0.1 only
+        o.listen_interfaces = vec![name("gone0")];
+        assert_eq!(listen_on(&p, &o), Some(vec![]));
+        assert!(options(&o, listen_on(&p, &o).as_deref()).contains("listen-on { 127.0.0.1; };"));
+        // the kernel's addresses of an interface that is there
+        let sys = Paths::default();
+        o.listen_interfaces = vec![name("lo")];
+        assert!(listen_on(&sys, &o).is_some_and(|a| a.contains(&Ipv4Addr::LOCALHOST)));
+        assert!(options(&o, listen_on(&sys, &o).as_deref()).contains("listen-on { 127.0.0.1; };"));
+        // nothing chosen: every address
+        o.listen_interfaces.clear();
+        assert_eq!(listen_on(&p, &o), None);
+        let mut a = spec();
+        a.options.listen_interfaces = vec![name("eth+")];
+        assert!(a.check().is_err());
+    }
+
+    #[test]
     fn records() {
         let mut z = zone("lab.local");
         z.records = vec![
@@ -612,6 +742,42 @@ mod tests {
         // long texts: strings of at most 255 bytes
         assert_eq!(txt(&"x".repeat(300)), format!("\"{}\" \"{}\"", "x".repeat(255), "x".repeat(45)));
         assert_eq!(serial_of(&f), Some(7));
+    }
+
+    #[test]
+    fn authority_records() {
+        use madmind_api::dns::DnsNameserver;
+
+        // a zone from before 2.40.0: the same SOA and NS as then
+        let f = zone_file(&zone("lab.local"), 7);
+        assert!(f.contains("@   IN  SOA ns1.lab.local. admin.lab.local. (\n        7 ; serial\n"), "{f}");
+        assert!(f.contains("@   IN  NS  ns1.lab.local.\nns1 IN  A   127.0.0.1\n"), "{f}");
+        // a reverse zone: localhost, no address made up
+        let mut r = zone("2.0.192.in-addr.arpa");
+        r.records = vec![rec("10", DnsRecordType::PTR, "host.example.test")];
+        let f = zone_file(&r, 7);
+        assert!(f.contains("@   IN  SOA localhost. root.localhost. ("), "{f}");
+        assert!(f.contains("@   IN  NS  localhost.\n") && !f.contains("127.0.0.1") && !f.contains(" A "), "{f}");
+        assert!(f.contains("10                   IN  PTR     host.example.test.\n"), "{f}");
+        // configured: SOA, NS, glue only inside the zone
+        let mut z = zone("example.test");
+        z.soa_rname = Some("hostmaster.example.test".into());
+        z.nameservers = vec![
+            DnsNameserver {
+                name: "ns1.example.test".into(),
+                ipv4: Some(std::net::Ipv4Addr::new(192, 0, 2, 53)),
+                ipv6: "2001:db8::53".parse().ok(),
+            },
+            DnsNameserver { name: "ns.example.net.".into(), ipv4: None, ipv6: None },
+        ];
+        let f = zone_file(&z, 7);
+        assert!(f.contains("@   IN  SOA ns1.example.test. hostmaster.example.test. ("), "{f}");
+        assert!(f.contains("@   IN  NS  ns1.example.test.\n@   IN  NS  ns.example.net.\n"), "{f}");
+        let glue = "ns1.example.test. IN  A   192.0.2.53\nns1.example.test. IN  AAAA 2001:db8::53\n";
+        assert!(f.contains(glue), "{f}");
+        assert!(!f.contains("127.0.0.1") && !f.contains("ns.example.net. IN"), "{f}");
+        z.soa_mname = Some("primary.example.test".into());
+        assert!(zone_file(&z, 7).contains("@   IN  SOA primary.example.test. hostmaster.example.test. ("));
     }
 
     #[test]

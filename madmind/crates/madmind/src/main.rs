@@ -15,6 +15,7 @@ mod events;
 mod files;
 mod firewall;
 mod host;
+mod ifaddr;
 mod ipsec;
 mod lifecycle;
 mod monitor;
@@ -229,10 +230,19 @@ async fn serve(args: Args) -> Result<()> {
     let ovpn = Arc::new(ovpn::Ovpn::new(PathBuf::from(ovpn::STATE_PATH), ovpn::Paths::default()));
     let boot = ovpn.clone();
     tokio::spawn(async move { boot.start().await });
-    // DNS: the last configuration of named again
+    // DNS: the last configuration of named again, then kept in line with
+    // the addresses of the interfaces it listens on
     let dns = Arc::new(dns::Dns::new(PathBuf::from(dns::STATE_PATH), dns::Paths::default()));
-    let boot = dns.clone();
-    tokio::spawn(async move { boot.start().await });
+    let watcher = dns.clone();
+    tokio::spawn(async move {
+        watcher.start().await;
+        let mut tick = tokio::time::interval(dns::WATCH_INTERVAL);
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            watcher.watch().await;
+        }
+    });
     // DHCP: the last configuration of Kea again, then kept in line
     // (interfaces coming up, Kea stopped from outside)
     let dhcp = Arc::new(dhcp::Dhcp::new(PathBuf::from(dhcp::STATE_PATH), dhcp::Paths::default()));

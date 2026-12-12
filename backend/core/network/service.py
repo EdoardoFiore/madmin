@@ -33,10 +33,12 @@ class NetworkService:
     """Service class for network interface information."""
     
     @staticmethod
-    def get_interfaces() -> List[Dict]:
+    def get_interfaces(include_virtual: bool = False) -> List[Dict]:
         """
-        Get all network interfaces with their details.
-        
+        Get all network interfaces with their details. Virtual and tunnel
+        interfaces (wg, tun, tap, veth, bridges) only with include_virtual;
+        never lo.
+
         Returns:
             List of dicts with interface info: name, addresses, mac, status, stats
         """
@@ -61,8 +63,8 @@ class NetworkService:
             pool_ips = managed_ips()
             
             for iface_name, addrs in if_addrs.items():
-                # Skip virtual/tunnel interfaces
-                if iface_name.startswith(VIRTUAL_IFACE_PREFIXES):
+                # Skip virtual/tunnel interfaces (callers that list them opt in)
+                if iface_name == 'lo' or (not include_virtual and iface_name.startswith(VIRTUAL_IFACE_PREFIXES)):
                     continue
 
                 iface_info = {

@@ -1069,6 +1069,96 @@ def test_dns_through_madmind(token):
     assert "e2e.lab" not in sh("cat", "/etc/bind/named.conf.local").stdout
 
 
+def test_dns_authority_and_reverse_zone(token):
+    """2.40.0 (issues #7, #8): SOA and NS of a master zone as configured, glue
+    only inside the zone, an inside name server without an address refused;
+    a reverse zone answers PTR with no made-up loopback record."""
+    base = "/api/modules/dns"
+    zones = []
+    try:
+        status, zone = request("POST", f"{base}/zones", {
+            "name": "e2e-auth.test", "soa_rname": "hostmaster@e2e-auth.test",
+            "nameservers": json.dumps([{"name": "ns1.e2e-auth.test", "ipv4": "192.0.2.53"},
+                                       {"name": "ns.example.net"}])}, token=token, timeout=120)
+        assert status == 201, zone
+        zones.append(zone["id"])
+        status, out = request("POST", f"{base}/zones", {
+            "name": "e2e-bad.test", "nameservers": json.dumps([{"name": "ns1.e2e-bad.test"}])},
+            token=token, timeout=120)
+        assert status == 400, out
+        status, out = request("POST", f"{base}/zones", {
+            "name": "e2e-bad.test", "nameservers": json.dumps([{"name": "ns.example.net", "ipv4": "192.0.2.1"}])},
+            token=token, timeout=120)
+        assert status == 400, out
+
+        status, rev = request("POST", f"{base}/zones", {"name": "2.0.192.in-addr.arpa"}, token=token, timeout=120)
+        assert status == 201, rev
+        zones.append(rev["id"])
+        status, rec = request("POST", f"{base}/zones/{rev['id']}/records",
+                              {"record_type": "PTR", "name": "10", "value": "host.e2e-auth.test"},
+                              token=token, timeout=120)
+        assert status == 201, rec
+
+        status, out = request("POST", f"{base}/start", token=token, timeout=180)
+        assert status == 200, out
+        wait_for(lambda: _dig("e2e-auth.test", "SOA").startswith("ns1.e2e-auth.test. hostmaster.e2e-auth.test."),
+                 timeout=30, what="SOA as configured")
+        assert sorted(_dig("e2e-auth.test", "NS").split()) == ["ns.example.net.", "ns1.e2e-auth.test."]
+        assert _dig("ns1.e2e-auth.test") == "192.0.2.53"
+        assert _dig("ns.example.net.e2e-auth.test") == ""
+        assert sh("dig", "@127.0.0.1", "-x", "192.0.2.10", "+short", "+time=2", "+tries=1",
+                  check=False).stdout.strip() == "host.e2e-auth.test."
+        assert _dig("2.0.192.in-addr.arpa", "NS") == "localhost."
+        reverse_file = sh("cat", "/etc/bind/zones/db.2.0.192.in-addr.arpa").stdout
+        assert "127.0.0.1" not in reverse_file and " A " not in reverse_file, reverse_file
+        for path in ("/etc/bind/zones/db.e2e-auth.test", "/etc/bind/zones/db.2.0.192.in-addr.arpa"):
+            name = path.rsplit("db.", 1)[1]
+            assert sh("named-checkzone", name, path, check=False).returncode == 0, path
+        assert sh("named-checkconf", "-z", check=False).returncode == 0
+    finally:
+        request("POST", f"{base}/stop", token=token, timeout=180)
+        for zid in zones:
+            request("DELETE", f"{base}/zones/{zid}", token=token, timeout=120)
+
+
+def test_dns_listens_on_a_tunnel(token):
+    """2.40.0 (issue #6): a WireGuard interface is listed and listened on; its
+    address is picked up when it comes, without a save; port 53 opens on the
+    chosen interfaces only."""
+    base = "/api/modules/dns"
+    options = "/etc/bind/named.conf.options"
+    dev, addr = "wg77", "10.77.60.1"
+    sh("ip", "link", "del", dev, check=False)
+    sh("ip", "link", "add", dev, "type", "wireguard")
+    sh("ip", "link", "set", dev, "up")
+    status, before = request("GET", f"{base}/settings", token=token)
+    keep = {k: before[k] for k in ("mode", "listen_interfaces", "system_forwarders",
+                                   "allow_query", "dnssec_validation")}
+    try:
+        sh("ip", "addr", "add", "10.77.61.1/24", "dev", dev)
+        status, ifaces = request("GET", f"{base}/interfaces", token=token)
+        assert status == 200 and dev in [i["name"] for i in ifaces], ifaces
+        sh("ip", "addr", "flush", "dev", dev)
+        status, out = request("PUT", f"{base}/settings", dict(keep, listen_interfaces=json.dumps([dev])),
+                              token=token, timeout=120)
+        assert status == 200, out
+        status, out = request("POST", f"{base}/start", token=token, timeout=180)
+        assert status == 200, out
+        assert "listen-on { 127.0.0.1; };" in sh("cat", options).stdout
+        wait_for(lambda: f'iifname "{dev}" udp dport 53' in sh("nft", "list", "chain", "inet", "madmin",
+                                                                 "mod_dns_input").stdout,
+                 timeout=30, what="port 53 open on the tunnel only")
+        sh("ip", "addr", "add", f"{addr}/24", "dev", dev)
+        wait_for(lambda: f"listen-on {{ 127.0.0.1; {addr}; }};" in sh("cat", options).stdout,
+                 timeout=60, what="address of the tunnel listened on")
+        wait_for(lambda: sh("dig", f"@{addr}", "localhost", "+short", "+time=2", "+tries=1",
+                            check=False).returncode == 0, timeout=30, what="named answering on the tunnel")
+    finally:
+        request("POST", f"{base}/stop", token=token, timeout=180)
+        request("PUT", f"{base}/settings", keep, token=token, timeout=120)
+        sh("ip", "link", "del", dev, check=False)
+
+
 def test_dns_settings_round_trip(token):
     """2.38.1 (issue #5): a custom query ACL and the listener choice are kept
     as saved across unchanged saves; chosen interfaces without an address

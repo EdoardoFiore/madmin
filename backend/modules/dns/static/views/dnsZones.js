@@ -124,6 +124,18 @@ function setupZonesActions(zones, container, perms) {
         if (typeSelect) typeSelect.value = 'master';
         new bootstrap.Modal(document.getElementById('modal-new-zone')).show();
     });
+    document.getElementById('btn-zone-from-subnet')?.addEventListener('click', () => {
+        const zone = reverseZoneOf(document.getElementById('new-zone-subnet')?.value || '');
+        if (!zone) {
+            showToast(t('dns.reverseSubnetInvalid'), 'error');
+            return;
+        }
+        document.getElementById('new-zone-name').value = zone;
+        const typeSelect = document.getElementById('new-zone-type');
+        if (typeSelect) typeSelect.value = 'master';
+        const fwdGroup = document.getElementById('new-zone-fwd-group');
+        if (fwdGroup) fwdGroup.style.display = 'none';
+    });
     document.getElementById('btn-create-zone')?.addEventListener('click', () => createZone(container, perms));
 
     // Toggle forward servers visibility (new zone)
@@ -425,11 +437,15 @@ function setupZoneDetailActions(zone, zoneId, container, perms) {
         }
         const fwdInput = document.getElementById('edit-zone-fwd-servers');
         if (fwdInput) fwdInput.value = fwdServers;
+        const authGroup = document.getElementById('edit-zone-authority-group');
+        if (authGroup) authGroup.style.display = zone.zone_type === 'master' ? '' : 'none';
         new bootstrap.Modal(document.getElementById('modal-edit-zone')).show();
     });
     document.getElementById('edit-zone-type')?.addEventListener('change', (e) => {
         const fwdGroup = document.getElementById('edit-zone-fwd-group');
         if (fwdGroup) fwdGroup.style.display = e.target.value !== 'master' ? '' : 'none';
+        const authGroup = document.getElementById('edit-zone-authority-group');
+        if (authGroup) authGroup.style.display = e.target.value === 'master' ? '' : 'none';
     });
     document.getElementById('btn-save-zone')?.addEventListener('click', () => saveZone(zoneId, container, perms));
 
@@ -521,8 +537,19 @@ async function saveZone(zoneId, container, perms) {
             return;
         }
         data.forward_servers = JSON.stringify(forwardServers.split(',').map(s => s.trim()).filter(Boolean));
+        data.soa_mname = '';
+        data.soa_rname = '';
+        data.nameservers = '';
     } else {
         data.forward_servers = null;
+        data.soa_mname = document.getElementById('edit-zone-mname')?.value.trim() || '';
+        data.soa_rname = document.getElementById('edit-zone-rname')?.value.trim() || '';
+        const ns = parseNameservers(document.getElementById('edit-zone-ns')?.value || '');
+        if (ns === null) {
+            showToast(t('dns.nameserversInvalid'), 'error');
+            return;
+        }
+        data.nameservers = ns.length ? JSON.stringify(ns) : '';
     }
 
     try {
@@ -534,6 +561,50 @@ async function saveZone(zoneId, container, perms) {
         bootstrap.Modal.getInstance(document.getElementById('modal-edit-zone'))?.hide();
         await renderDnsZoneDetail(container, zoneId, perms);
     } catch (err) { showToast(err.message, 'error'); }
+}
+
+// ============================================================
+//  ZONE AUTHORITY HELPERS
+// ============================================================
+
+/** "hostmaster.example.test" (SOA RNAME) as hostmaster@example.test. */
+function rnameAsEmail(rname) {
+    if (!rname) return '';
+    const i = rname.indexOf('.');
+    return i > 0 ? `${rname.slice(0, i)}@${rname.slice(i + 1)}` : rname;
+}
+
+/** Stored name servers (JSON) as lines "name [ipv4] [ipv6]". */
+function nameserversAsText(json) {
+    if (!json) return '';
+    try {
+        return JSON.parse(json).map(ns => [ns.name, ns.ipv4, ns.ipv6].filter(Boolean).join(' ')).join('\n');
+    } catch (e) { return ''; }
+}
+
+/** Lines "name [ipv4] [ipv6]" as [{name, ipv4, ipv6}]; null when a line is not one. */
+function parseNameservers(text) {
+    const out = [];
+    for (const line of text.split('\n').map(l => l.trim()).filter(Boolean)) {
+        const [name, ...addrs] = line.split(/\s+/);
+        if (!name || addrs.length > 2) return null;
+        const ns = { name };
+        for (const a of addrs) {
+            if (a.includes(':') && !ns.ipv6) ns.ipv6 = a;
+            else if (/^\d+\.\d+\.\d+\.\d+$/.test(a) && !ns.ipv4) ns.ipv4 = a;
+            else return null;
+        }
+        out.push(ns);
+    }
+    return out;
+}
+
+/** 192.0.2.0/24 → 2.0.192.in-addr.arpa (/8, /16, /24 only); null otherwise. */
+function reverseZoneOf(subnet) {
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(8|16|24)$/.exec(subnet.trim());
+    if (!m || m.slice(1, 5).some(o => Number(o) > 255)) return null;
+    const octets = m.slice(1, 1 + Number(m[5]) / 8);
+    return `${octets.reverse().join('.')}.in-addr.arpa`;
 }
 
 // ============================================================
@@ -665,6 +736,13 @@ function renderNewZoneModal() {
                         <div class="mb-3">
                             <label class="form-label">${t('dns.zoneName')}</label>
                             <input type="text" class="form-control" id="new-zone-name" placeholder="es. lab.local">
+                            <div class="input-group input-group-sm mt-2">
+                                <input type="text" class="form-control" id="new-zone-subnet" placeholder="192.0.2.0/24">
+                                <button class="btn btn-outline-secondary" type="button" id="btn-zone-from-subnet">
+                                    ${t('dns.reverseFromSubnet')}
+                                </button>
+                            </div>
+                            <small class="form-hint">${t('dns.reverseFromSubnetHint')}</small>
                         </div>
                         <div class="mb-3">
                             <label class="form-label">${t('dns.type')}</label>
@@ -854,6 +932,24 @@ function renderEditZoneModal(zone) {
                             <label class="form-label">${t('dns.remoteServers')}</label>
                             <input type="text" class="form-control" id="edit-zone-fwd-servers" placeholder="10.0.0.1, 10.0.0.2">
                             <small class="form-hint">${t('dns.ipSeparated')}</small>
+                        </div>
+                        <div id="edit-zone-authority-group">
+                            <div class="mb-3">
+                                <label class="form-label">${t('dns.soaMname')}</label>
+                                <input type="text" class="form-control" id="edit-zone-mname" value="${escapeHtml(zone.soa_mname || '')}"
+                                       placeholder="${escapeHtml(zone.is_reverse ? 'localhost' : `ns1.${zone.name}`)}">
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label">${t('dns.soaRname')}</label>
+                                <input type="text" class="form-control" id="edit-zone-rname" value="${escapeHtml(rnameAsEmail(zone.soa_rname))}"
+                                       placeholder="${escapeHtml(zone.is_reverse ? 'root@localhost' : `admin@${zone.name}`)}">
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label">${t('dns.nameservers')}</label>
+                                <textarea class="form-control font-monospace" id="edit-zone-ns" rows="3"
+                                          placeholder="ns1.${escapeHtml(zone.name)} 192.0.2.53">${escapeHtml(nameserversAsText(zone.nameservers))}</textarea>
+                                <small class="form-hint">${t('dns.nameserversHint')}</small>
+                            </div>
                         </div>
                         <div class="mb-3">
                             <label class="form-label">${t('dns.description')}</label>

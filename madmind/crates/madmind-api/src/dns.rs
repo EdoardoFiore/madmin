@@ -9,14 +9,18 @@
 //! they replace the files named reads, then starts, reloads or stops named.
 //! `dns_check` runs the same checks and changes nothing.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::firewall::IfName;
+
 pub const MAX_ZONES: usize = 1000;
 pub const MAX_RECORDS: usize = 20_000;
 pub const MAX_SERVERS: usize = 16;
+/// Name servers of a zone (NS records of its apex).
+pub const MAX_NAMESERVERS: usize = 13;
 /// Longest TXT value (split into 255-byte strings when written).
 pub const MAX_TXT: usize = 4000;
 /// Largest TTL BIND takes (RFC 2181: 2^31 - 1).
@@ -53,6 +57,18 @@ pub fn valid_owner(s: &str) -> bool {
     s.len() <= 253 && s.split('.').enumerate().all(|(i, l)| (i == 0 && l == "*") || label(l))
 }
 
+/// `name` is `zone` or inside it (case and final dots ignored).
+pub fn in_zone(name: &str, zone: &str) -> bool {
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    let zone = zone.trim_end_matches('.').to_ascii_lowercase();
+    name == zone || name.ends_with(&format!(".{zone}"))
+}
+
+/// A reverse zone (`2.0.192.in-addr.arpa`, `...ip6.arpa`).
+pub fn is_reverse(zone: &str) -> bool {
+    in_zone(zone, "in-addr.arpa") || in_zone(zone, "ip6.arpa")
+}
+
 /// An element of `allow-query`: a keyword, an address or a network,
 /// optionally negated with '!'.
 pub fn valid_acl(s: &str) -> bool {
@@ -84,10 +100,16 @@ pub enum DnsMode {
 #[serde(deny_unknown_fields)]
 pub struct DnsOptions {
     pub mode: DnsMode,
-    /// IPv4 addresses to listen on (127.0.0.1 is added); empty = all.
+    /// IPv4 addresses to listen on (127.0.0.1 is added); empty, and no
+    /// `listen_interfaces`, = all.
     #[serde(default)]
     #[schemars(with = "Vec<String>")]
     pub listen: Vec<Ipv4Addr>,
+    /// Interfaces whose IPv4 addresses are listened on too, read by madmind
+    /// at each apply and kept in line while they come and go. Chosen
+    /// interfaces without an address never mean all: 127.0.0.1 only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listen_interfaces: Vec<IfName>,
     /// `allow-query` elements (keywords, addresses, networks).
     pub allow_query: Vec<String>,
     #[serde(default)]
@@ -191,6 +213,21 @@ fn default_minimum() -> u32 {
     86_400
 }
 
+/// An authoritative name server of a master zone: an NS record of its apex,
+/// and its addresses (glue), allowed only for a name inside the zone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DnsNameserver {
+    /// Host name, written absolute.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub ipv4: Option<Ipv4Addr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub ipv6: Option<Ipv6Addr>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DnsZone {
@@ -213,6 +250,46 @@ pub struct DnsZone {
     /// Master zones: the records.
     #[serde(default)]
     pub records: Vec<DnsRecord>,
+    /// Master zones: SOA MNAME. None: the first name server, else the
+    /// default (`ns1.<zone>`, `localhost` for a reverse zone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soa_mname: Option<String>,
+    /// Master zones: SOA RNAME, the mailbox as a name
+    /// (`hostmaster.example.test`). None: `admin.<zone>`, `root.localhost`
+    /// for a reverse zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soa_rname: Option<String>,
+    /// Master zones: the NS records of the apex. None: the default
+    /// (`ns1.<zone>` with 127.0.0.1, `localhost` for a reverse zone).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nameservers: Vec<DnsNameserver>,
+}
+
+impl DnsZone {
+    /// SOA and name servers: only on a master zone, valid names, each name
+    /// server once, glue only inside the zone.
+    fn check_authority(&self) -> Result<(), String> {
+        let named = self.soa_mname.is_some() || self.soa_rname.is_some() || !self.nameservers.is_empty();
+        if named && self.kind != DnsZoneKind::Master {
+            return Err("SOA and name servers only on a master zone".into());
+        }
+        if let Some(n) = [&self.soa_mname, &self.soa_rname].into_iter().flatten().find(|n| !valid_host(n)) {
+            return Err(format!("SOA name {n:?} not valid"));
+        }
+        if self.nameservers.len() > MAX_NAMESERVERS {
+            return Err(format!("more than {MAX_NAMESERVERS} name servers"));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for ns in &self.nameservers {
+            if !valid_host(&ns.name) || !seen.insert(ns.name.trim_end_matches('.').to_ascii_lowercase()) {
+                return Err(format!("name server {:?}: not valid or repeated", ns.name));
+            }
+            if (ns.ipv4.is_some() || ns.ipv6.is_some()) && !in_zone(&ns.name, &self.name) {
+                return Err(format!("name server {}: addresses only for a name inside the zone", ns.name));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -231,8 +308,11 @@ pub struct DnsApply {
 impl DnsApply {
     pub fn check(&self) -> Result<(), String> {
         let o = &self.options;
-        if o.listen.len() > 64 || o.forwarders.len() > MAX_SERVERS {
-            return Err("too many listen addresses or forwarders".into());
+        if o.listen.len() > 64 || o.listen_interfaces.len() > 64 || o.forwarders.len() > MAX_SERVERS {
+            return Err("too many listen addresses, interfaces or forwarders".into());
+        }
+        if let Some(i) = o.listen_interfaces.iter().find(|i| i.as_str().contains('+')) {
+            return Err(format!("listen_interfaces: {i} is a pattern, not an interface"));
         }
         if o.allow_query.is_empty() || o.allow_query.len() > 64 {
             return Err("allow_query: 1 to 64 elements".into());
@@ -268,6 +348,7 @@ impl DnsApply {
             if z.servers.len() > MAX_SERVERS {
                 return Err(format!("zone {}: too many servers", z.name));
             }
+            z.check_authority().map_err(|e| format!("zone {}: {e}", z.name))?;
             records += z.records.len();
             for r in &z.records {
                 r.check().map_err(|e| format!("zone {}: {e}", z.name))?;
@@ -350,6 +431,7 @@ mod tests {
         let opts = DnsOptions {
             mode: DnsMode::Recursive,
             listen: vec![],
+            listen_interfaces: vec![],
             allow_query: vec!["localnets".into()],
             forwarders: vec![],
             dnssec_validation: false,
@@ -364,6 +446,9 @@ mod tests {
             soa_minimum: 86_400,
             servers: vec![],
             records: vec![],
+            soa_mname: None,
+            soa_rname: None,
+            nameservers: vec![],
         };
         let mut a = DnsApply {
             running: true,
@@ -381,5 +466,45 @@ mod tests {
         assert!(a.check().is_ok());
         a.options.allow_query = vec!["any; }; include \"/x\"".into()];
         assert!(a.check().is_err());
+    }
+
+    #[test]
+    fn zone_authority() {
+        assert!(in_zone("ns1.Example.test.", "example.test") && in_zone("example.test", "example.test."));
+        assert!(!in_zone("ns1.otherexample.test", "example.test"));
+        assert!(is_reverse("2.0.192.in-addr.arpa") && is_reverse("8.b.d.0.1.0.0.2.ip6.arpa"));
+        assert!(!is_reverse("arpa.example.test"));
+
+        let ns = |name: &str, v4: Option<&str>| DnsNameserver {
+            name: name.into(),
+            ipv4: v4.map(|a| a.parse().unwrap_or_else(|e| panic!("{e}"))),
+            ipv6: None,
+        };
+        let mut z = DnsZone {
+            name: "example.test".into(),
+            kind: DnsZoneKind::Master,
+            ttl_default: 3600,
+            soa_refresh: 3600,
+            soa_retry: 600,
+            soa_expire: 604_800,
+            soa_minimum: 86_400,
+            servers: vec![],
+            records: vec![],
+            soa_mname: Some("ns1.example.test.".into()),
+            soa_rname: Some("hostmaster.example.test".into()),
+            nameservers: vec![ns("ns1.example.test", Some("192.0.2.53")), ns("ns.example.net", None)],
+        };
+        assert_eq!(z.check_authority(), Ok(()));
+        z.nameservers.push(ns("NS1.example.test.", None));
+        assert!(z.check_authority().is_err(), "repeated");
+        z.nameservers.pop();
+        z.nameservers.push(ns("ns2.example.net", Some("198.51.100.53")));
+        assert!(z.check_authority().is_err(), "glue outside the zone");
+        z.nameservers.pop();
+        z.soa_rname = Some("host master".into());
+        assert!(z.check_authority().is_err());
+        z.soa_rname = None;
+        z.kind = DnsZoneKind::Forward;
+        assert!(z.check_authority().is_err(), "forward zone");
     }
 }

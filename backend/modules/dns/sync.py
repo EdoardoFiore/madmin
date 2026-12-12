@@ -35,6 +35,10 @@ _MODES = ("recursive", "forward_only", "non_recursive")
 _ACL_KEYWORDS = ("any", "none", "localhost", "localnets")
 _LABEL = r"[A-Za-z0-9_][A-Za-z0-9_-]{0,62}"
 _ZONE_RE = re.compile(rf"{_LABEL}(\.{_LABEL})*")
+
+
+def _host_ok(value: str) -> bool:
+    return len(value) <= 253 and bool(_ZONE_RE.fullmatch(value))
 _MAX_TTL = 2_147_483_647
 
 
@@ -90,43 +94,38 @@ def acl(value) -> list[str]:
     return out or ["localnets"]
 
 
-# Listened on when interfaces are chosen but none of them has an address: an
-# empty list would be `listen-on { any; }`, the opposite of the choice.
-_LOOPBACK_ONLY = ["127.0.0.1"]
+_IFNAME = re.compile(r"[A-Za-z0-9._@][A-Za-z0-9._@-]{0,14}")
 
 
-def listen_addresses(interfaces) -> list[str]:
-    """The IPv4 addresses of the interfaces named (empty list: all). Chosen
-    interfaces without an address (absent, down, unreadable) never widen it:
-    with none left named listens on 127.0.0.1 only."""
+def listen_spec(interfaces) -> tuple[list[str], list[str]]:
+    """(listen, listen_interfaces) for madmind. The interfaces go by name:
+    madmind reads their IPv4 addresses itself and follows them as they come
+    and go (wg0 started after named, DHCP renewal). A chosen interface with
+    no address never widens listening: named stays on 127.0.0.1. A stored
+    value that is not a list of names listens on 127.0.0.1 only."""
     try:
         names = _json_list(interfaces)
     except (TypeError, ValueError):
         logger.error("DNS listen_interfaces: not a JSON list, listening on 127.0.0.1 only")
-        return list(_LOOPBACK_ONLY)
-    if not names:
-        return []
-    from core.network.service import network_service
-    try:
-        ifaces = {i["name"]: i for i in network_service.get_interfaces()}
-    except Exception as e:
-        logger.warning(f"DNS: interface addresses not read, listening on 127.0.0.1 only: {e}")
-        return list(_LOOPBACK_ONLY)
-    out = []
+        return ["127.0.0.1"], []
+    good = []
     for name in names:
-        ip = (ifaces.get(name) or {}).get("ipv4")
-        if ip:
-            out.append(str(ipaddress.IPv4Address(str(ip).split("/")[0])))
+        if isinstance(name, str) and _IFNAME.fullmatch(name) and name not in good:
+            good.append(name)
         else:
-            logger.warning(f"DNS: interface {name!r} has no IPv4 address, not listened on")
-    return out or list(_LOOPBACK_ONLY)
+            logger.error(f"DNS listen_interfaces {name!r} skipped: not an interface name")
+    if names and not good:
+        return ["127.0.0.1"], []
+    return [], good[:64]
 
 
 def options_spec(settings) -> dict:
     mode = settings.mode if settings.mode in _MODES else "recursive"
+    listen, interfaces = listen_spec(settings.listen_interfaces)
     return {
         "mode": mode,
-        "listen": listen_addresses(settings.listen_interfaces),
+        "listen": listen,
+        "listen_interfaces": interfaces,
         "allow_query": acl(settings.allow_query or "localnets"),
         "forwarders": _ips(settings.system_forwarders, "system forwarder"),
         "dnssec_validation": bool(settings.dnssec_validation),
@@ -171,6 +170,47 @@ def record_spec(r) -> dict:
     return spec
 
 
+def authority_spec(zone, name: str) -> dict:
+    """SOA names and name servers of a master zone, as stored (absent: the
+    default). Glue outside the zone is dropped and logged: madmind refuses
+    it and would refuse the whole set."""
+    from .models import in_zone
+    out = {}
+    for field in ("soa_mname", "soa_rname"):
+        value = getattr(zone, field, None)
+        if value:
+            if _host_ok(str(value).rstrip(".")):
+                out[field] = str(value).rstrip(".")
+            else:
+                logger.error(f"DNS zone {name}: {field} {value!r} not valid, default used")
+    try:
+        servers = _json_list(getattr(zone, "nameservers", None))
+    except (TypeError, ValueError):
+        logger.error(f"DNS zone {name}: nameservers not a JSON list, default used")
+        servers = []
+    nameservers, seen = [], set()
+    for ns in servers[:13]:
+        host = str((ns or {}).get("name") or "").rstrip(".") if isinstance(ns, dict) else ""
+        if not _host_ok(host) or host.lower() in seen:
+            logger.error(f"DNS zone {name}: name server {ns!r} skipped")
+            continue
+        seen.add(host.lower())
+        entry = {"name": host}
+        for key, kind in (("ipv4", ipaddress.IPv4Address), ("ipv6", ipaddress.IPv6Address)):
+            if ns.get(key):
+                try:
+                    entry[key] = str(kind(str(ns[key])))
+                except ValueError:
+                    logger.error(f"DNS zone {name}: {key} of {host} not valid, left out")
+        if ("ipv4" in entry or "ipv6" in entry) and not in_zone(host, name):
+            logger.error(f"DNS zone {name}: {host} is outside the zone, its addresses left out")
+            entry = {"name": host}
+        nameservers.append(entry)
+    if nameservers:
+        out["nameservers"] = nameservers
+    return out
+
+
 def zone_spec(zone, records) -> dict:
     """A zone as madmind takes it (ValueError when the zone is not
     acceptable; a bad record is left out and logged)."""
@@ -197,6 +237,7 @@ def zone_spec(zone, records) -> dict:
             except (ValueError, TypeError) as e:
                 logger.error(f"DNS record {r.name!r} {r.record_type} in {name} skipped: {e}")
         spec["records"] = recs
+        spec.update(authority_spec(zone, name))
     else:
         servers = _ips(zone.forward_servers, f"server of {name}")
         if not servers:

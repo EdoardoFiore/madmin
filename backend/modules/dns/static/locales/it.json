@@ -138,5 +138,13 @@
   "listenAll": "Tutte le interfacce",
   "listenSelected": "Solo quelle selezionate",
   "ifaceAbsent": "assente",
-  "listenNoneSelected": "Seleziona almeno un'interfaccia o scegli 'Tutte le interfacce'."
+  "listenNoneSelected": "Seleziona almeno un'interfaccia o scegli 'Tutte le interfacce'.",
+  "reverseFromSubnet": "Zona inversa da subnet",
+  "reverseFromSubnetHint": "Per una rete IPv4 /8, /16 o /24 compila il nome della zona inversa (in-addr.arpa).",
+  "reverseSubnetInvalid": "Indica una rete IPv4 /8, /16 o /24 (es. 192.0.2.0/24).",
+  "soaMname": "Server primario (SOA MNAME)",
+  "soaRname": "Email responsabile (SOA RNAME)",
+  "nameservers": "Name server (NS)",
+  "nameserversHint": "Uno per riga: nome [IPv4] [IPv6]. Gli indirizzi (glue) solo per i nomi dentro la zona. Vuoto: il valore predefinito.",
+  "nameserversInvalid": "Ogni riga dei name server è: nome [IPv4] [IPv6]."
 }
