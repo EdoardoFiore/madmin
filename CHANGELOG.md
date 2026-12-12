@@ -8,6 +8,11 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.44.1] - 2026-12-12
+
+### Fixed
+- Page Manager on an instance not linked to a manager: the list of backups on the manager answered with an error (409) instead of an empty list.
+
 ## [2.44.0] - 2026-12-12
 
 Support access from the manager only with the customer's consent; restore from the manager only on the instance. Works with MADMIN Manager 1.14.0 or later for support (`support.ui.open` and `support.ssh.grant` are now at version 2); a 1.13 manager can still do everything else.
