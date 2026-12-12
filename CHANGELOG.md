@@ -8,6 +8,20 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.39.0] - 2026-12-12
+
+IPv6 is blocked (issue #3). MADMIN does not support IPv6 yet: until now it let it through untouched, so a machine that got an IPv6 address (SLAAC from the provider or the hypervisor) answered on it with none of the firewall rules.
+
+### Changed
+- Nothing new reaches the machine or crosses it over IPv6, whatever the rules say. The machine's own IPv6 keeps working: loopback, replies to the connections it opens, the ICMPv6 a link needs (errors, neighbor and router discovery, MLD queries) and DHCPv6 replies.
+- The same at boot, in the fail-closed table loaded before MADMIN starts.
+
+### Upgrade notes
+- After the update, IPv6 connections to the machine or through it are refused: a service reached over IPv6 (the panel, SSH, a VPN endpoint) has to be reached over IPv4. Connections already open stay up.
+
+### Tests
+- madmind: golden scripts with the IPv6 chain, the boot table, the chain name reserved in the IR. e2e: in network namespaces, IPv6 to the machine and through it refused even where an IPv4 rule accepts the port, echo requests unanswered, the machine's own IPv6 (neighbor discovery, its connections and pings) working.
+
 ## [2.38.1] - 2026-12-12
 
 Fixes from the issues opened on GitHub (#1, #2, #4, #5). DNS 1.6.1, reverse proxy 1.8.1.
