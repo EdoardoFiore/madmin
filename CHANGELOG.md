@@ -8,6 +8,11 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.40.1] - 2026-12-12
+
+### Fixed
+- madmind's tests build again (2.40.0 left the new interface path out of the test fixtures of the DNS service), and the startup restore test raises madmind's error with its code.
+
 ## [2.40.0] - 2026-12-12
 
 DNS 1.7.0: the issues opened on GitHub about the DNS server (#6, #7, #8, #9, #10).
