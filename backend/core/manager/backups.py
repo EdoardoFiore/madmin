@@ -7,21 +7,24 @@ destination. It is encrypted with the per-instance passphrase agreed at
 enrollment (archive_crypto), so the manager can restore it on a reinstalled
 instance as well.
 
-A restore downloads the archive from the manager (which serves only this
-instance's backups) and runs the normal import_config, restart included.
+The manager never restores: it is an archive. The instance's administrators
+list its backups there and restore one from here (router.py, the CLI
+`python -m core.manager restore`): the archive comes from the manager (which
+serves only this instance's backups) and goes through the normal
+import_config, restart included.
 """
 import asyncio
 import hashlib
 import os
+import re
 import uuid
 
 import httpx
-from pydantic import Field
 
 from core.concurrency import resource_lock
 
-from . import protocol
-from .commands import CommandArgs, CommandContext, CommandError, NoArgs, command
+from . import identity as ident, protocol
+from .commands import CommandContext, CommandError, NoArgs, command
 
 _TIMEOUT = httpx.Timeout(600.0, connect=15.0)
 _CHUNK = 1024 * 1024
@@ -29,8 +32,9 @@ _CHUNK = 1024 * 1024
 
 def _identity():
     from .client import manager_agent
-    identity = manager_agent.identity
-    if identity is None:
+    # The CLI (python -m core.manager restore) has no running agent
+    identity = manager_agent.identity or ident.load_identity()
+    if identity is None or identity.revoked:
         raise CommandError("istanza non registrata", protocol.ERR_PRECONDITION)
     if not identity.backup_passphrase:
         raise CommandError("passphrase di backup assente: ripetere l'enrollment", protocol.ERR_PRECONDITION)
@@ -101,24 +105,52 @@ async def _backup_run(args: NoArgs, ctx: CommandContext) -> dict:
     return {"backup_id": stored.get("backup_id"), "size": size, "sha256": digest}
 
 
-class RestoreArgs(CommandArgs):
-    backup_id: str = Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
-# Persistent result: a restore ends with a restart of MADMIN, and a command
-# re-sent after it must not restore twice (see client.py)
-@command(protocol.CMD_BACKUP_RESTORE, RestoreArgs, timeout=1800, persist_result=True, progress=True)
-async def _backup_restore(args: RestoreArgs, ctx: CommandContext) -> dict:
+def _list(identity) -> list:
+    with httpx.Client(verify=identity.ssl_context(), timeout=httpx.Timeout(30.0, connect=15.0)) as client:
+        r = client.get(f"{identity.manager_url}/agent/backups")
+    if r.status_code != 200:
+        raise CommandError(f"elenco rifiutato dal manager (HTTP {r.status_code})")
+    try:
+        rows = r.json()
+    except ValueError:
+        raise CommandError("risposta del manager non valida")
+    out = []
+    for b in rows[:1000] if isinstance(rows, list) else []:
+        if not isinstance(b, dict) or not isinstance(b.get("id"), str) or not _UUID.match(b["id"]):
+            continue
+        size = b.get("size")
+        out.append({"id": b["id"], "created_at": str(b.get("created_at", ""))[:40],
+                    "size": size if isinstance(size, int) and not isinstance(size, bool) else None,
+                    "origin": str(b.get("origin", ""))[:40], "label": str(b.get("label", ""))[:200]})
+    return out
+
+
+async def remote_backups() -> list:
+    """This instance's backups on its manager, newest first."""
+    identity = _identity()
+    rows = await asyncio.to_thread(_list, identity)
+    return sorted(rows, key=lambda b: b["created_at"], reverse=True)
+
+
+async def restore(backup_id: str, actor: str) -> dict:
+    """Restores one of this instance's backups from the manager; MADMIN
+    restarts afterwards (import_config). Raises CommandError."""
     from core.backup.service import ensure_imports_dir, import_config
     from core.database import async_session_maker
+    from core.events import service as events
 
+    if not _UUID.match(backup_id or ""):
+        raise CommandError("backup non valido", protocol.ERR_INVALID_ARGS)
     identity = _identity()
     async with resource_lock("manager-backup"):
         dest = os.path.join(ensure_imports_dir(), f"manager-{uuid.uuid4().hex}.tar.gz.enc")
         try:
-            ctx.report("download")
-            await asyncio.to_thread(_download, identity, args.backup_id, dest)
-            ctx.report("import")
+            await asyncio.to_thread(_download, identity, backup_id, dest)
+            events.user("manager.backup_restore", f"configuration restored from the manager's backup {backup_id}",
+                        level="warning", actor=actor, obj=backup_id)
             async with async_session_maker() as session:
                 result = await import_config(session, dest, identity.backup_passphrase)
         finally:

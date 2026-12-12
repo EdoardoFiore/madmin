@@ -105,6 +105,9 @@ MANAGER_TOKEN_FILE=""
 # on first contact.
 MANAGER_URL="${MADMIN_MANAGER_URL:-}"
 MANAGER_CA_SHA256="${MADMIN_MANAGER_CA_SHA256:-}"
+# Reinstall of an enrolled instance: after the enrollment (token), restore the
+# configuration from a backup the manager keeps: "latest" or a backup id.
+MANAGER_RESTORE=""
 
 while [[ "$#" -gt 0 ]]; do
     case $1 in
@@ -122,6 +125,7 @@ while [[ "$#" -gt 0 ]]; do
         --manager-token-file) MANAGER_TOKEN_FILE="$2"; shift ;;
         --manager-url) MANAGER_URL="$2"; shift ;;
         --manager-ca-sha256) MANAGER_CA_SHA256="$2"; shift ;;
+        --manager-restore) MANAGER_RESTORE="$2"; shift ;;
     esac
     shift
 done
@@ -884,6 +888,17 @@ if [ -n "$MANAGER_TOKEN" ]; then
     if (cd $INSTALL_DIR/current/backend && MADMIN_MANAGER_TOKEN="$MANAGER_TOKEN" $INSTALL_DIR/current/venv/bin/python -m core.manager enroll); then
         MANAGER_RESULT="enrolled"
         log_success "Instance enrolled to the MADMIN Manager."
+        if [ -n "$MANAGER_RESTORE" ]; then
+            if [ "$MANAGER_RESTORE" = "latest" ]; then RESTORE_ARGS="--latest"; else RESTORE_ARGS="--id $MANAGER_RESTORE"; fi
+            log_info "Restoring the configuration from the manager's backup ($MANAGER_RESTORE)..."
+            # The service may still be starting: the backups list needs the enrollment in place
+            if (cd $INSTALL_DIR/current/backend && $INSTALL_DIR/current/venv/bin/python -m core.manager restore $RESTORE_ARGS --yes); then
+                log_success "Configuration restored from the manager: MADMIN restarts."
+            else
+                log_warning "Restore from the manager failed. Retry with:"
+                log_warning "  cd $INSTALL_DIR/current/backend && sudo $INSTALL_DIR/current/venv/bin/python -m core.manager restore $RESTORE_ARGS"
+            fi
+        fi
     else
         MANAGER_RESULT="failed"
         log_warning "Manager enrollment failed. Retry with:"
@@ -891,6 +906,9 @@ if [ -n "$MANAGER_TOKEN" ]; then
     fi
     unset MANAGER_TOKEN MADMIN_MANAGER_TOKEN
 elif [ -n "$MANAGER_URL" ]; then
+    if [ -n "$MANAGER_RESTORE" ]; then
+        log_warning "--manager-restore needs a token: after the approval run python -m core.manager restore --latest"
+    fi
     log_info "Requesting enrollment to the MADMIN Manager (approval on the manager)..."
     if (cd $INSTALL_DIR/current/backend && MADMIN_MANAGER_URL="$MANAGER_URL" MADMIN_MANAGER_CA_SHA256="$MANAGER_CA_SHA256" \
             $INSTALL_DIR/current/venv/bin/python -m core.manager register); then

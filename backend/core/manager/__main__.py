@@ -6,6 +6,8 @@ Manager agent CLI (root only, run from the backend directory with the venv):
                                 (or MADMIN_MANAGER_URL / MADMIN_MANAGER_CA_SHA256)
     python -m core.manager status
     python -m core.manager unenroll [--no-notify]
+    python -m core.manager backups                       this instance's backups on the manager
+    python -m core.manager restore (--latest | --id ID) [--yes]   restore one, then MADMIN restarts
 
 Started as root (the instance's identity is root's to give), it works as the
 user MADMIN runs as, so what it writes in the data directory stays MADMIN's.
@@ -127,6 +129,50 @@ async def _unenroll(args) -> int:
     return 0
 
 
+async def _backups(args) -> int:
+    from .backups import remote_backups
+    from .commands import CommandError
+    try:
+        rows = await remote_backups()
+    except CommandError as e:
+        print(f"ERRORE: {e}", file=sys.stderr)
+        return 1
+    if not rows:
+        print("Nessun backup sul manager")
+    for b in rows:
+        print(f"{b['id']}  {b['created_at'][:19]}  {b['size'] or '':>10}  {b['label'] or b['origin']}")
+    return 0
+
+
+async def _restore(args) -> int:
+    from .backups import remote_backups, restore
+    from .commands import CommandError
+    try:
+        backup_id = args.id
+        if args.latest:
+            rows = await remote_backups()
+            if not rows:
+                print("Nessun backup sul manager", file=sys.stderr)
+                return 1
+            backup_id = rows[0]["id"]
+            print(f"Backup più recente: {backup_id} del {rows[0]['created_at'][:19]}")
+        if not args.yes:
+            answer = input("La configurazione attuale viene sostituita e MADMIN si riavvia. Procedere? [s/N] ")
+            if answer.strip().lower() not in ("s", "si", "sì", "y", "yes"):
+                print("Annullato")
+                return 1
+        result = await restore(backup_id, "root-cli")
+    except CommandError as e:
+        print(f"ERRORE: {e}", file=sys.stderr)
+        return 1
+    for w in result.get("warnings") or []:
+        print(f"Avviso: {w}")
+    print("Configurazione ripristinata: MADMIN si riavvia")
+    # import_config queued the restart (after 3 s): let it go before the loop ends
+    await asyncio.sleep(5)
+    return 0
+
+
 def main() -> None:
     if os.geteuid() != 0:
         sys.exit("Da eseguire come root")
@@ -144,6 +190,12 @@ def main() -> None:
     sub.add_parser("status")
     p = sub.add_parser("unenroll")
     p.add_argument("--no-notify", action="store_true", help="non avvisare il manager")
+    sub.add_parser("backups")
+    p = sub.add_parser("restore")
+    which = p.add_mutually_exclusive_group(required=True)
+    which.add_argument("--latest", action="store_true", help="il backup più recente")
+    which.add_argument("--id", help="id del backup (python -m core.manager backups)")
+    p.add_argument("--yes", action="store_true", help="senza conferma")
     args = parser.parse_args()
     if getattr(args, "token_file", None):
         # Root's file: read before giving root up
@@ -155,7 +207,7 @@ def main() -> None:
     _become_madmin()
 
     handler = {"enroll": _enroll, "register": _register, "status": _status,
-               "unenroll": _unenroll}[args.cmd]
+               "unenroll": _unenroll, "backups": _backups, "restore": _restore}[args.cmd]
 
     async def run() -> int:
         try:
