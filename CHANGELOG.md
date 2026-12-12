@@ -8,6 +8,11 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.43.1] - 2026-12-12
+
+### Fixed
+- An instance installed or updated from a release told the manager it was a development checkout (build "dev", layout 0), and the manager refused OS actions and updates through it ("Installazione senza updater"). `madmin-update` wrote the release's `manifest.json` readable by root only, while the backend runs as `madmin` and reads it. The updater now leaves it readable (0644). The backend, when the manifest cannot be read, takes the version and the build from the name of the release directory (`releases/<version>+<build>`): a release installed by an older updater, this one included, reports correctly.
+
 ## [2.43.0] - 2026-12-12
 
 Manager agent on protocol v1 as rewritten in MADMIN Manager 1.13.0 (no manager was in production): **this release talks only to Manager 1.13.0 or later, and earlier releases do not talk to it**. Instances enrolled before enroll again.
