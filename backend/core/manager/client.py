@@ -135,7 +135,9 @@ class ManagerAgent:
         self._facts_at = 0.0
         self._facts_due = True
         self._facts_sent = ""
-        self._history_at = 0.0
+        # Monotonic time of the last history sent; None: not yet (a machine up
+        # for less than STATS_HISTORY_INTERVAL has a monotonic clock below it)
+        self._history_at: Optional[float] = None
         # Asked for by the last answer, for the next report
         self._want: dict = {}
         # Set by the manager in the answers (kept across reports, reset by a restart)
@@ -197,7 +199,7 @@ class ManagerAgent:
                 # Enrolled (again): the manager knows nothing of this agent yet
                 self._caps_sent = False
                 self._facts_sent = ""
-                self._history_at = 0.0
+                self._history_at = None
             self.identity = identity
 
             await self._maybe_renew(identity)
@@ -417,7 +419,7 @@ class ManagerAgent:
             body["facts"] = self._facts
 
         from . import stats
-        if now - self._history_at >= protocol.STATS_HISTORY_INTERVAL:
+        if self._history_at is None or now - self._history_at >= protocol.STATS_HISTORY_INTERVAL:
             history = await stats.history(24, protocol.STATS_HISTORY_POINTS)
             if history is not None:
                 body["stats_history"] = history
