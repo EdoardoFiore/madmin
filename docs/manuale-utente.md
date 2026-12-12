@@ -33,7 +33,7 @@ Il portale è raggiungibile via browser all'indirizzo del server su porta **7443
 
 Inserire username e password nella schermata di accesso e premere **Accedi**.
 
-**Credenziali impostate in fare di configurazione del servizio** 
+**Credenziali impostate in fase di configurazione del servizio** 
 
 ### Autenticazione a due fattori (2FA)
 
