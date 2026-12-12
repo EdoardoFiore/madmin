@@ -219,6 +219,8 @@ class UserResponse(SQLModel):
     is_active: bool
     is_superuser: bool
     is_protected: bool = False
+    # A manager operator's support account (core/manager/support.py)
+    is_manager_support: bool = False
     totp_enabled: bool = False
     totp_enforced: bool = False
     totp_locked: bool = False

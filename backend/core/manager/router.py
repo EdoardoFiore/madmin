@@ -1,0 +1,212 @@
+"""
+The manager as this instance's administrators see it (/api/manager): the
+connection, the support access they allow, the backups kept there.
+
+Superusers only, never the manager's own support accounts: what an operator
+may do on this instance is the customer's to decide. Giving access (a consent,
+the standing "sempre consentita") and restoring ask for the password again,
+and the 2FA code (core.auth.reauth): a stolen session is not enough. Taking
+access back (withdraw, refuse a request, standing off) does not: it must be
+one click away.
+"""
+import asyncio
+import json
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from core.auth.dependencies import require_superuser
+from core.auth.models import User
+from core.auth.reauth import Reauth, require_reauth
+from core.database import get_session
+from core.http import get_client_ip
+
+from . import identity as ident, policy, protocol
+
+router = APIRouter(prefix="/api/manager", tags=["Manager"])
+
+
+def _admin(user: User = Depends(require_superuser())) -> User:
+    if user.is_manager_support:
+        raise HTTPException(403, "Non disponibile agli account di assistenza del manager")
+    return user
+
+
+def _event(name: str, message: str, user: User, request: Request, data: Optional[dict] = None) -> None:
+    from core.events import service as events
+    events.user(name, message, level="warning", actor=user.username, client_ip=get_client_ip(request),
+                data=data or {})
+
+
+async def _status() -> dict:
+    from .client import manager_agent
+    from .support import support_state
+    identity = manager_agent.identity
+    if identity is None:
+        try:
+            identity = await asyncio.to_thread(ident.load_identity)
+        except ident.ManagerIdentityError:
+            identity = None
+    raw = await asyncio.to_thread(ident.read_file, "status.json")
+    try:
+        status = json.loads(raw) if raw else {}
+    except ValueError:
+        status = {}
+    support = await support_state()
+    return {
+        "enrolled": identity is not None and not identity.revoked,
+        "revoked": bool(identity and identity.revoked),
+        "pending": identity is None and await asyncio.to_thread(ident.load_pending) is not None,
+        "instance_id": identity.instance_id if identity else None,
+        "manager_url": identity.manager_url if identity else None,
+        "enrolled_at": identity.enrolled_at if identity else None,
+        "connected": bool(manager_agent.connected),
+        "status_at": status.get("at"),
+        "error": status.get("error"),
+        "support": {
+            "consent": await asyncio.to_thread(policy.consent),
+            "standing": await asyncio.to_thread(policy.standing),
+            "request": manager_agent.support_request,
+            "open": {"ui": support["ui"], "ssh": support["ssh"]},
+            "consent_hours_max": protocol.SUPPORT_CONSENT_HOURS_MAX,
+        },
+    }
+
+
+@router.get("")
+async def status(_user: User = Depends(_admin)) -> dict:
+    return await _status()
+
+
+class ConsentIn(Reauth):
+    ui: bool = False
+    ssh: bool = False
+    hours: int = Field(ge=1, le=protocol.SUPPORT_CONSENT_HOURS_MAX)
+    # The request this consent answers (shown by the manager to its operator)
+    request_id: Optional[str] = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9-]{1,64}$")
+
+
+def _enrolled():
+    from .client import manager_agent
+    if manager_agent.identity is None:
+        raise HTTPException(409, "Istanza non collegata a un manager")
+    return manager_agent
+
+
+@router.post("/support/consent")
+async def give_consent(data: ConsentIn, request: Request, user: User = Depends(_admin),
+                       session: AsyncSession = Depends(get_session)) -> dict:
+    """Allows the manager's operators UI and/or SSH support access for
+    `hours` (1-24); replaces a consent in force."""
+    agent = _enrolled()
+    if not (data.ui or data.ssh):
+        raise HTTPException(400, "Scegliere l'accesso al pannello, SSH o entrambi")
+    await require_reauth(session, request, user, data)
+    before = await asyncio.to_thread(policy.consent)
+    c = await asyncio.to_thread(policy.give_consent, data.ui, data.ssh, data.hours, user.username, data.request_id)
+    # Narrowed (SSH no longer allowed, say): what it no longer covers ends now
+    if before:
+        from .support import end_support, not_standing
+        dropped = [k for k in protocol.SUPPORT_KINDS if before[k] and not c[k]]
+        if dropped:
+            await end_support(not_standing(dropped))
+    current = agent.support_request
+    if current and current["id"] == data.request_id:
+        agent.support_request = None     # answered: the banner goes now, not at the next report
+    kinds = "+".join(k for k in protocol.SUPPORT_KINDS if c[k])
+    _event("manager.support_consent", f"manager support ({kinds}) allowed by {user.username} for {data.hours} h",
+           user, request, {"ui": c["ui"], "ssh": c["ssh"], "until": c["until"], "request_id": data.request_id})
+    agent.wake()
+    return await _status()
+
+
+@router.post("/support/consent/withdraw")
+async def withdraw_consent(request: Request, user: User = Depends(_admin)) -> dict:
+    """Ends the consent now, and the support access open under it."""
+    from .support import end_support, not_standing
+    previous = await asyncio.to_thread(policy.withdraw_consent)
+    closed = await end_support(not_standing(protocol.SUPPORT_KINDS))
+    if previous:
+        _event("manager.support_consent_withdrawn", f"manager support consent withdrawn by {user.username}",
+               user, request, {"closed": closed})
+    return await _status()
+
+
+class StandingIn(BaseModel):
+    ui: bool = False
+    ssh: bool = False
+    # Needed only to allow more than now
+    password: Optional[str] = Field(default=None, max_length=256)
+    otp: Optional[str] = Field(default=None, max_length=20)
+
+
+@router.put("/support/standing")
+async def set_standing(data: StandingIn, request: Request, user: User = Depends(_admin),
+                       session: AsyncSession = Depends(get_session)) -> dict:
+    """"Sempre consentita": the manager's operators open support access
+    without asking, until this is turned off."""
+    _enrolled()
+    before = await asyncio.to_thread(policy.standing)
+    widened = (data.ui and not before["ui"]) or (data.ssh and not before["ssh"])
+    if widened:
+        if not data.password:
+            raise HTTPException(400, "Confermare con la password")
+        await require_reauth(session, request, user, Reauth(password=data.password, otp=data.otp))
+    after = await asyncio.to_thread(policy.set_standing, data.ui, data.ssh, user.username)
+    dropped = [k for k in protocol.SUPPORT_KINDS if before[k] and not after[k]]
+    if dropped:
+        from .support import end_support
+        consent = await asyncio.to_thread(policy.consent)
+        await end_support([k for k in dropped if not (consent and consent[k])])
+    if widened or dropped:
+        _event("manager.support_standing", f"standing manager support set by {user.username}: "
+               f"UI {'on' if after['ui'] else 'off'}, SSH {'on' if after['ssh'] else 'off'}",
+               user, request, {"ui": after["ui"], "ssh": after["ssh"]})
+    from .client import manager_agent
+    manager_agent.wake()
+    return await _status()
+
+
+@router.post("/support/requests/{request_id}/reject")
+async def reject_request(request_id: str, request: Request, user: User = Depends(_admin)) -> dict:
+    if not 1 <= len(request_id) <= 64:
+        raise HTTPException(400, "Richiesta non valida")
+    from .client import manager_agent
+    await asyncio.to_thread(policy.reject, request_id)
+    current = manager_agent.support_request
+    if current and current["id"] == request_id:
+        manager_agent.support_request = None
+    _event("manager.support_rejected", f"manager support request refused by {user.username}",
+           user, request, {"request_id": request_id, "operator": (current or {}).get("operator")})
+    manager_agent.wake()
+    return await _status()
+
+
+# --- Backups kept by the manager ---
+
+@router.get("/backups")
+async def backups(_user: User = Depends(_admin)) -> list:
+    from .backups import remote_backups
+    from .commands import CommandError
+    _enrolled()
+    try:
+        return await remote_backups()
+    except CommandError as e:
+        raise HTTPException(502, str(e))
+
+
+@router.post("/backups/{backup_id}/restore")
+async def restore(backup_id: str, data: Reauth, request: Request, user: User = Depends(_admin),
+                  session: AsyncSession = Depends(get_session)) -> dict:
+    """Restores the configuration from one of this instance's backups on the
+    manager; MADMIN restarts afterwards."""
+    from .backups import restore as do_restore
+    from .commands import CommandError
+    _enrolled()
+    await require_reauth(session, request, user, data)
+    try:
+        return await do_restore(backup_id, user.username)
+    except CommandError as e:
+        raise HTTPException(409 if e.code == protocol.ERR_PRECONDITION else 400, str(e))

@@ -437,7 +437,7 @@ export function inputDialog(title, label, placeholder = '', type = 'text') {
  * the dialog except in the resolved object.
  * @param {{title: string, message: string, confirmText?: string, confirmClass?: string, otp?: boolean, html?: boolean}} opts
  */
-export function reauthDialog({ title, message, confirmText = null, confirmClass = 'btn-danger', otp = false, html = false }) {
+export function reauthDialog({ title, message, confirmText = null, confirmClass = 'btn-danger', otp = false, html = false, collect = null }) {
     return new Promise((resolve) => {
         const modalId = `reauth-modal-${Date.now()}`;
         const modalHtml = `
@@ -480,7 +480,10 @@ export function reauthDialog({ title, message, confirmText = null, confirmClass 
         document.getElementById(`${modalId}-form`).addEventListener('submit', (e) => {
             e.preventDefault();
             if (!passwordEl.value || (otpEl && !otpEl.value.trim())) return;
-            result = { password: passwordEl.value, otp: otpEl ? otpEl.value.trim() : null };
+            // Fields of the message (html) read before the modal goes; null keeps it open
+            const extra = collect ? collect(modalEl) : {};
+            if (extra === null) return;
+            result = { ...extra, password: passwordEl.value, otp: otpEl ? otpEl.value.trim() : null };
             modal.hide();
         });
         modalEl.addEventListener('hidden.bs.modal', () => {

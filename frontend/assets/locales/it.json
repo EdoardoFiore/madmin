@@ -105,7 +105,8 @@
         "settings": "Impostazioni",
         "modules": "Moduli",
         "modulesSection": "Moduli",
-        "firewallAddresses": "Address Objects"
+        "firewallAddresses": "Address Objects",
+        "manager": "Manager"
     },
     "app": {
         "pageNotFound": "Pagina non trovata",
@@ -1462,5 +1463,81 @@
         "password": "Password",
         "otp": "Codice 2FA",
         "hint": "Per questa azione serve confermare la tua identità."
+    },
+    "manager": {
+        "kind": {
+            "ui": "Pannello (UI)",
+            "ssh": "Shell root (SSH)"
+        },
+        "hours": "{n} ore",
+        "link": {
+            "title": "Collegamento",
+            "url": "Manager",
+            "instance": "ID istanza",
+            "state": "Stato",
+            "connected": "Report regolari",
+            "disconnected": "Il manager non risponde",
+            "since": "Registrata il",
+            "none": "Istanza non collegata a un manager.",
+            "pending": "Registrazione in attesa di approvazione sul manager.",
+            "revoked": "Istanza revocata dal manager.",
+            "howto": "Il collegamento si fa dalla shell di root: python -m core.manager enroll (vedi manuale)."
+        },
+        "support": {
+            "title": "Assistenza del manager"
+        },
+        "request": {
+            "title": "Richiesta di assistenza da {operator}:",
+            "until": "La richiesta scade il {at}",
+            "allow": "Consenti",
+            "reject": "Rifiuta",
+            "rejected": "Richiesta rifiutata"
+        },
+        "banner": {
+            "active": "Assistenza del manager consentita ({kinds}) fino al {at}."
+        },
+        "consent": {
+            "title": "Consenti l'assistenza",
+            "message": "Gli operatori del manager potranno entrare per il tempo scelto. Puoi revocare il consenso in qualsiasi momento: gli accessi aperti si chiudono subito.",
+            "uiHint": "Accesso al pannello come superuser temporaneo",
+            "sshHint": "Shell di root tramite il manager",
+            "duration": "Durata",
+            "confirm": "Consenti",
+            "none": "Scegliere almeno un accesso",
+            "given": "Assistenza consentita",
+            "withdraw": "Revoca",
+            "withdrawn": "Consenso revocato: accessi chiusi",
+            "active": "Consentita",
+            "activeText": "{kinds} fino al {at}",
+            "by": "Concessa da {user}",
+            "change": "Modifica",
+            "give": "Consenti assistenza",
+            "noneActive": "Nessun consenso attivo: il manager non può aprire accessi."
+        },
+        "open": {
+            "title": "Accessi aperti ora",
+            "none": "Nessuno",
+            "ui": "Pannello: account {user}",
+            "ssh": "SSH root fino al {at}"
+        },
+        "standing": {
+            "title": "Sempre consentita",
+            "saved": "Impostazione salvata",
+            "hint": "Gli operatori del manager entrano senza chiedere, finché non la disattivi. Ogni accesso resta registrato negli eventi.",
+            "warning": "Con \"sempre consentita\" gli operatori del manager entrano senza chiedere il consenso. Confermare con la password."
+        },
+        "backups": {
+            "title": "Backup sul manager",
+            "none": "Nessun backup sul manager",
+            "date": "Data",
+            "size": "Dimensione",
+            "origin": "Origine",
+            "restore": "Ripristina",
+            "restoreTitle": "Ripristina la configurazione",
+            "restoreMessage": "Ripristina la configurazione del backup del {date}, scaricato dal manager.",
+            "restoreWarning": "La configurazione attuale viene sostituita e MADMIN si riavvia.",
+            "restoring": "Download e ripristino in corso…",
+            "restored": "Configurazione ripristinata: MADMIN si sta riavviando."
+        }
     }
 }

@@ -641,6 +641,7 @@ def create_app() -> FastAPI:
     from core.blocked.router import router as blocked_router
     from core.traffic.router import router as traffic_router
     from core.provisioning.router import router as provisioning_router
+    from core.manager.router import router as manager_router
     
     app.include_router(auth_router)
     app.include_router(firewall_router)
@@ -659,6 +660,7 @@ def create_app() -> FastAPI:
     app.include_router(blocked_router)
     app.include_router(traffic_router)
     app.include_router(provisioning_router)
+    app.include_router(manager_router)
     
     # UI Router for frontend
     from core.auth.dependencies import get_current_user
@@ -684,6 +686,11 @@ def create_app() -> FastAPI:
              "permission": ["settings.view", "smtp.view", "backup.view", "services.manage"]},
             {"label": "menu.modules", "icon": "puzzle", "route": "#modules", "permission": "modules.view"},
         ]
+        # The manager page: the customer's own superusers only (support access
+        # and restore are theirs to decide), never a manager support account
+        if current_user.is_superuser and not current_user.is_manager_support:
+            core_menu.append({"label": "menu.manager", "icon": "building-broadcast-tower",
+                              "route": "#manager", "permission": None})
         
         # Add module menu items
         module_menu = module_loader.get_menu_items()

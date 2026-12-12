@@ -105,7 +105,8 @@
         "settings": "Settings",
         "modules": "Modules",
         "modulesSection": "Modules",
-        "firewallAddresses": "Address Objects"
+        "firewallAddresses": "Address Objects",
+        "manager": "Manager"
     },
     "app": {
         "pageNotFound": "Page not found",
@@ -1462,5 +1463,81 @@
         "password": "Password",
         "otp": "2FA code",
         "hint": "This action needs you to confirm your identity."
+    },
+    "manager": {
+        "kind": {
+            "ui": "Panel (UI)",
+            "ssh": "Root shell (SSH)"
+        },
+        "hours": "{n} hours",
+        "link": {
+            "title": "Connection",
+            "url": "Manager",
+            "instance": "Instance ID",
+            "state": "State",
+            "connected": "Reporting",
+            "disconnected": "The manager does not answer",
+            "since": "Enrolled on",
+            "none": "This instance is not connected to a manager.",
+            "pending": "Enrollment waiting for approval on the manager.",
+            "revoked": "This instance was revoked by the manager.",
+            "howto": "The connection is made from the root shell: python -m core.manager enroll (see the manual)."
+        },
+        "support": {
+            "title": "Manager support"
+        },
+        "request": {
+            "title": "Support request from {operator}:",
+            "until": "The request expires on {at}",
+            "allow": "Allow",
+            "reject": "Refuse",
+            "rejected": "Request refused"
+        },
+        "banner": {
+            "active": "Manager support allowed ({kinds}) until {at}."
+        },
+        "consent": {
+            "title": "Allow support",
+            "message": "The manager's operators may come in for the time chosen. You can withdraw the consent at any time: open access is closed at once.",
+            "uiHint": "Panel access as a temporary superuser",
+            "sshHint": "Root shell through the manager",
+            "duration": "Duration",
+            "confirm": "Allow",
+            "none": "Choose at least one access",
+            "given": "Support allowed",
+            "withdraw": "Withdraw",
+            "withdrawn": "Consent withdrawn: access closed",
+            "active": "Allowed",
+            "activeText": "{kinds} until {at}",
+            "by": "Given by {user}",
+            "change": "Change",
+            "give": "Allow support",
+            "noneActive": "No consent in force: the manager cannot open access."
+        },
+        "open": {
+            "title": "Access open now",
+            "none": "None",
+            "ui": "Panel: account {user}",
+            "ssh": "Root SSH until {at}"
+        },
+        "standing": {
+            "title": "Always allowed",
+            "saved": "Setting saved",
+            "hint": "The manager's operators come in without asking, until you turn it off. Every access is still in the events.",
+            "warning": "With \"always allowed\" the manager's operators come in without asking. Confirm with the password."
+        },
+        "backups": {
+            "title": "Backups on the manager",
+            "none": "No backup on the manager",
+            "date": "Date",
+            "size": "Size",
+            "origin": "Origin",
+            "restore": "Restore",
+            "restoreTitle": "Restore the configuration",
+            "restoreMessage": "Restores the configuration of the backup of {date}, downloaded from the manager.",
+            "restoreWarning": "The current configuration is replaced and MADMIN restarts.",
+            "restoring": "Downloading and restoring…",
+            "restored": "Configuration restored: MADMIN is restarting."
+        }
     }
 }

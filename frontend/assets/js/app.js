@@ -11,6 +11,7 @@ import { init as i18nInit, t, getLang, detectLang, translateDOM, loadModuleTrans
 import { openProfileModal } from './profile.js';
 import { startCommitBanner } from './commit-banner.js';
 import { startRebootBanner } from './reboot-banner.js';
+import { startManagerBanner } from './manager-support.js';
 
 registerActions({ reloadPage: () => location.reload() });
 
@@ -24,6 +25,7 @@ const views = {
     'settings': () => import('./views/settings.js'),
     'modules': () => import('./views/modules.js'),
     'logs': () => import('./views/logs.js'),
+    'manager': () => import('./views/manager.js'),
 };
 
 // Current user data
@@ -100,6 +102,10 @@ async function init() {
     }
     // Reboot needed after the nightly security updates: banner on every page
     startRebootBanner({ canManage: hasPermission('services.manage'), otp: !!currentUser?.totp_enabled });
+    // Support access for the manager: requests and the consent in force (customer's superusers)
+    if (currentUser?.is_superuser && !currentUser?.is_manager_support) {
+        startManagerBanner({ otp: !!currentUser?.totp_enabled });
+    }
 
     // Handle initial route
     handleRoute();
@@ -760,6 +766,7 @@ function getViewTitle(viewName) {
         'network': t('menu.network'),
         'crontab': t('menu.crontab'),
         'settings': t('menu.settings'),
+        'manager': t('menu.manager'),
         'modules': t('menu.modules'),
         'logs': t('menu.logs'),
     };

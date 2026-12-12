@@ -88,6 +88,7 @@ def _user_response(user: User) -> UserResponse:
         is_active=user.is_active,
         is_superuser=user.is_superuser,
         is_protected=user.is_protected,
+        is_manager_support=bool(getattr(user, "is_manager_support", False)),
         totp_enabled=user.totp_enabled,
         totp_enforced=user.totp_enforced,
         totp_locked=user.totp_locked,
