@@ -364,7 +364,7 @@ Swagger UI available at `/api/docs` when `DEBUG=true`.
 | ID | Name | Version | Description |
 |----|------|---------|-------------|
 | `dhcp` | DHCP Server | 1.2.0 | ISC DHCP — multi-interface subnets, static reservations, active leases view |
-| `dns` | DNS Server | 1.2.0 | BIND9 — zone management, record editing, conditional forwarding |
+| `dns` | DNS Server | 1.7.0 | BIND9 through madmind — master/forward/stub zones, configurable SOA/NS, reverse zones, query ACLs, listening on chosen interfaces (tunnels included) |
 | `openvpn` | OpenVPN Manager | 1.4.0 | Multi-instance OpenVPN with PKI (easy-rsa), client/group management, per-group firewall, split tunnel |
 | `reverseproxy` | Reverse Proxy | 1.5.0 | Reverse proxy on a dedicated nginx instance (isolated from the dashboard, configuration written by madmind) — multiple hosts, per-host access/error logs, Let's Encrypt SSL/TLS, HTTP basic auth, IP access lists, exploit blocking |
 | `wireguard` | WireGuard VPN | 1.6.0 | Multi-instance WireGuard with QR code export, client/group management, per-group firewall, split tunnel |

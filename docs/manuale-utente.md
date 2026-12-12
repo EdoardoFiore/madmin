@@ -535,9 +535,17 @@ Gestisce un server DNS interno basato su BIND9, utile per risolvere nomi interni
 
 | Modalità | Descrizione |
 |----------|-------------|
-| **Ricorsivo** | Risolve qualsiasi dominio interrogando i root server (funziona da resolver completo) |
-| **Solo Forwarder** | Gira le query a server DNS upstream configurati (es. 8.8.8.8) |
+| **Ricorsivo** | Risolve qualsiasi dominio da sé (root server). Se sono indicati forwarder di sistema li prova prima, e risolve da sé se non rispondono |
+| **Solo Forwarder** | Gira le query ai forwarder di sistema indicati (es. 192.0.2.53); se non rispondono la risoluzione fallisce |
 | **Non Ricorsivo** | Risponde solo alle zone configurate localmente |
+
+#### Impostazioni: chi interroga e dove ascolta
+
+- **Permetti Query**: chi può interrogare il server. *Solo reti locali* (le reti delle interfacce della macchina), *Tutti*, oppure *Personalizzata*: un elenco di indirizzi e reti separati da virgola (es. `192.0.2.0/24, 198.51.100.7`; `!` davanti esclude).
+- **Interfacce in Ascolto**: *Tutte le interfacce*, oppure *Solo quelle selezionate* (anche le interfacce WireGuard e i tunnel). Il server ascolta sugli indirizzi IPv4 delle interfacce scelte e segue da solo i loro cambiamenti; un'interfaccia senza indirizzo non fa ascoltare il server ovunque: resta su 127.0.0.1 finché non ne ha uno.
+- **Firewall**: con il servizio avviato la porta 53 è aperta solo sulle interfacce in ascolto (su tutte se sono scelte *tutte*). Rendere il server raggiungibile da Internet è una scelta esplicita: *Tutti* più l'interfaccia WAN in ascolto.
+- **Validazione DNSSEC**: scarta le risposte con firma non valida. Non cifra il traffico DNS.
+- Le due scelte sono indipendenti e restano come salvate. Un valore che BIND non accetta viene rifiutato con il motivo e non cambia nulla.
 
 #### Creare una Zona
 
@@ -545,7 +553,17 @@ Gestisce un server DNS interno basato su BIND9, utile per risolvere nomi interni
 2. Scegliere il tipo:
    - **Master**: zona autoritativa gestita localmente (per domini interni)
    - **Forward**: delega le query per un dominio a server DNS specifici
-3. Inserire il nome della zona (es. `azienda.local`) e una descrizione opzionale.
+   - **Stub**: prende i name server del dominio dai server indicati e li interroga direttamente
+3. Inserire il nome della zona (es. `example.test`) e una descrizione opzionale. Per una zona inversa, **Zona inversa da subnet** compila il nome da una rete IPv4 /8, /16 o /24 (es. `192.0.2.0/24` → `2.0.192.in-addr.arpa`).
+
+#### Name server e SOA (zone master)
+
+Da **Modifica** di una zona master:
+
+- **Server primario (SOA MNAME)** ed **Email responsabile (SOA RNAME)**, es. `ns1.example.test` e `hostmaster@example.test`;
+- **Name server (NS)**: uno per riga, `nome [IPv4] [IPv6]` (es. `ns1.example.test 192.0.2.53`). Gli indirizzi si indicano solo per i nomi dentro la zona; un nome dentro la zona senza indirizzo (qui o come record A) viene rifiutato.
+
+Lasciati vuoti, una zona usa `ns1.<zona>`; una zona inversa usa `localhost`, senza record aggiuntivi. In una zona inversa i record sono PTR: nome = ultimo ottetto (es. `10`), valore = nome dell'host (es. `host.example.test`).
 
 #### Gestire i Record DNS
 
@@ -553,9 +571,9 @@ All'interno di una zona:
 
 | Tipo Record | Utilizzo |
 |-------------|----------|
-| **A** | Nome → IPv4 (es. `server` → `192.168.1.10`) |
+| **A** | Nome → IPv4 (es. `server` → `192.0.2.10`) |
 | **AAAA** | Nome → IPv6 |
-| **CNAME** | Alias (es. `www` → `server.azienda.local`) |
+| **CNAME** | Alias (es. `www` → `server.example.test`) |
 | **MX** | Mail server per il dominio |
 | **TXT** | Record testuale (SPF, DKIM, ecc.) |
 | **PTR** | Risoluzione inversa (IP → Nome) |
