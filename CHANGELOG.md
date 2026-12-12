@@ -8,6 +8,22 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.41.0] - 2026-12-12
+
+Reverse proxy 1.9.0: the custom configuration of a host is checked against a list of allowed directives (issue #4).
+
+### Changed
+- A host's custom configuration may contain only: headers (`add_header`, `proxy_set_header`, `proxy_hide_header`, `proxy_pass_header`, `proxy_ignore_headers`), timeouts and buffers of the proxied connection, request and response limits, `gzip*`, `expires`, `etag`, `sub_filter*`, `location` and `if` blocks, `set`, `rewrite` and `error_page`. Until now a list of refused directives was used, which left open what it did not name: directives of the modules nginx loads, and any new one.
+- `rewrite` and `error_page` lead only inside the host (a path, or a named location for `error_page`): a URL or a variable as target, which could send clients to another site, is refused.
+- Only `location` and `if` open a block.
+- The backend and madmind run the same check, tested on the same cases.
+
+### Upgrade notes
+- A host whose custom configuration has a directive no longer allowed stays online without it, as before for refused directives: the hosts list shows *Custom config suspended* and the host form shows why. Fix it and save the host again.
+
+### Tests
+- Shared cases (`tests/fixtures/nginx_custom.json`) run by the backend's and madmind's check; the two lists of allowed directives compared.
+
 ## [2.40.1] - 2026-12-12
 
 ### Fixed
