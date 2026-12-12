@@ -369,6 +369,8 @@ def unpack(path: str, manifest: dict) -> str:
             tar.extractall(target, filter="data")
     manifest = {k: v for k, v in manifest.items() if not k.startswith("_")}
     write_json(os.path.join(target, "manifest.json"), manifest)
+    # write_json makes it 0600: the backend (user madmin) reads it (config.build_info)
+    os.chmod(os.path.join(target, "manifest.json"), 0o644)
     os.chmod(target, 0o755)
     return target
 

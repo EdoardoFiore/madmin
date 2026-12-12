@@ -6,13 +6,14 @@ Uses Pydantic Settings for robust configuration management.
 """
 import json
 import os
+import re
 from pydantic_settings import BaseSettings
 from pydantic import Field, field_validator
 from typing import List
 from functools import lru_cache
 
 # Versione MADMIN (usata per export/import config cross-versione)
-MADMIN_VERSION = "2.43.0"
+MADMIN_VERSION = "2.43.1"
 # Oldest installed version a release can update in place (release manifest
 # min_from): older instances are reinstalled
 MIN_UPGRADE_FROM = "2.11.0"
@@ -25,16 +26,22 @@ _MANIFEST = os.path.join(os.path.dirname(_BACKEND_DIR), "manifest.json")
 INSTALL_ROOT = os.environ.get("MADMIN_ROOT", "/opt/madmin")
 
 
-@lru_cache
-def build_info() -> dict:
-    """What this installation runs: version, build (git commit), release id
-    and on-disk layout revision (0 = flat /opt/madmin without the updater,
-    1 = /opt/madmin/releases/<id> with madmin-update)."""
+_RELEASE_DIR = re.compile(r"^(\d+\.\d+\.\d+)\+([0-9a-f]{7,40})$")
+
+
+def _read_build(manifest_path: str, backend_dir: str) -> dict:
+    """The manifest of the release, or, when it cannot be read (the updaters
+    up to 2.43.0 left it 0600 root while the backend runs as madmin), what the
+    release directory's name says: releases/<version>+<build>/backend."""
     try:
-        with open(_MANIFEST) as f:
+        with open(manifest_path) as f:
             m = json.load(f)
     except (OSError, ValueError):
         m = {}
+        release = os.path.basename(os.path.dirname(os.path.realpath(backend_dir)))
+        match = _RELEASE_DIR.match(release)
+        if match and match.group(1) == MADMIN_VERSION:
+            m = {"build": match.group(2), "layout": 1}
     build = str(m.get("build") or "dev")[:40]
     return {
         "version": MADMIN_VERSION,
@@ -42,6 +49,14 @@ def build_info() -> dict:
         "release_id": f"{MADMIN_VERSION}+{build}",
         "layout": int(m.get("layout") or 0),
     }
+
+
+@lru_cache
+def build_info() -> dict:
+    """What this installation runs: version, build (git commit), release id
+    and on-disk layout revision (0 = flat /opt/madmin without the updater,
+    1 = /opt/madmin/releases/<id> with madmin-update)."""
+    return _read_build(_MANIFEST, _BACKEND_DIR)
 
 
 class Settings(BaseSettings):
