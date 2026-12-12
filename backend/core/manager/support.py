@@ -100,7 +100,7 @@ async def _ui_open(args: UiOpenArgs, ctx: CommandContext) -> dict:
     from core.auth.service import get_password_hash
     from core.database import async_session_maker
 
-    until = (await asyncio.to_thread(_allowed_until, "ui", args.minutes)).replace(tzinfo=None)
+    until = await asyncio.to_thread(_allowed_until, "ui", args.minutes)    # aware: User.expires_at is timestamptz
     async with async_session_maker() as session:
         if args.username:
             user = (await session.execute(select(User).where(

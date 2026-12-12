@@ -163,6 +163,45 @@ def test_ssh_grant_needs_consent_and_ends_with_it(madmind_mock):
     assert madmind_mock.host_tasks[-1] == {"action": "ssh_revoke"}
 
 
+class _FakeSession:
+    """Stands in for the database: keeps what _ui_open adds."""
+    added: list = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    def add(self, row):
+        _FakeSession.added.append(row)
+
+    async def commit(self):
+        pass
+
+    async def refresh(self, row):
+        pass
+
+
+def test_ui_account_expires_with_the_consent(monkeypatch):
+    """The support account's expiry is an aware datetime (User.expires_at is
+    timestamptz: a naive one fails the INSERT) and ends with the consent."""
+    import core.database
+    from core.manager.support import UiOpenArgs
+    _FakeSession.added = []
+    monkeypatch.setattr(core.database, "async_session_maker", _FakeSession)
+    monkeypatch.setattr(support, "_new_ticket", lambda user_id: "ticket")
+    with pytest.raises(CommandError):
+        asyncio.run(support._ui_open(UiOpenArgs(minutes=120), ctx()))
+    policy.give_consent(True, False, 1, "admin")
+    out = asyncio.run(support._ui_open(UiOpenArgs(minutes=120), ctx()))
+    user = _FakeSession.added[-1]
+    assert user.is_manager_support and user.expires_at.tzinfo is not None
+    left = user.expires_at - datetime.now(timezone.utc)
+    assert timedelta(minutes=59) < left <= timedelta(hours=1, seconds=2)
+    assert out["ticket"] == "ticket" and datetime.fromisoformat(out["expires_at"]).tzinfo is not None
+
+
 def test_not_standing():
     policy.set_standing(True, False, "admin")
     assert support.not_standing(["ui", "ssh"]) == ["ssh"]
