@@ -278,7 +278,8 @@ async def end_support(kinds) -> list:
         except RuntimeError as e:
             # the grant still ends at its expiry-time, checked by sshd
             logger.error("Manager: SSH grant not revoked: %s", e)
-    if all(await asyncio.to_thread(policy.allowance, k) is None for k in protocol.SUPPORT_KINDS):
+    allowed = [await asyncio.to_thread(policy.allowance, k) for k in protocol.SUPPORT_KINDS]
+    if all(a is None for a in allowed):
         await manager_agent.session.close()
     manager_agent.wake()
     return closed
