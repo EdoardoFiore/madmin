@@ -8,6 +8,27 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.38.1] - 2026-12-12
+
+Fixes from the issues opened on GitHub (#1, #2, #4, #5). DNS 1.6.1, reverse proxy 1.8.1.
+
+### Fixed
+- DNS settings: a custom query ACL (addresses and networks) can be chosen and edited in the page. Until now the page showed it as "local networks" and a save replaced it.
+- DNS settings: the interfaces the server listens on are chosen apart from who may query it ("all interfaces" or "selected only"). Choosing "everyone" no longer clears the selection, an empty selection is no longer saved as every interface ticked, and an interface that is missing right now stays selected.
+- DNS: chosen interfaces with no address (missing, down) made named listen on every address. It now listens on 127.0.0.1 only until one of them has an address.
+- DNS settings are checked by named-checkconf before they are saved: a refused value leaves both the saved and the running configuration as they were (as records already did).
+- Reverse proxy: `satisfy` and `auth_basic` are refused in a host's custom configuration. `satisfy any` let either the users or the address rules of an access list suffice, `auth_basic off` lifted its password.
+- User manual: typo in the login section.
+
+### Changed
+- Passwords need at least 12 characters (was 8), still with an uppercase letter, a digit and a special character. Existing passwords keep working; the rule applies when one is set or changed, installer included.
+
+### Upgrade notes
+- A host whose custom configuration contains `satisfy` or `auth_basic` is served without its custom configuration (logged), as for any refused directive: remove those lines and save it again.
+
+### Tests
+- Unit: listener addresses that never widen to any, ACL validation (custom lists, negation, length), password length, `satisfy` / `auth_basic` refused (backend and madmind). e2e: two unchanged saves of a custom ACL and an absent interface keep them, named.conf.options listens on 127.0.0.1 only, a refused value changes nothing.
+
 ## [2.38.0] - 2026-12-09
 
 Phase 4, last block: MADMIN's backend runs without any privilege. Whatever needs root is asked to madmind over its socket, as typed requests.
