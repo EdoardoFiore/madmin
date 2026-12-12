@@ -8,6 +8,29 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.40.0] - 2026-12-12
+
+DNS 1.7.0: the issues opened on GitHub about the DNS server (#6, #7, #8, #9, #10).
+
+### Added
+- DNS can listen on WireGuard and other tunnel interfaces: the page lists them (the other modules keep their list of physical interfaces). madmind reads the addresses of the chosen interfaces itself and follows them: an interface that gets its address after named started, or changes it, is listened on within 15 seconds, with no save.
+- Master zones: primary server (SOA MNAME), responsible e-mail (SOA RNAME) and name servers (NS) can be set, with their addresses written only for names inside the zone. A name server inside the zone without an address, or an address for one outside it, is refused.
+- Reverse zones (`in-addr.arpa`, `ip6.arpa`) get `localhost` as SOA and NS and no made-up address record. "Reverse zone from subnet" fills in the name of the zone from an IPv4 /8, /16 or /24 network.
+
+### Changed
+- Port 53 opens only on the interfaces DNS listens on (on every interface when "all interfaces" is chosen). A query reaching the address of a chosen interface through another one is now dropped.
+- A zone is checked by named-checkzone before it is saved, as records and settings already were: a refused zone is not saved.
+
+### Upgrade notes
+- Zones without name servers keep their file (`ns1.<zone>` at 127.0.0.1). Existing reverse zones lose that `ns1` record: their SOA and NS become `localhost`, their serial goes up.
+- New columns of `dns_zone` (`soa_mname`, `soa_rname`, `nameservers`), added by a schema step of the module. Archives from earlier versions restore with the defaults.
+
+### Documentation
+- DNS README and user manual: the operating modes as BIND runs them, who may query vs where the server listens vs the firewall, DNSSEC (validation, not encryption), name servers and reverse zones. Examples with documentation names and addresses only.
+
+### Tests
+- Unit: listener interfaces by name, port 53 per interface, the interface list with and without tunnels, SOA/NS validation and what is sent to madmind; startup of DNS and WireGuard against madmind's mock (enabled restored, disabled down, a second start changes nothing, a missing interface, madmind refusing). madmind: addresses read from rtnetlink, chosen interfaces never widened to any, SOA/NS/glue and the reverse zone rendering, checks. e2e: SOA, NS, glue and PTR answered by named, `named-checkzone` and `named-checkconf -z` pass, refused name servers; a WireGuard interface listened on once it gets its address, port 53 open on it only. A reboot smoke test for a VM is described in `tests/README.md`.
+
 ## [2.39.0] - 2026-12-12
 
 IPv6 is blocked (issue #3). MADMIN does not support IPv6 yet: until now it let it through untouched, so a machine that got an IPv6 address (SLAAC from the provider or the hypervisor) answered on it with none of the firewall rules.
