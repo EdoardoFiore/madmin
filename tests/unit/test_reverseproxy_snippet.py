@@ -32,6 +32,8 @@ REFUSED = [
     "x'y z;",
     "content_by_lua_block { os.execute('id') }",
     "js_content x.y;",
+    "satisfy any;",                               # weakens an access list (users or rules)
+    "location /x { auth_basic off; }",            # lifts the access list's password
     "a\x00b;",
     "Proxy_Pass http://x;",                       # names compared lowercased
     "add_header\u00a0A b;",                       # whitespace nginx does not split on

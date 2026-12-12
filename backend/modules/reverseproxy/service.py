@@ -51,7 +51,9 @@ _BLOCKED_NGINX_DIRECTIVES = frozenset({
     # Traffic hijacking (upstream redirection)
     "proxy_pass", "fastcgi_pass", "uwsgi_pass", "scgi_pass", "grpc_pass",
     # Auth bypass
-    "auth_request", "auth_request_set", "auth_basic_user_file",
+    "auth_request", "auth_request_set", "auth_basic", "auth_basic_user_file",
+    # Access list combination (satisfy any = either users or rules suffice)
+    "satisfy",
     # IP spoofing
     "set_real_ip_from", "real_ip_header",
     # Arbitrary redirect / access-control bypass
