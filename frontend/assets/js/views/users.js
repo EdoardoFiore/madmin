@@ -64,7 +64,7 @@ export async function render(container) {
                                 </div>
                                 <div class="col-md-6">
                                     <input type="password" class="form-control" id="new-password"
-                                           placeholder="${t('users.newPassword')}" required minlength="8"
+                                           placeholder="${t('users.newPassword')}" required minlength="12"
                                            autocomplete="new-password">
                                     ${strengthMeter('#new-password')}
                                 </div>
@@ -198,14 +198,14 @@ export async function render(container) {
                                 </div>
                                 <div class="col-md-6" id="user-password-col">
                                     <label class="form-label" id="password-label">Password</label>
-                                    <input type="password" class="form-control" id="user-password" minlength="8"
+                                    <input type="password" class="form-control" id="user-password" minlength="12"
                                            autocomplete="new-password">
                                     ${strengthMeter('#user-password')}
                                     <small class="form-hint" id="password-hint">${t('users.passwordHintNew')}</small>
                                 </div>
                                 <div class="col-md-6" id="user-password-confirm-col">
                                     <label class="form-label" id="password-confirm-label">${t('users.confirmPassword')}</label>
-                                    <input type="password" class="form-control" id="user-password-confirm" minlength="8">
+                                    <input type="password" class="form-control" id="user-password-confirm" minlength="12">
                                     <small class="form-hint text-danger d-none" id="password-mismatch">${t('users.passwordsDoNotMatch')}</small>
                                 </div>
                                 <div class="col-12 d-none" id="superuser-container">
@@ -1110,7 +1110,7 @@ function setupPasswordChangeForm() {
             return;
         }
 
-        if (newPassword.length < 8) {
+        if (newPassword.length < 12) {
             showToast(t('users.passwordMinLength'), 'error');
             return;
         }

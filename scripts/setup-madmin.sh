@@ -148,8 +148,8 @@ validate_admin_credentials() {
         errors=1
     fi
 
-    if [ ${#ADMIN_PASSWORD} -lt 8 ]; then
-        log_error 'Invalid password: must be at least 8 characters long.'
+    if [ ${#ADMIN_PASSWORD} -lt 12 ]; then
+        log_error 'Invalid password: must be at least 12 characters long.'
         errors=1
     fi
     if ! printf '%s' "$ADMIN_PASSWORD" | grep -q '[A-Z]'; then

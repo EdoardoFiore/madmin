@@ -17,3 +17,14 @@ def test_long_password_truncated_like_bcrypt4():
 
 def test_not_a_hash():
     assert not verify_password("x", "not-a-bcrypt-hash")
+
+
+def test_strength_needs_12_characters():
+    from core.auth.service import validate_password_strength
+
+    assert validate_password_strength("Abcdefgh-12!")[0]          # 12
+    ok, msg = validate_password_strength("Abcdefg-12!")           # 11
+    assert not ok and "12" in msg
+    assert not validate_password_strength("abcdefgh-12!x")[0]     # no uppercase
+    assert not validate_password_strength("Abcdefgh-xyz!")[0]     # no digit
+    assert not validate_password_strength("Abcdefgh12xyz")[0]     # no special character

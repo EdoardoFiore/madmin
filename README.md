@@ -187,7 +187,7 @@ configurable from Settings.
 | Field | Rule |
 |-------|------|
 | Username | 3-50 characters, only letters, digits, `.`, `_` and `-` (`^[a-zA-Z0-9._-]{3,50}$`) |
-| Password | At least 8 characters, and at least one uppercase letter, one digit and one special character from `!@#$%^&*()-_=+[]{}\|;:,.<>?` |
+| Password | At least 12 characters, and at least one uppercase letter, one digit and one special character from `!@#$%^&*()-_=+[]{}\|;:,.<>?` |
 
 Wrap the password in single quotes, so the shell does not expand `!`, `$` or `*`:
 `-p 'Str0ng!pass'`.

@@ -83,7 +83,7 @@ function buildModal() {
                                         </div>
                                         <div class="col-12">
                                             <input type="password" class="form-control" id="profile-new-password"
-                                                   placeholder="${t('users.newPassword')}" required minlength="8"
+                                                   placeholder="${t('users.newPassword')}" required minlength="12"
                                                    autocomplete="new-password">
                                             ${strengthMeter('#profile-new-password')}
                                         </div>
@@ -278,7 +278,7 @@ async function handlePasswordChange(e) {
         showToast(t('users.passwordsDoNotMatch'), 'error');
         return;
     }
-    if (newPassword.length < 8) {
+    if (newPassword.length < 12) {
         showToast(t('users.passwordMinLength'), 'error');
         return;
     }

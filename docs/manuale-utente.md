@@ -71,7 +71,7 @@ Accessibile dal menu laterale. La sezione è divisa in due parti: il proprio pro
 Ogni utente può modificare le proprie impostazioni di sicurezza indipendentemente dai permessi:
 
 **Cambio password**
-- Inserire la password attuale, la nuova password e confermarla. La password deve avere almeno 8 caratteri, una lettera maiuscola, una cifra e un carattere speciale.
+- Inserire la password attuale, la nuova password e confermarla. La password deve avere almeno 12 caratteri, una lettera maiuscola, una cifra e un carattere speciale.
 - Premere **Salva Password**.
 
 **Configurazione 2FA**
@@ -92,7 +92,7 @@ La tabella mostra tutti gli utenti del sistema con stato, data di creazione e pe
 2. Compilare i campi:
    - **Username**: solo lettere, numeri, trattini e underscore (3–50 caratteri)
    - **Email**: indirizzo di posta opzionale
-   - **Password**: almeno 8 caratteri, con una maiuscola, una cifra e un carattere speciale
+   - **Password**: almeno 12 caratteri, con una maiuscola, una cifra e un carattere speciale
    - **Attivo**: se disattivato, l'utente non può accedere
    - **Superuser**: accesso completo a tutte le funzioni senza restrizioni
    - **Forza 2FA**: obbliga questo utente ad attivare il 2FA al prossimo accesso
