@@ -52,13 +52,17 @@ class DnsService:
                 settings = result.scalars().first()
         return settings
 
-    async def update_settings(self, session: AsyncSession, data: dict) -> DnsSettings:
-        """Update global DNS settings."""
+    async def update_settings(self, session: AsyncSession, data: dict, commit: bool = True) -> DnsSettings:
+        """Update global DNS settings (commit=False: flushed only, the caller
+        commits or rolls back)."""
         settings = await self.get_or_create_settings(session)
         for key, value in data.items():
             if hasattr(settings, key) and value is not None:
                 setattr(settings, key, value)
         session.add(settings)
+        if not commit:
+            await session.flush()
+            return settings
         await session.commit()
         await session.refresh(settings)
         return settings

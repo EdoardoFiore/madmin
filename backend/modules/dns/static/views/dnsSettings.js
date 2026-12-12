@@ -21,13 +21,21 @@ export async function renderDnsSettingsTab(settings, perms) {
 
     let interfaces = [];
     try {
-        const res = await apiGet('/network/interfaces');
-        if (res && res.interfaces) {
-            interfaces = res.interfaces.filter(i => i.ipv4).map(i => ({ name: i.name, ip: i.ipv4 }));
+        const res = await apiGet('/modules/dns/interfaces');
+        if (Array.isArray(res)) {
+            interfaces = res.filter(i => i && i.name).map(i => ({ name: i.name, ip: i.ipv4 }));
         }
     } catch (err) {
         showToast(t('dns.ifaceLoadError') + err.message, 'error');
     }
+    // A chosen interface that is not there now stays chosen (saved as it was)
+    const ifaceRows = [...interfaces];
+    for (const name of listenIfaces) {
+        if (!ifaceRows.some(i => i.name === name)) ifaceRows.push({ name, ip: null, absent: true });
+    }
+    const listenAll = listenIfaces.length === 0;
+    const aclMode = ['localnets', 'any'].includes(settings.allow_query) ? settings.allow_query : 'custom';
+    const dis = !perms.manage ? 'disabled' : '';
 
     content.innerHTML = `
         <div class="card-body">
@@ -57,29 +65,45 @@ export async function renderDnsSettingsTab(settings, perms) {
             <div class="row">
                 <div class="col-md-6 mb-3">
                     <label class="form-label">${t('dns.allowQuery')} <span class="text-muted">(Allow Query)</span></label>
-                    <select class="form-select" id="setting-allow-query" ${!perms.manage ? 'disabled' : ''}>
-                        <option value="localnets" ${settings.allow_query === 'localnets' ? 'selected' : ''}>${t('dns.allowLocalNets')}</option>
-                        <option value="any" ${settings.allow_query === 'any' ? 'selected' : ''}>${t('dns.allowAny')}</option>
+                    <select class="form-select" id="setting-allow-query" ${dis}>
+                        <option value="localnets" ${aclMode === 'localnets' ? 'selected' : ''}>${t('dns.allowLocalNets')}</option>
+                        <option value="any" ${aclMode === 'any' ? 'selected' : ''}>${t('dns.allowAny')}</option>
+                        <option value="custom" ${aclMode === 'custom' ? 'selected' : ''}>${t('dns.allowCustom')}</option>
                     </select>
+                    <input type="text" class="form-control mt-2" id="setting-allow-query-custom"
+                           value="${escapeHtml(aclMode === 'custom' ? settings.allow_query : '')}"
+                           placeholder="192.0.2.0/24, 198.51.100.7" maxlength="200"
+                           style="${aclMode === 'custom' ? '' : 'display: none;'}" ${dis}>
                     <small class="form-hint">
                         <strong>${t('dns.allowLocalNets').split(' ')[0]}:</strong> ${t('dns.allowLocalNetsHint')}<br>
-                        <strong>${t('dns.allowAny').split(' ')[0]}:</strong> ${t('dns.allowAnyHint')}
+                        <strong>${t('dns.allowAny').split(' ')[0]}:</strong> ${t('dns.allowAnyHint')}<br>
+                        <strong>${t('dns.allowCustom')}:</strong> ${t('dns.allowCustomHint')}
                     </small>
                 </div>
-                <div class="col-md-6 mb-3" id="setting-listen-wrapper" style="${settings.allow_query === 'any' ? 'display: none;' : ''}">
+                <div class="col-md-6 mb-3">
                     <label class="form-label">${t('dns.listenOn')}</label>
-                    <div class="card card-body p-2" style="max-height: 150px; overflow-y: auto;">
-                        ${interfaces.map(i => {
-                            const isChecked = listenIfaces.length === 0 || listenIfaces.includes(i.name);
-                            return `
+                    <div class="mb-2">
+                        <label class="form-check form-check-inline">
+                            <input class="form-check-input" type="radio" name="setting-listen-mode" value="all"
+                                   ${listenAll ? 'checked' : ''} ${dis}>
+                            <span class="form-check-label">${t('dns.listenAll')}</span>
+                        </label>
+                        <label class="form-check form-check-inline">
+                            <input class="form-check-input" type="radio" name="setting-listen-mode" value="selected"
+                                   ${listenAll ? '' : 'checked'} ${dis}>
+                            <span class="form-check-label">${t('dns.listenSelected')}</span>
+                        </label>
+                    </div>
+                    <div class="card card-body p-2" id="setting-listen-list"
+                         style="max-height: 150px; overflow-y: auto; ${listenAll ? 'display: none;' : ''}">
+                        ${ifaceRows.map(i => `
                             <div class="form-check mb-1">
                                 <input class="form-check-input listen-iface-cb" type="checkbox" value="${escapeHtml(i.name)}" id="iface-${escapeHtml(i.name)}"
-                                       ${isChecked ? 'checked' : ''} ${!perms.manage ? 'disabled' : ''}>
+                                       ${listenIfaces.includes(i.name) ? 'checked' : ''} ${dis}>
                                 <label class="form-check-label" for="iface-${escapeHtml(i.name)}">
-                                    ${escapeHtml(i.name)} <span class="text-muted">(${escapeHtml(i.ip || 'no IP')})</span>
+                                    ${escapeHtml(i.name)} <span class="text-muted">(${i.absent ? t('dns.ifaceAbsent') : escapeHtml(i.ip || 'no IP')})</span>
                                 </label>
-                            </div>`;
-                        }).join('')}
+                            </div>`).join('')}
                     </div>
                     <small class="form-hint mt-2">${t('dns.listenHint')}</small>
                 </div>
@@ -104,23 +128,44 @@ export async function renderDnsSettingsTab(settings, perms) {
     `;
 
     document.getElementById('setting-allow-query')?.addEventListener('change', (e) => {
-        const wrapper = document.getElementById('setting-listen-wrapper');
-        if (wrapper) wrapper.style.display = e.target.value === 'any' ? 'none' : 'block';
+        const custom = document.getElementById('setting-allow-query-custom');
+        if (custom) custom.style.display = e.target.value === 'custom' ? '' : 'none';
     });
+    document.querySelectorAll('input[name="setting-listen-mode"]').forEach(r => r.addEventListener('change', () => {
+        const list = document.getElementById('setting-listen-list');
+        if (list) list.style.display = listenModeAll() ? 'none' : '';
+    }));
 
     document.getElementById('btn-save-settings')?.addEventListener('click', saveSettings);
+}
+
+function listenModeAll() {
+    return document.querySelector('input[name="setting-listen-mode"]:checked')?.value !== 'selected';
 }
 
 async function saveSettings() {
     const mode = document.getElementById('setting-mode')?.value;
     const forwardersStr = document.getElementById('setting-forwarders')?.value.trim();
-    const allowQuery = document.getElementById('setting-allow-query')?.value;
+    const aclMode = document.getElementById('setting-allow-query')?.value;
     const dnssec = document.getElementById('setting-dnssec')?.checked;
 
+    let allowQuery = aclMode;
+    if (aclMode === 'custom') {
+        allowQuery = (document.getElementById('setting-allow-query-custom')?.value || '').trim();
+        if (!allowQuery) {
+            showToast(t('dns.allowCustomEmpty'), 'error');
+            return;
+        }
+    }
+
+    // [] = every interface; a selection is kept as it is, absent interfaces included
     let listenIfaces = [];
-    if (allowQuery !== 'any') {
-        const checkboxes = document.querySelectorAll('.listen-iface-cb:checked');
-        listenIfaces = Array.from(checkboxes).map(cb => cb.value);
+    if (!listenModeAll()) {
+        listenIfaces = Array.from(document.querySelectorAll('.listen-iface-cb:checked')).map(cb => cb.value);
+        if (!listenIfaces.length) {
+            showToast(t('dns.listenNoneSelected'), 'error');
+            return;
+        }
     }
 
     const forwarders = forwardersStr ? forwardersStr.split(',').map(s => s.trim()).filter(Boolean) : [];

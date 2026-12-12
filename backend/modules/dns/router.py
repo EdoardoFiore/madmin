@@ -182,7 +182,19 @@ async def update_settings(
             detail=f"Modalità non valida. Valide: {', '.join(valid_modes)}"
         )
 
-    settings = await dns_service.update_settings(session, data.dict(exclude_unset=True))
+    settings = await dns_service.update_settings(session, data.dict(exclude_unset=True), commit=False)
+
+    # Checked by madmind (named-checkconf) before it is saved: a refused value
+    # leaves both the stored and the running configuration as they were
+    refused = await _refused(session)
+    if refused:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Impostazioni non valide: {refused}"
+        )
+    await session.commit()
+    await session.refresh(settings)
 
     # madmind writes named.conf.options, a running named reloads it
     apply_ok, apply_msg = await _apply(session, "Impostazioni applicate")

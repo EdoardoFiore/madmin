@@ -57,7 +57,7 @@
   "allowLocalNetsHint": "Limita la risoluzione ai dispositivi della stessa sottorete privata.",
   "allowAnyHint": "Permette a qualsiasi IP di interrogare il server (utile per VPN o reti complesse).",
   "listenOn": "Interfacce in Ascolto (Listen On)",
-  "listenHint": "Deseleziona le interfacce su cui non vuoi che il server DNS risponda.",
+  "listenHint": "Indipendente da chi può interrogare il server. Un'interfaccia selezionata senza indirizzo non allarga l'ascolto: il server resta su 127.0.0.1.",
   "dnssecValidation": "DNSSEC Validation",
   "enableDnssec": "Abilita validazione DNSSEC",
   "saveSettings": "Salva Impostazioni",
@@ -131,5 +131,12 @@
   "wServiceActive": "Servizio attivo",
   "wServiceStopped": "Servizio fermo",
   "zones": "Zone",
-  "records": "Record"
+  "records": "Record",
+  "allowCustom": "Personalizzata",
+  "allowCustomHint": "Solo gli indirizzi e le reti indicati (CIDR, separati da virgola; '!' davanti esclude).",
+  "allowCustomEmpty": "Indica almeno un indirizzo o una rete per la lista personalizzata.",
+  "listenAll": "Tutte le interfacce",
+  "listenSelected": "Solo quelle selezionate",
+  "ifaceAbsent": "assente",
+  "listenNoneSelected": "Seleziona almeno un'interfaccia o scegli 'Tutte le interfacce'."
 }

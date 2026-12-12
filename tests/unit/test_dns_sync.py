@@ -51,6 +51,33 @@ def test_listen_addresses(monkeypatch):
                         lambda: [{"name": "eth1", "ipv4": "192.168.1.1/24"}, {"name": "eth2"}])
     assert sync.listen_addresses('["eth1", "eth2"]') == ["192.168.1.1"]
     assert sync.listen_addresses("[]") == []
+    # chosen interfaces with no address never become listen-on { any; }
+    assert sync.listen_addresses('["eth2"]') == ["127.0.0.1"]
+    assert sync.listen_addresses('["gone0"]') == ["127.0.0.1"]
+    assert sync.listen_addresses("not json") == ["127.0.0.1"]
+
+    def broken():
+        raise OSError("no psutil")
+
+    monkeypatch.setattr(net.network_service, "get_interfaces", broken)
+    assert sync.listen_addresses('["eth1"]') == ["127.0.0.1"]
+
+
+def test_settings_validators():
+    from modules.dns.models import DnsSettingsUpdate
+
+    s = DnsSettingsUpdate(allow_query="192.0.2.7, 198.51.100.0/24 !203.0.113.9 localnets")
+    assert s.allow_query == "192.0.2.7/32; 198.51.100.0/24; !203.0.113.9/32; localnets"
+    for bad in ["any; }; include \"/etc/shadow\"", "10.0.0.0/33", "x" * 201,
+                ", ".join(f"10.0.{i}.0/24" for i in range(20))]:
+        with pytest.raises(ValueError):
+            DnsSettingsUpdate(allow_query=bad)
+    assert DnsSettingsUpdate(listen_interfaces="[]").listen_interfaces == "[]"
+    assert DnsSettingsUpdate(listen_interfaces='["eth1", "wg0"]').listen_interfaces == '["eth1", "wg0"]'
+    with pytest.raises(ValueError):
+        DnsSettingsUpdate(listen_interfaces='["eth1; any"]')
+    # fields left out stay unset (a PUT changes only what it sends)
+    assert DnsSettingsUpdate(mode="recursive").model_dump(exclude_unset=True) == {"mode": "recursive"}
 
 
 def test_zone_spec():

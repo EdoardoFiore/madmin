@@ -57,7 +57,7 @@
   "allowLocalNetsHint": "Limits resolution to devices on the same private subnet.",
   "allowAnyHint": "Allows any IP to query the server (useful for VPN or complex networks).",
   "listenOn": "Listen On Interfaces",
-  "listenHint": "Uncheck interfaces on which you don't want the DNS server to respond.",
+  "listenHint": "Independent of who may query the server. A selected interface without an address never widens listening: the server stays on 127.0.0.1.",
   "dnssecValidation": "DNSSEC Validation",
   "enableDnssec": "Enable DNSSEC validation",
   "saveSettings": "Save Settings",
@@ -131,5 +131,12 @@
   "wServiceActive": "Service active",
   "wServiceStopped": "Service stopped",
   "zones": "Zones",
-  "records": "Records"
+  "records": "Records",
+  "allowCustom": "Custom",
+  "allowCustomHint": "Only the addresses and networks listed (CIDR, comma separated; a leading '!' excludes).",
+  "allowCustomEmpty": "List at least one address or network for the custom list.",
+  "listenAll": "All interfaces",
+  "listenSelected": "Selected only",
+  "ifaceAbsent": "absent",
+  "listenNoneSelected": "Select at least one interface or choose 'All interfaces'."
 }

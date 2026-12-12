@@ -90,20 +90,28 @@ def acl(value) -> list[str]:
     return out or ["localnets"]
 
 
+# Listened on when interfaces are chosen but none of them has an address: an
+# empty list would be `listen-on { any; }`, the opposite of the choice.
+_LOOPBACK_ONLY = ["127.0.0.1"]
+
+
 def listen_addresses(interfaces) -> list[str]:
-    """The IPv4 addresses of the interfaces named lists on (empty: all)."""
+    """The IPv4 addresses of the interfaces named (empty list: all). Chosen
+    interfaces without an address (absent, down, unreadable) never widen it:
+    with none left named listens on 127.0.0.1 only."""
     try:
         names = _json_list(interfaces)
     except (TypeError, ValueError):
-        return []
+        logger.error("DNS listen_interfaces: not a JSON list, listening on 127.0.0.1 only")
+        return list(_LOOPBACK_ONLY)
     if not names:
         return []
     from core.network.service import network_service
     try:
         ifaces = {i["name"]: i for i in network_service.get_interfaces()}
     except Exception as e:
-        logger.warning(f"DNS: interface addresses not read: {e}")
-        return []
+        logger.warning(f"DNS: interface addresses not read, listening on 127.0.0.1 only: {e}")
+        return list(_LOOPBACK_ONLY)
     out = []
     for name in names:
         ip = (ifaces.get(name) or {}).get("ipv4")
@@ -111,7 +119,7 @@ def listen_addresses(interfaces) -> list[str]:
             out.append(str(ipaddress.IPv4Address(str(ip).split("/")[0])))
         else:
             logger.warning(f"DNS: interface {name!r} has no IPv4 address, not listened on")
-    return out
+    return out or list(_LOOPBACK_ONLY)
 
 
 def options_spec(settings) -> dict:

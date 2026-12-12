@@ -1069,6 +1069,38 @@ def test_dns_through_madmind(token):
     assert "e2e.lab" not in sh("cat", "/etc/bind/named.conf.local").stdout
 
 
+def test_dns_settings_round_trip(token):
+    """2.38.1 (issue #5): a custom query ACL and the listener choice are kept
+    as saved across unchanged saves; chosen interfaces without an address
+    listen on 127.0.0.1 only, never on any; a refused value changes nothing."""
+    base = "/api/modules/dns"
+    options = "/etc/bind/named.conf.options"
+    status, before = request("GET", f"{base}/settings", token=token)
+    assert status == 200, before
+    keep = {k: before[k] for k in ("mode", "listen_interfaces", "system_forwarders",
+                                   "allow_query", "dnssec_validation")}
+    wanted = dict(keep, allow_query="192.0.2.0/24; 198.51.100.7/32",
+                  listen_interfaces='["e2eabsent0"]')
+    try:
+        for _ in range(2):
+            status, out = request("PUT", f"{base}/settings", wanted, token=token, timeout=120)
+            assert status == 200, out
+            status, got = request("GET", f"{base}/settings", token=token)
+            assert got["allow_query"] == wanted["allow_query"], got
+            assert got["listen_interfaces"] == wanted["listen_interfaces"], got
+        conf = sh("cat", options).stdout
+        assert "listen-on { 127.0.0.1; };" in conf, conf
+        assert "allow-query { 192.0.2.0/24; 198.51.100.7; };" in conf, conf
+
+        status, out = request("PUT", f"{base}/settings", dict(wanted, allow_query="10.0.0.0/33"), token=token)
+        assert status == 422, out
+        status, got = request("GET", f"{base}/settings", token=token)
+        assert got["allow_query"] == wanted["allow_query"], got
+        assert sh("cat", options).stdout == conf
+    finally:
+        request("PUT", f"{base}/settings", keep, token=token, timeout=120)
+
+
 # -- DHCP through madmind, Kea (2.24.0) -----------------------------------
 
 DHCP_HOST, DHCP_MAC = "10.77.50.1", "aa:bb:cc:dd:50:02"

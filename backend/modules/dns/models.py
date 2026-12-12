@@ -121,14 +121,18 @@ def _acl(v):
     """allow-query: BIND keywords or IP/CIDR entries, separated by ; , or spaces."""
     if v in (None, ""):
         return v
-    v = validation.no_control_chars(v, "allow_query", 1000)
+    v = validation.no_control_chars(v, "allow_query", 200)  # column: 200
     entries = [e for e in re.split(r'[;, ]+', v) if e]
     if not entries:
         raise ValueError("allow_query: vuoto")
     out = []
     for e in entries:
-        out.append(e if e in _ACL_KEYWORDS else validation.ip_network(e, "allow_query"))
-    return "; ".join(out)
+        neg, bare = ("!", e[1:]) if e.startswith("!") else ("", e)
+        out.append(neg + (bare if bare in _ACL_KEYWORDS else validation.ip_network(bare, "allow_query")))
+    joined = "; ".join(out)
+    if len(joined) > 200:
+        raise ValueError("allow_query: max 200 caratteri")
+    return joined
 
 
 def _zone_name(v):
