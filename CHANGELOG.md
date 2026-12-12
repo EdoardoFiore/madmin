@@ -8,6 +8,19 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.44.0] - 2026-12-12
+
+Support access from the manager only with the customer's consent; restore from the manager only on the instance. Works with MADMIN Manager 1.14.0 or later for support (`support.ui.open` and `support.ssh.grant` are now at version 2); a 1.13 manager can still do everything else.
+
+### Added
+- Page **Manager** (menu, superusers): link to the manager (address, instance id, last report), support, backups on the manager.
+- Support consent: the customer allows the manager's operators access to the panel (temporary superuser) and/or root SSH, for 1–24 hours, with password and 2FA again; it can be withdrawn at any time. Alternative: «sempre consentita» per kind, until changed. Without consent the manager can no longer open access: the agent refuses `support.ui.open` and `support.ssh.grant`, and what is open under a consent ends with it (accounts deleted, SSH grant revoked, session closed).
+- Support requests: an operator's request arrives with the reports and shows a banner on every page (who, why, what, until when) with Consenti / Rifiuta; an active consent shows a banner with Revoca.
+- Restore from the manager on the instance: page Manager → Backup sul manager → Ripristina (password and 2FA), `python -m core.manager backups` and `python -m core.manager restore --latest|--id ID`, and `setup-madmin.sh --manager-restore latest|<id>` to restore right after a reinstall with a token. MADMIN restarts after the restore.
+
+### Removed
+- The `backup.restore` command: the manager can no longer write a configuration on the instance.
+
 ## [2.43.2] - 2026-12-12
 
 ### Fixed
