@@ -188,9 +188,12 @@ async def reject_request(request_id: str, request: Request, user: User = Depends
 
 @router.get("/backups")
 async def backups(_user: User = Depends(_admin)) -> list:
+    """This instance's backups on the manager; none without a manager."""
     from .backups import remote_backups
+    from .client import manager_agent
     from .commands import CommandError
-    _enrolled()
+    if manager_agent.identity is None:
+        return []
     try:
         return await remote_backups()
     except CommandError as e:

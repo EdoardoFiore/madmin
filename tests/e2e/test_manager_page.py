@@ -39,7 +39,8 @@ def test_nothing_to_allow_without_a_manager(token):
     assert status == 409, out
     status, out = request("PUT", "/api/manager/support/standing", {"ui": True, "password": PASSWORD}, token=token)
     assert status == 409, out
-    assert request("GET", "/api/manager/backups", token=token)[0] == 409
+    status, out, *_ = request("GET", "/api/manager/backups", token=token)
+    assert status == 200 and out == [], out      # nothing to list without a manager
 
 
 def test_consent_limits(token):
