@@ -1,0 +1,42 @@
+{
+  "_comment": "Custom nginx configuration of a reverse proxy host: cases read by tests/unit/test_reverseproxy_snippet.py and madmind-api revproxy.rs (both checks must agree, 2.41.0).",
+  "allowed": [
+    "add_header X-Frame-Options \"SAMEORIGIN\";",
+    "client_max_body_size 50m;\nproxy_read_timeout 300;",
+    "location /static { expires 7d; }",
+    "if ($host = example.test) { rewrite ^ /x; }",
+    "rewrite ^/old/(.*)$ /new/$1 permanent;",
+    "error_page 502 503 /maintenance.html;",
+    "error_page 404 = @fallback;\nlocation @fallback { add_header X-Fallback 1; }",
+    "gzip on;\ngzip_types text/css application/javascript;",
+    "proxy_set_header X-Forwarded-Host $host;\nproxy_hide_header X-Powered-By;",
+    "location ~* \\.(png|jpg)$ { expires 30d; add_header Cache-Control public; }",
+    "sub_filter 'http://app.internal' 'https://app.example.test';\nsub_filter_once off;",
+    "set $backend_region eu;"
+  ],
+  "refused": [
+    "access_log /root/.bashrc;",
+    "error_log /root/.bashrc;",
+    "rewrite ^ https://evil.example/;",
+    "rewrite ^ $scheme://evil.example/;",
+    "rewrite ^(.*)$ $http_x_target;",
+    "rewrite ^;",
+    "error_page 404 https://evil.example/;",
+    "error_page 404 $http_x_target;",
+    "error_page /x;",
+    "return 301 https://evil.example/;",
+    "proxy_redirect off;",
+    "satisfy any;",
+    "auth_basic off;",
+    "allow 0.0.0.0/0;",
+    "js_content main.handler;",
+    "mirror /copy;",
+    "limit_except GET { deny all; }",
+    "add_header X y { }",
+    "location /x;",
+    "location /x { proxy_pass http://evil.example; }",
+    "location /x { root /; }",
+    "if ($host) { access_log /tmp/x; }",
+    "proxy_cache_path /tmp/x keys_zone=a:1m;"
+  ]
+}

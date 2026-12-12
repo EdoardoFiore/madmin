@@ -180,6 +180,9 @@ class RevproxyHostRead(SQLModel):
     caching_enabled: bool
     websockets_support: bool
     custom_nginx_config: str
+    # Why the stored custom configuration is not served (refused by the
+    # check, e.g. a directive allowed before 2.41.0), else None
+    custom_suspended: Optional[str] = None
     enabled: bool
     created_at: datetime
     updated_at: datetime

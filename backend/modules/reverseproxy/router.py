@@ -138,6 +138,14 @@ async def _check_forward_target(forward_host: str, forward_port: int) -> None:
         )
 
 
+def _custom_suspended(snippet: str) -> Optional[str]:
+    try:
+        svc.validate_custom_nginx_config(snippet or "")
+        return None
+    except ValueError as e:
+        return str(e)
+
+
 def _to_host_read(host: RevproxyHost) -> RevproxyHostRead:
     cert = host.certificate
     return RevproxyHostRead(
@@ -153,6 +161,7 @@ def _to_host_read(host: RevproxyHost) -> RevproxyHostRead:
         caching_enabled=host.caching_enabled,
         websockets_support=host.websockets_support,
         custom_nginx_config=host.custom_nginx_config or "",
+        custom_suspended=_custom_suspended(host.custom_nginx_config),
         enabled=host.enabled,
         created_at=host.created_at,
         updated_at=host.updated_at,

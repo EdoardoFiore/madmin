@@ -88,52 +88,92 @@ pub fn valid_htpasswd_field(s: &str) -> bool {
 
 // --- Custom directives -----------------------------------------------------------
 
-/// Directives never allowed in a host's custom configuration: code, files,
-/// upstreams, authentication, client address, access control, file system.
-const BLOCKED: &[&str] = &[
-    "access_by_lua",
-    "access_by_lua_block",
-    "access_by_lua_file",
-    "content_by_lua",
-    "content_by_lua_block",
-    "content_by_lua_file",
-    "rewrite_by_lua",
-    "rewrite_by_lua_block",
-    "rewrite_by_lua_file",
-    "header_filter_by_lua",
-    "header_filter_by_lua_block",
-    "body_filter_by_lua",
-    "body_filter_by_lua_block",
-    "log_by_lua",
-    "log_by_lua_block",
-    "balancer_by_lua",
-    "ssl_certificate_by_lua",
-    "perl",
-    "perl_set",
-    "perl_require",
-    "include",
-    "load_module",
-    "proxy_pass",
-    "fastcgi_pass",
-    "uwsgi_pass",
-    "scgi_pass",
-    "grpc_pass",
-    "auth_request",
-    "auth_request_set",
-    "auth_basic",
-    "auth_basic_user_file",
-    "satisfy",
-    "set_real_ip_from",
-    "real_ip_header",
-    "return",
-    "allow",
-    "deny",
-    "alias",
-    "root",
+/// The directives a host's custom configuration may contain (2.41.0), as
+/// the backend's `NGINX_ALLOWED_DIRECTIVES`: anything else is refused (files
+/// the root master opens, code, upstreams, access control, the root).
+pub const ALLOWED: &[&str] = &[
+    "add_header",
+    "proxy_set_header",
+    "proxy_hide_header",
+    "proxy_pass_header",
+    "proxy_ignore_headers",
+    "proxy_http_version",
+    "proxy_buffering",
+    "proxy_buffer_size",
+    "proxy_buffers",
+    "proxy_busy_buffers_size",
+    "proxy_request_buffering",
+    "proxy_max_temp_file_size",
+    "proxy_read_timeout",
+    "proxy_send_timeout",
+    "proxy_connect_timeout",
+    "proxy_cookie_path",
+    "proxy_cookie_domain",
+    "proxy_cookie_flags",
+    "proxy_ssl_server_name",
+    "proxy_ssl_name",
+    "proxy_cache_bypass",
+    "proxy_no_cache",
+    "client_max_body_size",
+    "client_body_buffer_size",
+    "client_body_timeout",
+    "client_header_timeout",
+    "large_client_header_buffers",
+    "keepalive_timeout",
+    "send_timeout",
+    "limit_rate",
+    "limit_rate_after",
+    "chunked_transfer_encoding",
+    "underscores_in_headers",
+    "ignore_invalid_headers",
+    "merge_slashes",
+    "server_tokens",
+    "charset",
+    "default_type",
+    "expires",
+    "etag",
+    "if_modified_since",
+    "absolute_redirect",
+    "port_in_redirect",
+    "server_name_in_redirect",
+    "gzip",
+    "gzip_types",
+    "gzip_min_length",
+    "gzip_comp_level",
+    "gzip_proxied",
+    "gzip_vary",
+    "sub_filter",
+    "sub_filter_once",
+    "sub_filter_types",
+    "sub_filter_last_modified",
+    "location",
+    "if",
+    "set",
+    "rewrite",
+    "error_page",
+    "internal",
 ];
-const BLOCKED_PREFIXES: &[&str] = &["perl", "js_", "lua_", "proxy_store", "fastcgi_store", "uwsgi_store", "scgi_store"];
-const BLOCKED_SUFFIXES: &[&str] =
-    &["_by_lua", "_by_lua_block", "_by_lua_file", "_file", "_path", "_log", "_certificate", "_certificate_key"];
+/// The directives that open a block.
+const BLOCKS: &[&str] = &["location", "if"];
+
+/// A URI nginx serves itself: a path or a named location, never a URL or a
+/// variable (both can send the client elsewhere).
+fn internal_target(t: &str) -> bool {
+    (t.starts_with('/') || t.starts_with('@')) && !t.contains("://")
+}
+
+/// rewrite and error_page only to internal targets.
+fn check_args(name: &str, args: &[String]) -> Result<(), String> {
+    match name {
+        "rewrite" if !args.get(1).is_some_and(|t| t.starts_with('/') && !t.contains("://")) => {
+            Err("rewrite: the target must be a path of this host".into())
+        }
+        "error_page" if args.len() < 2 || !args.last().is_some_and(|t| internal_target(t)) => {
+            Err("error_page: the target must be a path or a named location".into())
+        }
+        _ => Ok(()),
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum Token {
@@ -232,11 +272,16 @@ pub fn check_custom(s: &str) -> Result<(), String> {
     }
     let mut depth = 0usize;
     let mut expect_name = true;
+    let mut name = String::new();
+    let mut args: Vec<String> = Vec::new();
     for t in tokens(s)? {
         match t {
             Token::Open => {
                 if expect_name {
                     return Err("block without a directive".into());
+                }
+                if !BLOCKS.contains(&name.as_str()) {
+                    return Err(format!("directive {name} does not open a block"));
                 }
                 depth += 1;
                 expect_name = true;
@@ -247,21 +292,26 @@ pub fn check_custom(s: &str) -> Result<(), String> {
                 }
                 depth = depth.checked_sub(1).ok_or("'}' closing the server block")?;
             }
-            Token::Semi => expect_name = true,
+            Token::Semi if expect_name => {}
+            Token::Semi => {
+                if BLOCKS.contains(&name.as_str()) {
+                    return Err(format!("directive {name} needs a block"));
+                }
+                check_args(&name, &args)?;
+                expect_name = true;
+            }
             Token::Word(w) if expect_name => {
                 expect_name = false;
                 if !directive_name(&w) {
                     return Err(format!("invalid directive name {:?}", w.chars().take(40).collect::<String>()));
                 }
-                let name = w.to_ascii_lowercase();
-                if BLOCKED.contains(&name.as_str())
-                    || BLOCKED_PREFIXES.iter().any(|p| name.starts_with(p))
-                    || BLOCKED_SUFFIXES.iter().any(|p| name.ends_with(p))
-                {
+                name = w.to_ascii_lowercase();
+                args.clear();
+                if !ALLOWED.contains(&name.as_str()) {
                     return Err(format!("directive {w} not allowed"));
                 }
             }
-            Token::Word(_) => {}
+            Token::Word(w) => args.push(w),
         }
     }
     if depth != 0 {
@@ -623,6 +673,21 @@ mod tests {
             assert!(check_custom(bad).is_err(), "{bad:?}");
         }
         assert!(check_custom(&"add_header A b;\n".repeat(5000)).is_err());
+    }
+
+    /// The cases the backend's check runs too (tests/fixtures).
+    #[test]
+    fn shared_cases() {
+        let text = include_str!("../../../../tests/fixtures/nginx_custom.json");
+        let cases: serde_json::Value = serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}"));
+        for ok in cases["allowed"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+            assert!(check_custom(ok).is_ok(), "{ok:?}: {:?}", check_custom(ok));
+        }
+        for bad in cases["refused"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+            assert!(check_custom(bad).is_err(), "{bad:?}");
+        }
+        assert!(cases["allowed"].as_array().is_some_and(|a| a.len() > 5));
+        assert!(cases["refused"].as_array().is_some_and(|a| a.len() > 5));
     }
 
     fn host() -> ProxyHost {

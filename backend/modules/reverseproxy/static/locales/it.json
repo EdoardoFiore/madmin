@@ -140,5 +140,8 @@
   "logBytes": "Dimensione",
   "logAgent": "User agent",
   "logLevel": "Livello",
-  "logMessage": "Messaggio"
+  "logMessage": "Messaggio",
+  "customSuspended": "Configurazione personalizzata sospesa (non applicata)",
+  "customSuspendedShort": "Config. personalizzata sospesa",
+  "customNginxHint": "Ammesse: intestazioni (add_header, proxy_set_header…), timeout e buffer, gzip, expires, sub_filter, location e if, set, rewrite ed error_page verso percorsi di questo host. Il resto viene rifiutato."
 }

@@ -1,5 +1,9 @@
 """Regression tests for the custom nginx snippet check (1.5.3; 2.25.0: the
-same rules as madmind's, madmind-api revproxy.rs check_custom)."""
+same rules as madmind's, madmind-api revproxy.rs check_custom; 2.41.0: an
+allowlist, shared cases in tests/fixtures/nginx_custom.json)."""
+import json
+from pathlib import Path
+
 import pytest
 
 from modules.reverseproxy.service import validate_custom_nginx_config, safe_custom_nginx_config
@@ -52,6 +56,33 @@ def test_allowed(snippet):
 def test_refused(snippet):
     with pytest.raises(ValueError):
         validate_custom_nginx_config(snippet)
+
+
+_SHARED = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "nginx_custom.json").read_text())
+
+
+@pytest.mark.parametrize("snippet", _SHARED["allowed"])
+def test_shared_allowed(snippet):
+    """2.41.0: the allowlist, the same cases as madmind's check."""
+    validate_custom_nginx_config(snippet)
+
+
+@pytest.mark.parametrize("snippet", _SHARED["refused"])
+def test_shared_refused(snippet):
+    """Issue #4: files of the root master, redirects off the host, access
+    control, modules, blocks of directives that take none."""
+    with pytest.raises(ValueError):
+        validate_custom_nginx_config(snippet)
+
+
+def test_allowlist_identical_to_madmind():
+    import re
+
+    from modules.reverseproxy.service import NGINX_ALLOWED_DIRECTIVES
+    rs = (Path(__file__).resolve().parents[2] / "madmind/crates/madmind-api/src/revproxy.rs").read_text()
+    block = rs[rs.index("pub const ALLOWED: &[&str] = &["):]
+    block = block[:block.index("];")]
+    assert sorted(re.findall(r'"([a-z0-9_]+)"', block)) == sorted(NGINX_ALLOWED_DIRECTIVES)
 
 
 def test_render_drops_invalid_snippet():

@@ -116,9 +116,10 @@ function renderRow(h) {
     const accessBadge = acl
         ? `<span class="badge bg-yellow-lt">${escapeHtml(acl.name)}</span>`
         : `<span class="badge bg-secondary-lt">${t('reverseproxy.accessPublic')}</span>`;
-    const statusBadge = h.enabled
+    const statusBadge = (h.enabled
         ? `<span class="badge bg-success-lt"><span class="status-dot status-dot-animated bg-success me-1"></span>${t('reverseproxy.online')}</span>`
-        : `<span class="badge bg-secondary-lt">${t('reverseproxy.offline')}</span>`;
+        : `<span class="badge bg-secondary-lt">${t('reverseproxy.offline')}</span>`)
+        + (h.custom_suspended ? ` <span class="badge bg-warning-lt" title="${escapeHtml(h.custom_suspended)}">${t('reverseproxy.customSuspendedShort')}</span>` : '');
 
     const initial = (h.name || '?')[0].toUpperCase();
     const domains = (h.domains || []).map(d =>

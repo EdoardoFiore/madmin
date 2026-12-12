@@ -1367,9 +1367,13 @@ def test_reverseproxy_through_madmind(token, upstream):
         # refused by nginx -t before the commit: the host stays as it was
         before = sh("cat", site).stdout
         status, out = request("PATCH", f"{base}/hosts/{host['id']}",
-                              {"custom_nginx_config": "e2e_unknown_directive on;"}, token=token, timeout=180)
-        assert status == 400 and 'unknown directive "e2e_unknown_directive"' in out["detail"], out
+                              {"custom_nginx_config": "gzip maybe;"}, token=token, timeout=180)
+        assert status == 400 and 'invalid value "maybe"' in out["detail"], out
         assert site in out["detail"] and ".check" not in out["detail"], out
+        # not in the allowlist (2.41.0): refused before nginx sees it
+        status, out = request("PATCH", f"{base}/hosts/{host['id']}",
+                              {"custom_nginx_config": "access_log /root/.bashrc;"}, token=token, timeout=180)
+        assert status == 400 and "access_log" in out["detail"], out
         status, out = request("PATCH", f"{base}/hosts/{host['id']}",
                               {"forward_host": "e2e-missing.invalid"}, token=token, timeout=180)
         assert status == 400 and "host not found" in out["detail"], out

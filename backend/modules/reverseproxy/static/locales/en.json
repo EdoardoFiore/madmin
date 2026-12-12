@@ -140,5 +140,8 @@
   "logBytes": "Size",
   "logAgent": "User agent",
   "logLevel": "Level",
-  "logMessage": "Message"
+  "logMessage": "Message",
+  "customSuspended": "Custom configuration suspended (not applied)",
+  "customSuspendedShort": "Custom config suspended",
+  "customNginxHint": "Allowed: headers (add_header, proxy_set_header…), timeouts and buffers, gzip, expires, sub_filter, location and if, set, rewrite and error_page to paths of this host. Anything else is refused."
 }

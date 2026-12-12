@@ -34,41 +34,33 @@ PROXY_FILE_PREFIX = "madmin-proxy-"
 # it sets the instance up)
 _OLD_SENTINEL = Path("/etc/madmin/reverseproxy/.disabled-due-to-conflict")
 
-# Directives that must never appear in user-supplied nginx snippets because they
-# allow traffic hijacking, auth bypass, file-system access, or code execution.
-_BLOCKED_NGINX_DIRECTIVES = frozenset({
-    # Code execution (Lua / Perl)
-    "access_by_lua", "access_by_lua_block", "access_by_lua_file",
-    "content_by_lua", "content_by_lua_block", "content_by_lua_file",
-    "rewrite_by_lua", "rewrite_by_lua_block", "rewrite_by_lua_file",
-    "header_filter_by_lua", "header_filter_by_lua_block",
-    "body_filter_by_lua", "body_filter_by_lua_block",
-    "log_by_lua", "log_by_lua_block",
-    "balancer_by_lua", "ssl_certificate_by_lua",
-    "perl", "perl_set", "perl_require",
-    # File / module inclusion
-    "include", "load_module",
-    # Traffic hijacking (upstream redirection)
-    "proxy_pass", "fastcgi_pass", "uwsgi_pass", "scgi_pass", "grpc_pass",
-    # Auth bypass
-    "auth_request", "auth_request_set", "auth_basic", "auth_basic_user_file",
-    # Access list combination (satisfy any = either users or rules suffice)
-    "satisfy",
-    # IP spoofing
-    "set_real_ip_from", "real_ip_header",
-    # Arbitrary redirect / access-control bypass
-    "return", "allow", "deny",
-    # File-system access change
-    "alias", "root",
+# The directives a host's custom configuration may contain (2.41.0): an
+# allowlist, identical to madmind-api revproxy.rs ALLOWED. Anything else is
+# refused, so a directive nginx (or a module loaded from modules-enabled)
+# adds later is refused too: files opened by the root master (logs, temp
+# paths, certificates), code (njs, perl, lua), upstreams, access control
+# (allow/deny, auth_*, satisfy), the server's root.
+NGINX_ALLOWED_DIRECTIVES = frozenset({
+    # headers to the client and to the upstream
+    "add_header", "proxy_set_header", "proxy_hide_header", "proxy_pass_header", "proxy_ignore_headers",
+    # the proxied connection
+    "proxy_http_version", "proxy_buffering", "proxy_buffer_size", "proxy_buffers", "proxy_busy_buffers_size",
+    "proxy_request_buffering", "proxy_max_temp_file_size", "proxy_read_timeout", "proxy_send_timeout",
+    "proxy_connect_timeout", "proxy_cookie_path", "proxy_cookie_domain", "proxy_cookie_flags",
+    "proxy_ssl_server_name", "proxy_ssl_name", "proxy_cache_bypass", "proxy_no_cache",
+    # requests and responses
+    "client_max_body_size", "client_body_buffer_size", "client_body_timeout", "client_header_timeout",
+    "large_client_header_buffers", "keepalive_timeout", "send_timeout", "limit_rate", "limit_rate_after",
+    "chunked_transfer_encoding", "underscores_in_headers", "ignore_invalid_headers", "merge_slashes",
+    "server_tokens", "charset", "default_type", "expires", "etag", "if_modified_since",
+    "absolute_redirect", "port_in_redirect", "server_name_in_redirect",
+    "gzip", "gzip_types", "gzip_min_length", "gzip_comp_level", "gzip_proxied", "gzip_vary",
+    "sub_filter", "sub_filter_once", "sub_filter_types", "sub_filter_last_modified",
+    # blocks and internal rewriting (rewrite / error_page: internal targets only)
+    "location", "if", "set", "rewrite", "error_page", "internal",
 })
-
-
-# Directive families refused by prefix/suffix: scripting modules, files read or
-# written by the root master (logs, temp paths, certificates, *_file), stores.
-_BLOCKED_NGINX_PREFIXES = ("perl", "js_", "lua_", "proxy_store", "fastcgi_store",
-                           "uwsgi_store", "scgi_store")
-_BLOCKED_NGINX_SUFFIXES = ("_by_lua", "_by_lua_block", "_by_lua_file", "_file", "_path",
-                           "_log", "_certificate", "_certificate_key")
+# The directives that open a block
+NGINX_BLOCK_DIRECTIVES = frozenset({"location", "if"})
 _NGINX_NAME_RE = re.compile(r'[a-zA-Z_][a-zA-Z0-9_]*')
 # The characters nginx separates words with
 NGINX_SPACE = " \t\r\n"
@@ -114,12 +106,27 @@ def _nginx_tokens(snippet: str):
             i = j
 
 
+def _internal_target(target: str) -> bool:
+    """A URI nginx serves itself: a path or a named location, never a URL or
+    a variable (both can send the client elsewhere)."""
+    return target.startswith(("/", "@")) and "://" not in target
+
+
+def _check_nginx_args(name: str, args: list) -> None:
+    """rewrite and error_page only to internal targets."""
+    if name == "rewrite" and not (len(args) >= 2 and args[1].startswith("/") and "://" not in args[1]):
+        raise ValueError("rewrite: la destinazione deve essere un percorso di questo host (/...)")
+    if name == "error_page" and not (len(args) >= 2 and _internal_target(args[-1])):
+        raise ValueError("error_page: la destinazione deve essere un percorso (/...) o una location (@...)")
+
+
 def validate_custom_nginx_config(snippet: str) -> None:
     """Raise ValueError unless snippet is a balanced list of allowed directives.
 
     The snippet is placed inside the host's server block: braces must balance and
-    never close it, every directive name must be a plain word, and blocked names
-    are refused wherever they appear (also nested, quoted or escaped)."""
+    never close it, every directive name must be a plain word in the allowlist
+    (also nested; a quoted or escaped name is refused), only location and if
+    open blocks, rewrite and error_page only lead inside the host."""
     if not snippet:
         return
     if len(snippet.encode()) > MAX_CUSTOM_CONFIG:
@@ -131,10 +138,13 @@ def validate_custom_nginx_config(snippet: str) -> None:
             raise ValueError(f"Carattere U+{ord(c):04X} non ammesso nella configurazione nginx")
     depth = 0
     expect_name = True
+    name, args = "", []
     for kind, value in _nginx_tokens(snippet):
         if kind == '{':
             if expect_name:
                 raise ValueError("Blocco senza direttiva nella configurazione nginx")
+            if name not in NGINX_BLOCK_DIRECTIVES:
+                raise ValueError(f"La direttiva '{name}' non apre un blocco")
             depth += 1
             expect_name = True
         elif kind == '}':
@@ -146,16 +156,19 @@ def validate_custom_nginx_config(snippet: str) -> None:
         elif kind == ';':
             if expect_name:
                 continue
+            if name in NGINX_BLOCK_DIRECTIVES:
+                raise ValueError(f"La direttiva '{name}' vuole un blocco {{ }}")
+            _check_nginx_args(name, args)
             expect_name = True
         elif expect_name:
             expect_name = False
             if not _NGINX_NAME_RE.fullmatch(value):
                 raise ValueError(f"Nome di direttiva non valido: {value[:40]!r}")
-            name = value.lower()
-            if (name in _BLOCKED_NGINX_DIRECTIVES
-                    or name.startswith(_BLOCKED_NGINX_PREFIXES)
-                    or name.endswith(_BLOCKED_NGINX_SUFFIXES)):
-                raise ValueError(f"Directive '{value}' is not allowed in custom nginx config")
+            name, args = value.lower(), []
+            if name not in NGINX_ALLOWED_DIRECTIVES:
+                raise ValueError(f"Direttiva '{value}' non ammessa nella configurazione personalizzata")
+        else:
+            args.append(value)
     if depth != 0:
         raise ValueError("Parentesi graffe non bilanciate nella configurazione nginx")
     if not expect_name:

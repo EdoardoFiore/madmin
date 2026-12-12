@@ -696,7 +696,7 @@ In cima alla pagina è visibile un badge con lo stato nginx (**Attivo** / **Inat
 3. Nel tab **SSL**:
    - Se non esiste ancora un certificato, premere **Richiedi certificato Let's Encrypt** per ottenerne uno automaticamente.
    - Dopo l'emissione è possibile abilitare **Forza HTTPS** (redirect automatico da HTTP).
-4. Nel tab **Avanzate**: inserire configurazione nginx personalizzata (direttive aggiunte nel blocco `server`, dopo `location /`; sono rifiutate quelle che leggono o scrivono file, cambiano l'upstream, l'autenticazione o il controllo accessi, e le parentesi che chiuderebbero il blocco). Se nginx rifiuta la configurazione (direttiva sconosciuta, upstream il cui nome non si risolve) la modifica non viene salvata e l'errore indica file e riga.
+4. Nel tab **Avanzate**: inserire configurazione nginx personalizzata (direttive aggiunte nel blocco `server`, dopo `location /`). Sono ammesse solo: intestazioni (`add_header`, `proxy_set_header`, `proxy_hide_header`…), timeout e buffer, `client_max_body_size`, `gzip*`, `expires`, `sub_filter*`, blocchi `location` e `if`, `set`, `rewrite` ed `error_page` verso percorsi di questo host (`/...`, `@nome`). Tutto il resto viene rifiutato, come le parentesi che chiuderebbero il blocco. Un host con una configurazione non più ammessa resta online senza di essa e mostra *Config. personalizzata sospesa* finché non la si corregge. Se nginx rifiuta la configurazione (direttiva sconosciuta, upstream il cui nome non si risolve) la modifica non viene salvata e l'errore indica file e riga.
 5. Premere **Salva**.
 
 ##### Gestire i Proxy Host
