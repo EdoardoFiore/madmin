@@ -1779,7 +1779,6 @@ async function deleteRule(ruleId) {
 
 // Virtual interface prefixes to exclude from LAN list (mirrors backend filter)
 const GW_VIRTUAL_PREFIXES = ['lo', 'wg', 'veth', 'docker', 'br-', 'virbr', 'tun', 'tap'];
-const GW_WAN_IFACE = 'eth0';
 
 /**
  * Open the Gateway Access modal and render the badge matrix.
@@ -1806,7 +1805,7 @@ async function renderGatewayMatrix() {
         const lanIfaces = (ifaceData.interfaces || []).filter(i =>
             i.ipv4 &&
             !GW_VIRTUAL_PREFIXES.some(p => i.name.startsWith(p)) &&
-            i.name !== GW_WAN_IFACE
+            !i.default_route
         );
 
         const exceptions = exceptionsData || [];

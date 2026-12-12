@@ -284,7 +284,7 @@ async function loadInterfaces() {
 function renderInterfaceRow(iface) {
     const isUp = iface.is_up;
     const canManage = checkPermission('network.manage');
-    const isWAN = iface.name === 'eth0';
+    const isWAN = !!iface.default_route;
     // WAN is read-only only when edit-protection is enabled (installer flag --protect-wan)
     const isProtected = isWAN && wanProtectionEnabled;
     const collapseId = ifaceId(iface.name);
