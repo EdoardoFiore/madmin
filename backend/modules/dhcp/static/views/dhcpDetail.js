@@ -401,7 +401,7 @@ function setupDetailActions(subnet, subnetId, container, canManage, canReservati
         await loadInterfaces();
         const select = document.getElementById('edit-subnet-interface');
         select.innerHTML = networkInterfaces
-            .filter(iface => iface.name !== 'eth0')
+            .filter(iface => !iface.default_route)
             .map(iface =>
                 `<option value="${escapeHtml(iface.name)}" ${iface.name === subnet.interface ? 'selected' : ''}>
                     ${escapeHtml(iface.name)} ${iface.state === 'up' ? '●' : '○'}
@@ -576,6 +576,6 @@ async function loadInterfaces() {
         networkInterfaces = data.interfaces || [];
     } catch (err) {
         console.warn('Could not load interfaces:', err);
-        networkInterfaces = [{ name: 'eth0', state: 'unknown', addresses: [] }];
+        networkInterfaces = [];
     }
 }

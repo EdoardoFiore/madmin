@@ -378,14 +378,14 @@ async function loadInterfaces() {
         networkInterfaces = data.interfaces || [];
     } catch (err) {
         console.warn('Could not load interfaces:', err);
-        networkInterfaces = [{ name: 'eth0', state: 'unknown', addresses: [] }];
+        networkInterfaces = [];
     }
 }
 
 function populateInterfaceSelect(selectId) {
     const select = document.getElementById(selectId);
     if (!select) return;
-    const lanIfaces = networkInterfaces.filter(iface => iface.name !== 'eth0');
+    const lanIfaces = networkInterfaces.filter(iface => !iface.default_route);
     select.innerHTML = `<option value="">${t('dhcp.selectInterface')}</option>` +
         lanIfaces.map(iface =>
             `<option value="${escapeHtml(iface.name)}" ${iface.state === 'up' ? 'class="fw-bold"' : ''}>

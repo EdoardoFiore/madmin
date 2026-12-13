@@ -139,3 +139,19 @@ def test_mock_madmind_dhcp():
     assert not r["changed"] and not r["reloaded"]
     assert asyncio.run(m.call("dhcp_apply", {**config, "running": False}))["stopped"]
     assert asyncio.run(m.call("dhcp_leases")) == {"leases": []}
+
+
+def test_interfaces_mark_the_default_route(monkeypatch):
+    """The subnet's interface choice leaves out the WAN by the default route,
+    not by the name eth0 (2.54.0): the endpoint marks it as /api/network does."""
+    from modules.dhcp import router
+
+    monkeypatch.setattr(router.NetworkService, "get_interfaces",
+                        staticmethod(lambda: [{"name": "ens18"}, {"name": "eth0"}, {"name": "ens19"}]))
+    monkeypatch.setattr(router, "get_default_interface", lambda: "ens18")
+    out = asyncio.run(router.get_interfaces(_user=None))["interfaces"]
+    assert {i["name"]: i["default_route"] for i in out} == {"ens18": True, "eth0": False, "ens19": False}
+
+    monkeypatch.setattr(router, "get_default_interface", lambda: None)
+    out = asyncio.run(router.get_interfaces(_user=None))["interfaces"]
+    assert not any(i["default_route"] for i in out)

@@ -3,6 +3,7 @@ DHCP Module - API Router
 
 FastAPI endpoints for DHCP server management.
 """
+import asyncio
 import logging
 from typing import List, Optional
 from uuid import UUID
@@ -24,6 +25,7 @@ from .models import (
 from .service import dhcp_service
 from . import sync as dhcpsync
 from core.network.service import NetworkService
+from core.network.utils import get_default_interface
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -107,8 +109,13 @@ async def get_status(
 async def get_interfaces(
     _user: User = Depends(require_permission("dhcp.view"))
 ):
-    """List available network interfaces."""
-    interfaces = NetworkService.get_interfaces()
+    """List available network interfaces, the WAN (default-route interface)
+    marked with `default_route` as /api/network/interfaces does: the views
+    leave it out of the subnet's interface choice."""
+    interfaces = await asyncio.to_thread(NetworkService.get_interfaces)
+    default_if = await asyncio.to_thread(get_default_interface)
+    for iface in interfaces:
+        iface["default_route"] = iface.get("name") == default_if
     return {"interfaces": interfaces}
 
 
