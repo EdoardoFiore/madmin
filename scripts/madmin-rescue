@@ -137,7 +137,8 @@ def fetch_index(conn):
     """The manager's signed release index (index.json + .sig) in DOWNLOADS, or None."""
     os.makedirs(DOWNLOADS, mode=0o700, exist_ok=True)
     dest = f"{DOWNLOADS}/index.json"
-    for name, limit in (("index.json", 1 << 20), ("index.json.sig", 1024)):
+    # index.json.sig: up to 16 KiB (several signatures, protocol "Release signatures")
+    for name, limit in (("index.json", 1 << 20), ("index.json.sig", 16384)):
         conn.request("GET", f"/agent/{name}")
         r = conn.getresponse()
         body = r.read(limit + 1)

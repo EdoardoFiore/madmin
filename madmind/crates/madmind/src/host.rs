@@ -29,7 +29,8 @@ const TASK_TIMEOUT: Duration = Duration::from_secs(200);
 const STATE_DIR: &str = "opt/madmin/state";
 const DOWNLOADS: &str = "opt/madmin/data/downloads";
 /// The signed release index and its signature, as madmin-update takes them.
-const INDEX_FILES: [(&str, u64); 2] = [("index.json", 1 << 20), ("index.json.sig", 1024)];
+/// The signature may hold several (protocol "Release signatures", SIG_MAX).
+const INDEX_FILES: [(&str, u64); 2] = [("index.json", 1 << 20), ("index.json.sig", 16384)];
 /// Start of an error that only says to try later.
 const BUSY: &str = "busy: ";
 
@@ -653,7 +654,7 @@ mod tests {
         assert!(!copy.exists());
         put(d, file, "release");
         put(d, "opt/madmin/data/downloads/index.json", "{}");
-        put(d, "opt/madmin/data/downloads/index.json.sig", &"s".repeat(1025));
+        put(d, "opt/madmin/data/downloads/index.json.sig", &"s".repeat(16385));
         assert!(h.perform(&indexed).is_err_and(|e| e.ends_with("index.json.sig: too large")));
         put(d, file, "release");
         put(d, "opt/madmin/data/downloads/index.json.sig", "sig");

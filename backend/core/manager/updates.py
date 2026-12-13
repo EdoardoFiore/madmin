@@ -39,7 +39,6 @@ from typing import Optional
 import httpx
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from config import MADMIN_VERSION, build_info
 
@@ -49,7 +48,7 @@ logger = logging.getLogger("madmin.manager.updates")
 
 KEY_DIRS = ("/opt/madmin/updater/keys", "/etc/madmin/release-keys.d")
 CHANNEL_FILE = "/etc/madmin/channel"
-SIG_MAX = 1024
+SIG_MAX = protocol.SIG_MAX
 CHECK_INTERVAL = 6 * 3600
 RETRY_INTERVAL = 3600
 RENEW_BEFORE = timedelta(days=30)
@@ -70,35 +69,50 @@ def channel() -> str:
         return "stable"
 
 
-def _trusted_keys() -> list[tuple[str, Ed25519PublicKey]]:
+def _trusted_keys() -> list[tuple]:
+    """[(name, algorithm, key id, key)] of the release keys root installed
+    (Ed25519, ML-DSA): protocol.check_signatures."""
     keys = []
     for d in KEY_DIRS:
         for path in sorted(glob.glob(os.path.join(d, "*.pem"))):
             try:
                 with open(path, "rb") as f:
                     key = serialization.load_pem_public_key(f.read())
-            except (OSError, ValueError) as e:
+            except (OSError, ValueError, TypeError) as e:
                 logger.warning("release key %s not readable: %s", path, e)
                 continue
-            if isinstance(key, Ed25519PublicKey):
-                keys.append((os.path.basename(path), key))
+            der = key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+            alg = protocol.key_algorithm(der)
+            if alg is None:
+                logger.warning("release key %s: not Ed25519 or ML-DSA, ignored", path)
+                continue
+            keys.append((os.path.basename(path), alg, protocol.key_id(der), key))
     return keys
 
 
+def _verifier(raw: bytes):
+    def verify(key, alg: str, sig: bytes) -> bool:
+        try:
+            key.verify(sig, raw)
+            return True
+        except (InvalidSignature, ValueError, TypeError):
+            return False
+    return verify
+
+
 def verify(raw: bytes, sig: bytes) -> dict:
-    """The index, when a trusted release key signed it (with _signed_by)."""
+    """The index, when the trusted release keys signed it (one signature per
+    algorithm of the installed keys; with _signed_by)."""
     keys = _trusted_keys()
     if not keys:
         raise protocol.ReleaseIndexError("nessuna chiave di release installata")
-    for name, key in keys:
-        try:
-            key.verify(sig, raw)
-        except InvalidSignature:
-            continue
-        index = protocol.parse_index(raw)
-        index["_signed_by"] = name
-        return index
-    raise protocol.ReleaseIndexError("indice non firmato da una chiave di release fidata")
+    try:
+        signers = protocol.check_signatures(sig, keys, _verifier(raw))
+    except protocol.SignatureError as e:
+        raise protocol.ReleaseIndexError(f"indice non firmato dalle chiavi di release fidate: {e}")
+    index = protocol.parse_index(raw)
+    index["_signed_by"] = "+".join(signers)
+    return index
 
 
 def source() -> Optional[dict]:

@@ -76,6 +76,7 @@ etc/ + data/ restored, MADMIN started again. Before the snapshot nothing has
 changed, the staged release is removed.
 """
 import argparse
+import base64
 import datetime as dt
 import errno
 import fcntl
@@ -127,6 +128,18 @@ SNAPSHOT_DAYS = 7
 INDEX_SERIAL = f"{STATE}/index-serial"
 CHANNEL_FILE = "/etc/madmin/channel"
 INDEX_MAX = 1 << 20
+# Signature files (protocol "Release signatures", backend/core/manager/protocol.py):
+# the raw Ed25519 signature of one key, or the MADMIN-SIG container; the rule
+# is the protocol's check_signatures, copied here (the updater stands alone)
+SIG_MAGIC = b"MADMIN-SIG 1\n"
+SIG_MAX = 16384
+SIG_ALGS = {"ed25519": 64, "ml-dsa-44": 2420, "ml-dsa-65": 3309, "ml-dsa-87": 4627}
+KEY_OIDS = {
+    bytes.fromhex("06032b6570"): "ed25519",
+    bytes.fromhex("0609608648016503040311"): "ml-dsa-44",
+    bytes.fromhex("0609608648016503040312"): "ml-dsa-65",
+    bytes.fromhex("0609608648016503040313"): "ml-dsa-87",
+}
 OUTER_MEMBERS = {"manifest.json", "manifest.json.sig", "payload.tar.gz"}
 
 # Journal steps, in order; a failure at or after "snapshot" rolls back
@@ -300,18 +313,119 @@ def read_outer(path: str) -> dict:
     return out
 
 
+def _der_len(der: bytes, i: int):
+    first = der[i]
+    if first < 0x80:
+        return first, i + 1
+    n = first & 0x7F
+    if not 1 <= n <= 3 or i + 1 + n > len(der):
+        raise IndexError("DER length")
+    return int.from_bytes(der[i + 1:i + 1 + n], "big"), i + 1 + n
+
+
+def key_algorithm(der: bytes):
+    """SIG_ALGS name of a DER SubjectPublicKeyInfo, or None."""
+    try:
+        if der[0] != 0x30:
+            return None
+        _, i = _der_len(der, 1)
+        if der[i] != 0x30:
+            return None
+        _, j = _der_len(der, i + 1)
+        if der[j] != 0x06:
+            return None
+        oid_len, k = _der_len(der, j + 1)
+        return KEY_OIDS.get(bytes(der[j:k + oid_len]))
+    except IndexError:
+        return None
+
+
+def key_info(path: str):
+    """(algorithm, key id) of a trusted key file (PEM public key), or None.
+    Read here, not by openssl: a key of an algorithm the system's openssl
+    does not know still counts, and its signature then fails (never skipped)."""
+    try:
+        with open(path) as f:
+            m = re.search(r"-----BEGIN PUBLIC KEY-----(.+?)-----END PUBLIC KEY-----", f.read(65536), re.S)
+        der = base64.b64decode("".join(m.group(1).split()), validate=True) if m else b""
+    except (OSError, ValueError):
+        return None
+    alg = key_algorithm(der) if der else None
+    return (alg, hashlib.sha256(der).hexdigest()[:16]) if alg else None
+
+
+def parse_signatures(raw: bytes) -> list:
+    """[(alg, key id or "", signature)]; UpdateError when it is not a signature file."""
+    if len(raw) > SIG_MAX:
+        raise UpdateError("signature too large")
+    if not raw.startswith(SIG_MAGIC):
+        if len(raw) != SIG_ALGS["ed25519"]:
+            raise UpdateError("signature not recognised")
+        return [("ed25519", "", raw)]
+    out = []
+    for line in raw[len(SIG_MAGIC):].decode("ascii", "replace").splitlines():
+        if not line.strip():
+            continue
+        parts = line.split()
+        if len(parts) != 3 or parts[0] not in SIG_ALGS or not re.match(r"^[0-9a-f]{16}$", parts[1]):
+            raise UpdateError("bad signature line")
+        try:
+            sig = base64.b64decode(parts[2], validate=True)
+        except ValueError:
+            raise UpdateError("signature not base64")
+        if len(sig) != SIG_ALGS[parts[0]]:
+            raise UpdateError(f"{parts[0]} signature of the wrong length")
+        out.append((parts[0], parts[1], sig))
+    if not out:
+        raise UpdateError("no signature")
+    return out
+
+
 def signed_by(data_path: str, sig_path: str):
-    """The trusted release key that signed the file (Ed25519, raw signature), or None."""
-    keys = trusted_keys()
+    """The trusted release keys that signed the file, one per algorithm this
+    instance has trusted keys of ("+"-joined), or None when one is missing
+    (protocol check_signatures: trusting Ed25519 and ML-DSA keys needs both)."""
+    keys = []
+    for path in trusted_keys():
+        info = key_info(path)
+        if info is None:
+            log(f"release key {path}: not an Ed25519 or ML-DSA public key, ignored")
+            continue
+        keys.append((os.path.basename(path), info[0], info[1], path))
     if not keys:
         raise UpdateError("no trusted release key (updater/keys, /etc/madmin/release-keys.d)")
-    for key in keys:
-        r = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", key, "-rawin",
-                            "-in", data_path, "-sigfile", sig_path],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if r.returncode == 0:
-            return os.path.basename(key)
-    return None
+    try:
+        with open(sig_path, "rb") as f:
+            sigs = parse_signatures(f.read(SIG_MAX + 1))
+    except (OSError, UpdateError):
+        return None
+    signers = []
+    with tempfile.TemporaryDirectory() as tmp:
+        sig_file = os.path.join(tmp, "sig")
+
+        def verify(key_path: str, sig: bytes) -> bool:
+            with open(sig_file, "wb") as f:
+                f.write(sig)
+            r = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", key_path, "-rawin",
+                                "-in", data_path, "-sigfile", sig_file],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return r.returncode == 0
+
+        for alg in sorted({k[1] for k in keys}):
+            found = None
+            for s_alg, s_kid, sig in sigs:
+                if s_alg != alg:
+                    continue
+                for name, k_alg, k_id, path in keys:
+                    if k_alg == alg and (not s_kid or s_kid == k_id) and verify(path, sig):
+                        found = name
+                        break
+                if found:
+                    break
+            if found is None:
+                return None
+            signers.append(found)
+    return "+".join(signers)
 
 
 def _iso(value) -> float:
@@ -338,12 +452,12 @@ def channel() -> str:
 def check_index(index_path: str) -> dict:
     """A signed release index: signature, serial, expiry. Returns it (with _signed_by)."""
     sig_path = index_path + ".sig"
-    for p, limit in ((index_path, INDEX_MAX), (sig_path, 1024)):
+    for p, limit in ((index_path, INDEX_MAX), (sig_path, SIG_MAX)):
         if not os.path.isfile(p) or os.path.getsize(p) > limit:
             raise UpdateError(f"index: {os.path.basename(p)} missing or too large")
     signer = signed_by(index_path, sig_path)
     if signer is None:
-        raise UpdateError("index not signed by a trusted release key")
+        raise UpdateError("index not signed by the trusted release keys (one per algorithm)")
     index = read_json(index_path)
     if not isinstance(index, dict) or index.get("format") != 1 or not isinstance(index.get("releases"), list):
         raise UpdateError("unsupported index format")
@@ -413,7 +527,7 @@ def verify(path: str, indexed=None) -> dict:
         manifest_path = os.path.join(tmp, "manifest.json")
         signer = signed_by(manifest_path, os.path.join(tmp, "manifest.json.sig"))
         if signer is None:
-            raise UpdateError("manifest not signed by a trusted release key")
+            raise UpdateError("manifest not signed by the trusted release keys (one per algorithm)")
         manifest = read_json(manifest_path)
         if not isinstance(manifest, dict) or manifest.get("format") != 1:
             raise UpdateError("unsupported manifest format")
