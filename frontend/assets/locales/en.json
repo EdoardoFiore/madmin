@@ -1484,7 +1484,8 @@
             "lastReport": "Last report",
             "noneShort": "Not linked",
             "pendingShort": "Pending",
-            "revokedShort": "Revoked"
+            "revokedShort": "Revoked",
+            "repoShort": "Repository only"
         },
         "support": {
             "title": "Manager support"
@@ -1497,7 +1498,9 @@
             "rejected": "Request refused"
         },
         "banner": {
-            "active": "Manager support allowed ({kinds}) until {at}."
+            "active": "Manager support allowed ({kinds}) until {at}.",
+            "license": "License not renewed by the manager ({features}): it ends on {at}",
+            "licenseHint": "Once it ends the module is not loaded at the next start. Check the link with the manager."
         },
         "consent": {
             "title": "Allow support",
@@ -1545,6 +1548,34 @@
             "restoring": "Downloading and restoring…",
             "restored": "Configuration restored: MADMIN is restarting."
         },
-        "title": "Manager"
+        "title": "Manager",
+        "mode": {
+            "title": "Sharing",
+            "managed": "Managed",
+            "presence": "Presence only",
+            "managedHint": "The manager sees and manages the instance: support with consent, backups, updates, inventory",
+            "presenceHint": "The manager sees only name, version and address (every 15 minutes) and installs licenses",
+            "presenceSupport": "With presence only the manager can neither ask for nor open support access.",
+            "toPresence": "The manager will see only the instance's name, version and address and will only install licenses. Inventory, statistics and backups on the manager stop; the support consent and the open access end now.",
+            "toManaged": "The manager will see and manage the instance again (inventory, statistics, backups, updates). Support still needs your consent.",
+            "saved": "Sharing updated"
+        },
+        "leave": {
+            "button": "Leave the manager…",
+            "title": "Leave the manager",
+            "message": "The instance leaves the manager {url}: no more reports, support, backups on the manager or licenses.",
+            "keepRepo": "Keep the security updates",
+            "keepRepoHint": "The manager stays only as the release repository: the instance downloads updates from it and sends it nothing else.",
+            "isolate": "Isolate completely",
+            "isolateHint": "No link with the manager: updates are installed by hand.",
+            "confirm": "Leave",
+            "licenses": "Licenses from the manager are active ({features}): they must be revoked on the manager before leaving.",
+            "done": "The instance left the manager"
+        },
+        "repo": {
+            "text": "Left the manager {url} on {at}: it stays only as the release repository (security updates).",
+            "forget": "Drop the repository",
+            "forgetMessage": "The instance will no longer get security updates from that manager: it becomes standalone."
+        }
     }
 }

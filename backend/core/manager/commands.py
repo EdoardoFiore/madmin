@@ -175,6 +175,10 @@ async def execute(cmd_id: str, payload: dict, manager_host: str,
     cmd = _registry.get(name)
     if cmd is None:
         return protocol.error_result(protocol.ERR_UNSUPPORTED, f"comando non supportato: {name!r}")
+    if name not in protocol.PRESENCE_COMMANDS:
+        from . import policy
+        if await asyncio.to_thread(policy.mode) == protocol.MODE_PRESENCE:
+            return protocol.error_result(protocol.ERR_PRECONDITION, "istanza collegata in sola presenza")
     if not isinstance(raw_args, dict):
         return protocol.error_result(protocol.ERR_INVALID_ARGS, "argomenti non validi")
     try:

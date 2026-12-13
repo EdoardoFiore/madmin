@@ -20,6 +20,12 @@ Everything lives in DATA_DIR/manager/ (0700, files 0600):
                   registration waiting for approval on the manager (no token):
                   request id and secret, and the key the certificate will be for
 
+After leaving a manager keeping it as the release repository (disconnected):
+    repo.json           {kind: "manager", url, instance_id, at}
+    repo_identity.pem   key + certificate of scope repo (refused by the manager
+                        everywhere but its /repo/ endpoints)
+    ca.pem              kept: still the only anchor for that manager
+
 The folder is not part of the config export: an identity copied to another
 machine would be a clone of this instance.
 """
@@ -383,11 +389,55 @@ def remove_pending() -> None:
             pass
 
 
-def remove_identity() -> None:
-    for name in ("state.json", "identity.pem", "ca.pem", "ssh_ca.pub", "license.pub",
-                 "licenses.json", "results.json", "status.json", "ssh_grant.json",
-                 "pending.json", "pending_key.pem", "policy.json"):
+def _unlink(*names: str) -> None:
+    for name in names:
         try:
             os.unlink(_path(name))
         except FileNotFoundError:
             pass
+
+
+def remove_identity(keep_ca: bool = False) -> None:
+    """Everything of the enrollment (keep_ca: the CA stays, for the repository)."""
+    _unlink("state.json", "identity.pem", "ssh_ca.pub", "license.pub",
+            "licenses.json", "results.json", "status.json", "ssh_grant.json",
+            "pending.json", "pending_key.pem", "policy.json")
+    if not keep_ca:
+        _unlink("ca.pem")
+
+
+# --- Release repository of a manager this instance left (disconnected) ---
+
+REPO_KIND_MANAGER = "manager"
+
+
+def load_repo() -> Optional[dict]:
+    """{kind, url, instance_id, at} or None."""
+    raw = read_file("repo.json")
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("kind") != REPO_KIND_MANAGER or not isinstance(data.get("url"), str):
+        return None
+    if read_file("repo_identity.pem") is None or read_file("ca.pem") is None:
+        return None
+    return {"kind": REPO_KIND_MANAGER, "url": data["url"], "instance_id": str(data.get("instance_id", "")),
+            "at": str(data.get("at", ""))}
+
+
+def save_repo(url: str, instance_id: str, cert_pem: bytes, key_pem: bytes) -> None:
+    write_private("repo_identity.pem", cert_pem.rstrip(b"\n") + b"\n" + key_pem)
+    write_private("repo.json", json.dumps({
+        "kind": REPO_KIND_MANAGER, "url": url, "instance_id": instance_id,
+        "at": datetime.now(timezone.utc).isoformat(),
+    }, indent=2).encode())
+
+
+def remove_repo() -> None:
+    """Forget the repository; the CA too, unless an enrollment uses it."""
+    _unlink("repo.json", "repo_identity.pem")
+    if read_file("state.json") is None and read_file("pending.json") is None:
+        _unlink("ca.pem")

@@ -15,6 +15,7 @@ import { t } from './i18n.js';
 import { actionAttrs, escapeHtml, reauthDialog, registerActions, showToast } from './utils.js';
 
 const POLL = 60 * 1000;
+const LICENSE_WARN_DAYS = 7;
 const HOURS = [1, 2, 4, 8, 12, 24];
 
 let el = null;
@@ -176,6 +177,23 @@ function render() {
                 <button class="btn btn-sm btn-light" ${actionAttrs('managerWithdraw')}>
                     <i class="ti ti-hand-stop me-1"></i>${escapeHtml(t('manager.consent.withdraw'))}
                 </button>
+            </div>
+        </div>`);
+    }
+    // A license token the manager stopped renewing (it renews them a third into
+    // their life): the module is not loaded at the next start after it ends
+    const soon = Object.entries(state?.licenses || {})
+        .filter(([, exp]) => exp * 1000 - Date.now() < LICENSE_WARN_DAYS * 86400000)
+        .sort((a, b) => a[1] - b[1]);
+    if (soon.length) {
+        blocks.push(`
+        <div class="alert alert-warning alert-important m-0 rounded-0 border-0 py-2" role="status">
+            <div class="container-xl d-flex flex-wrap align-items-center gap-2">
+                <i class="ti ti-license fs-2"></i>
+                <div class="flex-fill">
+                    <strong>${escapeHtml(t('manager.banner.license', { features: soon.map(([f]) => f).join(', '), at: timeOf(soon[0][1]) }))}</strong>
+                    <div class="small opacity-75">${escapeHtml(t('manager.banner.licenseHint'))}</div>
+                </div>
             </div>
         </div>`);
     }

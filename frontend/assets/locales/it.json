@@ -1484,7 +1484,8 @@
             "lastReport": "Ultimo report",
             "noneShort": "Non collegata",
             "pendingShort": "In attesa",
-            "revokedShort": "Revocata"
+            "revokedShort": "Revocata",
+            "repoShort": "Solo repository"
         },
         "support": {
             "title": "Assistenza del manager"
@@ -1497,7 +1498,9 @@
             "rejected": "Richiesta rifiutata"
         },
         "banner": {
-            "active": "Assistenza del manager consentita ({kinds}) fino al {at}."
+            "active": "Assistenza del manager consentita ({kinds}) fino al {at}.",
+            "license": "Licenza non rinnovata dal manager ({features}): scade il {at}",
+            "licenseHint": "Dopo la scadenza il modulo non si carica al riavvio. Verificare il collegamento col manager."
         },
         "consent": {
             "title": "Consenti l'assistenza",
@@ -1545,6 +1548,34 @@
             "restoring": "Download e ripristino in corso…",
             "restored": "Configurazione ripristinata: MADMIN si sta riavviando."
         },
-        "title": "Manager"
+        "title": "Manager",
+        "mode": {
+            "title": "Condivisione",
+            "managed": "Gestita",
+            "presence": "Solo presenza",
+            "managedHint": "Il manager vede e gestisce l'istanza: assistenza col consenso, backup, aggiornamenti, inventario",
+            "presenceHint": "Il manager vede solo nome, versione e indirizzo (ogni 15 minuti) e installa le licenze",
+            "presenceSupport": "In sola presenza il manager non può chiedere né aprire assistenza.",
+            "toPresence": "Il manager vedrà solo nome, versione e indirizzo dell'istanza e potrà solo installare le licenze. Inventario, statistiche e backup sul manager si fermano; il consenso all'assistenza e gli accessi aperti terminano ora.",
+            "toManaged": "Il manager tornerà a vedere e gestire l'istanza (inventario, statistiche, backup, aggiornamenti). L'assistenza resta soggetta al tuo consenso.",
+            "saved": "Condivisione aggiornata"
+        },
+        "leave": {
+            "button": "Scollega dal manager…",
+            "title": "Scollega dal manager",
+            "message": "L'istanza lascia il manager {url}: niente più report, assistenza, backup sul manager né licenze.",
+            "keepRepo": "Mantieni gli aggiornamenti di sicurezza",
+            "keepRepoHint": "Il manager resta solo il repository delle release: l'istanza ne scarica gli aggiornamenti, senza inviargli altro.",
+            "isolate": "Isola completamente",
+            "isolateHint": "Nessun legame con il manager: gli aggiornamenti si installano a mano.",
+            "confirm": "Scollega",
+            "licenses": "Licenze attive dal manager ({features}): vanno revocate dal manager prima di scollegare l'istanza.",
+            "done": "Istanza scollegata dal manager"
+        },
+        "repo": {
+            "text": "Scollegata dal manager {url} il {at}: resta solo il repository delle release (aggiornamenti di sicurezza).",
+            "forget": "Rimuovi repository",
+            "forgetMessage": "L'istanza non riceverà più gli aggiornamenti di sicurezza da quel manager: diventa indipendente."
+        }
     }
 }

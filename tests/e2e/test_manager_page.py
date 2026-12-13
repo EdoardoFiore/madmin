@@ -60,3 +60,16 @@ def test_withdraw_and_reject_always_work(token):
     assert status == 200 and out["support"]["consent"] is None
     status, out = request("POST", "/api/manager/support/requests/req-1/reject", {}, token=token)
     assert status == 200, out
+
+
+def test_link_mode_and_leaving_need_a_manager(token):
+    status, out = request("GET", "/api/manager", token=token)
+    assert out["mode"] == "managed" and out["repo"] is None and out["licenses"] == {}
+    status, out = request("PUT", "/api/manager/mode", {"mode": "presence"}, token=token)
+    assert status == 409, out
+    status, _ = request("PUT", "/api/manager/mode", {"mode": "everything"}, token=token)
+    assert status == 422
+    status, out = request("POST", "/api/manager/disconnect", {"keep_repo": True, "password": PASSWORD}, token=token)
+    assert status == 409, out
+    status, out = request("POST", "/api/manager/repo/forget", {"password": PASSWORD}, token=token)
+    assert status == 409, out

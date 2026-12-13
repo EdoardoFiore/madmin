@@ -5,7 +5,10 @@ Manager agent CLI (root only, run from the backend directory with the venv):
     python -m core.manager register --url https://manager:8443 [--ca-sha256 FP] [--force]
                                 (or MADMIN_MANAGER_URL / MADMIN_MANAGER_CA_SHA256)
     python -m core.manager status
-    python -m core.manager unenroll [--no-notify]
+    python -m core.manager unenroll [--keep-repo] [--force] [--no-notify]
+                                --keep-repo: keep the manager as the release repository
+                                (security updates); refused with active licenses unless --force
+    python -m core.manager repo-forget                   drop the repository kept by unenroll --keep-repo
     python -m core.manager backups                       this instance's backups on the manager
     python -m core.manager restore (--latest | --id ID) [--yes]   restore one, then MADMIN restarts
 
@@ -97,6 +100,10 @@ async def _status(args) -> int:
         print(f"Identità non leggibile: {e}")
         return 1
     if identity is None:
+        repo = ident.load_repo()
+        if repo:
+            print(f"Scollegata dal manager {repo['url']} (dal {repo['at']}): usato solo come repository delle release")
+            return 0
         pending = ident.load_pending()
         if pending:
             print(f"Registrazione verso {pending.get('manager_url')}: {pending.get('status')}")
@@ -123,9 +130,28 @@ async def _status(args) -> int:
 
 
 async def _unenroll(args) -> int:
-    from .enroll import unenroll
-    await unenroll(notify=not args.no_notify)
-    print("Registrazione rimossa")
+    from .enroll import disconnect_keep_repo, unenroll
+    from .identity import ManagerIdentityError
+    try:
+        if args.keep_repo:
+            repo = await disconnect_keep_repo(force=args.force)
+            print(f"Scollegata: il manager {repo.get('url')} resta solo il repository delle release")
+            return 0
+        await unenroll(notify=not args.no_notify, force=args.force)
+    except ManagerIdentityError as e:
+        print(f"ERRORE: {e}", file=sys.stderr)
+        return 1
+    except Exception as e:
+        print(f"ERRORE: manager non raggiungibile o risposta non valida ({type(e).__name__}: {e})", file=sys.stderr)
+        return 1
+    print("Registrazione rimossa: istanza indipendente")
+    return 0
+
+
+async def _repo_forget(args) -> int:
+    from . import identity as ident
+    ident.remove_repo()
+    print("Repository del manager rimosso: istanza indipendente")
     return 0
 
 
@@ -189,7 +215,11 @@ def main() -> None:
     p.add_argument("--force", action="store_true", help="sostituisce una registrazione esistente")
     sub.add_parser("status")
     p = sub.add_parser("unenroll")
+    p.add_argument("--keep-repo", action="store_true",
+                   help="tiene il manager come repository delle release (aggiornamenti di sicurezza)")
+    p.add_argument("--force", action="store_true", help="anche con licenze attive (i moduli con licenza si fermano)")
     p.add_argument("--no-notify", action="store_true", help="non avvisare il manager")
+    sub.add_parser("repo-forget")
     sub.add_parser("backups")
     p = sub.add_parser("restore")
     which = p.add_mutually_exclusive_group(required=True)
@@ -207,7 +237,8 @@ def main() -> None:
     _become_madmin()
 
     handler = {"enroll": _enroll, "register": _register, "status": _status,
-               "unenroll": _unenroll, "backups": _backups, "restore": _restore}[args.cmd]
+               "unenroll": _unenroll, "repo-forget": _repo_forget, "backups": _backups,
+               "restore": _restore}[args.cmd]
 
     async def run() -> int:
         try:

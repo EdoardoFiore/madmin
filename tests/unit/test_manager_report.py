@@ -51,8 +51,8 @@ def agent(monkeypatch, fake):
     async def http(_identity):
         return httpx.AsyncClient(transport=httpx.MockTransport(fake.handler))
 
-    async def state():
-        return {"ca": ["ab" * 32]}
+    async def state(presence=False):
+        return {"ca": ["ab" * 32]} if presence else {"ca": ["ab" * 32], "support": {"ui": []}}
 
     async def connected(value, error=None):
         a.connected = value
@@ -213,3 +213,34 @@ async def test_open_session_asked(agent, fake, monkeypatch):
 def test_same_protocol_file_digest():
     caps = {"agent.ping": 1, "backup.run": 2}
     assert protocol.caps_digest(caps, ["b", "a"]) == protocol.caps_digest(dict(reversed(caps.items())), ["a", "b"])
+
+
+async def test_presence_report(agent, fake, monkeypatch):
+    """Presence only: the mode, facts cut to PRESENCE_FACTS, no stats or
+    support; open_session and support_request ignored; presence_interval."""
+    opened = []
+    monkeypatch.setattr(agent.session, "open", lambda ident: opened.append(ident.instance_id))
+    await agent._report(identity())
+    monkeypatch.setattr(mclient.policy, "mode", lambda: protocol.MODE_PRESENCE)
+    agent.facts.update(machine_id="m" * 32, version="2.46.0")
+    agent.facts_changed()
+    request = {"id": "r1", "operator": "op", "reason": "x", "kinds": ["ui"], "expires_at": int(time.time()) + 600}
+    fake.answers.append((200, answer(open_session=True, support_request=request, next_in="later",
+                                     config={"presence_interval": 1200}), {}))
+    delay = await agent._report(identity())
+    body = fake.reports[-1]
+    assert body["mode"] == protocol.MODE_PRESENCE
+    assert not {"stats", "stats_history", "stats_detail"} & set(body) and "support" not in body["state"]
+    assert body["facts"] == {"hostname": "fw1", "version": "2.46.0"}
+    assert opened == [] and agent.support_request is None
+    assert 1200 * (1 - mclient.JITTER) <= delay <= 1200 * (1 + mclient.JITTER)
+    # Same facts: only the digest of what presence shares
+    await agent._report(identity())
+    assert "facts" not in fake.reports[-1]
+
+    # Back to managed: everything again
+    monkeypatch.setattr(mclient.policy, "mode", lambda: protocol.MODE_MANAGED)
+    await agent._report(identity())
+    body = fake.reports[-1]
+    assert body["mode"] == protocol.MODE_MANAGED and body["facts"]["machine_id"] == "m" * 32
+    assert "stats" in body and "stats_history" in body and "support" in body["state"]

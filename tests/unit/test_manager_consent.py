@@ -230,3 +230,65 @@ def test_support_request_from_the_answer():
     assert mclient._support_request("x") is None
     long = mclient._support_request({**ok, "reason": "r" * 2000, "operator": "o" * 500})
     assert len(long["reason"]) == 500 and len(long["operator"]) == 100
+
+
+
+# --- link modes (2.46.0) ---
+
+def test_presence_mode_ends_support():
+    assert policy.mode() == protocol.MODE_MANAGED
+    policy.give_consent(True, True, 4, "admin")
+    policy.set_standing(True, False, "admin")
+    policy.set_mode(protocol.MODE_PRESENCE, "admin")
+    assert policy.mode() == protocol.MODE_PRESENCE
+    assert policy.consent() is None
+    # The standing choice stays, but gives nothing while presence only
+    assert policy.standing()["ui"] and policy.allowance("ui") is None
+    policy.set_mode(protocol.MODE_MANAGED, "admin")
+    assert policy.allowance("ui") == float("inf")
+    with pytest.raises(ValueError):
+        policy.set_mode("everything", "admin")
+
+
+async def test_commands_refused_in_presence():
+    from core.manager import commands
+    exp = int(time.time()) + 60
+    policy.set_mode(protocol.MODE_PRESENCE, "admin")
+    res = await commands.execute("c1", {"name": protocol.CMD_SUPPORT_UI_OPEN, "args": {}, "exp": exp}, "m")
+    assert protocol.error_parts(res)[0] == protocol.ERR_PRECONDITION
+    res = await commands.execute("c2", {"name": protocol.CMD_PING, "args": {}, "exp": exp}, "m")
+    assert res.get("ok") is True
+
+
+def test_repository_kept_after_leaving():
+    identity.write_private("ca.pem", b"CA")
+    identity.write_private("state.json", b"{}")
+    identity.write_private("identity.pem", b"ID")
+    identity.save_repo("https://manager.example:8443", "iid", b"CERT", b"KEY")
+    identity.remove_identity(keep_ca=True)
+    repo = identity.load_repo()
+    assert repo["url"] == "https://manager.example:8443" and repo["instance_id"] == "iid"
+    assert identity.read_file("ca.pem") == b"CA" and identity.read_file("identity.pem") is None
+    identity.remove_repo()
+    assert identity.load_repo() is None
+    assert identity.read_file("ca.pem") is None and identity.read_file("repo_identity.pem") is None
+
+
+def test_repository_goes_with_a_new_enrollment_ca():
+    identity.write_private("ca.pem", b"CA")
+    identity.write_private("state.json", b"{}")
+    identity.save_repo("https://m:8443", "iid", b"C", b"K")
+    identity.remove_repo()
+    # Enrolled (state.json): the CA is the enrollment's, it stays
+    assert identity.read_file("ca.pem") == b"CA"
+
+
+async def test_leaving_refused_with_licenses(monkeypatch):
+    from core.manager import enroll, licenses
+    monkeypatch.setattr(licenses, "license_ids", lambda: ["lic-1"])
+    with pytest.raises(enroll.LicensesActive):
+        enroll.check_no_licenses()
+    with pytest.raises(enroll.LicensesActive):
+        await enroll.unenroll(notify=False, force=False)
+    with pytest.raises(enroll.LicensesActive):
+        await enroll.disconnect_keep_repo()

@@ -1,13 +1,15 @@
 """
 The manager as this instance's administrators see it (/api/manager): the
-connection, the support access they allow, the backups kept there.
+connection and what it shares (link mode), leaving it, the support access
+they allow, the backups kept there.
 
 Superusers only, never the manager's own support accounts: what an operator
 may do on this instance is the customer's to decide. Giving access (a consent,
 the standing "sempre consentita") and restoring ask for the password again,
 and the 2FA code (core.auth.reauth): a stolen session is not enough. Taking
-access back (withdraw, refuse a request, standing off) does not: it must be
-one click away.
+access back (withdraw, refuse a request, standing off, presence only) does
+not: it must be one click away. Leaving the manager asks for it too (licensed
+modules and the security updates depend on it).
 """
 import asyncio
 import json
@@ -55,7 +57,13 @@ async def _status() -> dict:
     except ValueError:
         status = {}
     support = await support_state()
+    from .licenses import licensed_features
+    features = await asyncio.to_thread(licensed_features)
     return {
+        "mode": await asyncio.to_thread(policy.mode),
+        "repo": await asyncio.to_thread(ident.load_repo),
+        # {feature: exp}: the banner warns LICENSE_WARN_DAYS before a token ends
+        "licenses": features,
         "enrolled": identity is not None and not identity.revoked,
         "revoked": bool(identity and identity.revoked),
         "pending": identity is None and await asyncio.to_thread(ident.load_pending) is not None,
@@ -186,6 +194,95 @@ async def reject_request(request_id: str, request: Request, user: User = Depends
     _event("manager.support_rejected", f"manager support request refused by {user.username}",
            user, request, {"request_id": request_id, "operator": (current or {}).get("operator")})
     manager_agent.wake()
+    return await _status()
+
+
+# --- Link mode, leaving ---
+
+class ModeIn(BaseModel):
+    mode: str = Field(pattern="^(managed|presence)$")
+    # Needed only to share more (back to managed)
+    password: Optional[str] = Field(default=None, max_length=256)
+    otp: Optional[str] = Field(default=None, max_length=20)
+
+
+@router.put("/mode")
+async def set_mode(data: ModeIn, request: Request, user: User = Depends(_admin),
+                   session: AsyncSession = Depends(get_session)) -> dict:
+    """managed: the manager sees and manages the instance (support with
+    consent, backups, updates). presence: it sees only name, version and
+    address, and installs licenses."""
+    agent = _enrolled()
+    before = await asyncio.to_thread(policy.mode)
+    if data.mode == before:
+        return await _status()
+    if data.mode == protocol.MODE_MANAGED:
+        if not data.password:
+            raise HTTPException(400, "Confermare con la password")
+        await require_reauth(session, request, user, Reauth(password=data.password, otp=data.otp))
+    await asyncio.to_thread(policy.set_mode, data.mode, user.username)
+    if data.mode == protocol.MODE_PRESENCE:
+        from .support import end_support
+        await end_support(list(protocol.SUPPORT_KINDS))
+        agent.support_request = None
+        await agent.session.close()
+    _event("manager.mode", f"manager link set to {data.mode} by {user.username}", user, request,
+           {"mode": data.mode, "before": before})
+    agent.wake()
+    return await _status()
+
+
+class DisconnectIn(Reauth):
+    # Keep the manager as the release repository (security updates)
+    keep_repo: bool = True
+
+
+@router.post("/disconnect")
+async def disconnect(data: DisconnectIn, request: Request, user: User = Depends(_admin),
+                     session: AsyncSession = Depends(get_session)) -> dict:
+    """Leave the manager: keeping it as the release repository (disconnected)
+    or not at all (standalone). Refused (409) while a license is active."""
+    from .client import manager_agent
+    from .enroll import LicensesActive, check_no_licenses, disconnect_keep_repo, unenroll
+    agent = _enrolled()
+    try:
+        await asyncio.to_thread(check_no_licenses)
+    except LicensesActive as e:
+        raise HTTPException(409, str(e))
+    await require_reauth(session, request, user, data)
+    url = agent.identity.manager_url
+    try:
+        if data.keep_repo:
+            await disconnect_keep_repo()
+        else:
+            await unenroll(notify=True, force=False)
+    except LicensesActive as e:
+        raise HTTPException(409, str(e))
+    except ident.ManagerIdentityError as e:
+        raise HTTPException(502, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"Manager non raggiungibile ({type(e).__name__})")
+    # The agent notices within 30 s: the page must not show the old link meanwhile
+    manager_agent.identity = None
+    manager_agent.support_request = None
+    await manager_agent.session.close()
+    _event("manager.left",
+           f"instance left the manager {url} ({'keeping its release repository' if data.keep_repo else 'standalone'}) "
+           f"by {user.username}", user, request, {"url": url, "keep_repo": data.keep_repo})
+    return await _status()
+
+
+@router.post("/repo/forget")
+async def forget_repo(data: Reauth, request: Request, user: User = Depends(_admin),
+                      session: AsyncSession = Depends(get_session)) -> dict:
+    """Drop the repository kept after leaving: the instance is standalone."""
+    repo = await asyncio.to_thread(ident.load_repo)
+    if repo is None:
+        raise HTTPException(409, "Nessun repository del manager")
+    await require_reauth(session, request, user, data)
+    await asyncio.to_thread(ident.remove_repo)
+    _event("manager.repo_forgotten", f"release repository {repo['url']} dropped by {user.username}",
+           user, request, {"url": repo["url"]})
     return await _status()
 
 

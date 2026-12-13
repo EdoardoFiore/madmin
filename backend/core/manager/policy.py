@@ -1,5 +1,6 @@
 """
-What this instance's administrators allow the manager to do: support access.
+What this instance's administrators allow the manager to do: what it sees
+(the link mode) and support access.
 
 DATA_DIR/manager/policy.json (0600, like the identity; not in configuration
 backups, so an archive restored elsewhere carries no consent):
@@ -9,6 +10,9 @@ backups, so an archive restored elsewhere carries no consent):
               and why (sent to the manager: its operators need not say it again)
     standing  {ui, ssh, by, at}: allowed until changed ("sempre consentita")
     rejected  [{id, at}]: support requests refused (the last few)
+    mode      {mode, by, at}: protocol.MODE_MANAGED (default) or MODE_PRESENCE
+              (the manager sees only name, version and address, and installs
+              licenses)
 
 Only the local API (router.py, superuser + password and 2FA) writes it. The
 manager learns it from report.state.support and cannot change it: the
@@ -67,6 +71,25 @@ def consent(now: Optional[float] = None) -> Optional[dict]:
             "reason": reason[:protocol.SUPPORT_REASON_MAX] if isinstance(reason, str) else ""}
 
 
+def mode() -> str:
+    m = _load().get("mode")
+    value = m.get("mode") if isinstance(m, dict) else None
+    return value if value in protocol.LINK_MODES else protocol.MODE_MANAGED
+
+
+def set_mode(value: str, by: str) -> str:
+    if value not in protocol.LINK_MODES:
+        raise ValueError("modalità non prevista")
+    with _lock:
+        data = _load()
+        data["mode"] = {"mode": value, "by": by[:100], "at": int(time.time())}
+        if value == protocol.MODE_PRESENCE:
+            # No support in presence: a consent given before does not survive
+            data.pop("consent", None)
+        _save(data)
+    return value
+
+
 def standing() -> dict:
     s = _load().get("standing")
     return {**_flags(s), "by": str((s or {}).get("by", ""))[:100] if isinstance(s, dict) else ""}
@@ -92,7 +115,9 @@ def state(now: Optional[float] = None) -> dict:
 
 
 def allowance(kind: str, now: Optional[float] = None) -> Optional[float]:
-    """protocol.support_allowance over this instance's own policy."""
+    """protocol.support_allowance over this instance's own policy (nothing in presence)."""
+    if mode() == protocol.MODE_PRESENCE:
+        return None
     return protocol.support_allowance(state(now), kind, now)
 
 

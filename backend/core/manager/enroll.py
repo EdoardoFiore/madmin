@@ -1,5 +1,5 @@
 """
-Enrollment of this instance to a MADMIN Manager, certificate renewal, unenroll.
+Enrollment of this instance to a MADMIN Manager, certificate renewal, leaving.
 
 Two ways in, both from the root CLI:
 - enroll: with a token (MMGR1-...), immediate;
@@ -13,6 +13,11 @@ the panel can bind the instance to a manager of their choice.
 The token carries the sha256 of the manager CA: the CA downloaded on first contact
 is accepted only if it matches, and from then on it is the only trust anchor
 (no trust-on-first-use, no unverified TLS after the download).
+
+Two ways out, refused while a license from the manager is active (licenses
+live only with a manager): disconnect(keep_repo=True) keeps the manager as
+the release repository (a certificate of scope repo, the CA), anything else
+isolates the instance (standalone: nothing of the manager is left).
 """
 import logging
 from datetime import datetime, timezone
@@ -98,6 +103,8 @@ def _save_identity(data: dict, manager_url: str, key_pem: bytes, ca_pem: bytes) 
     )
     ident.save_state(identity)
     ident.remove_pending()
+    # Enrolled again: no longer only a repository client
+    ident.remove_repo()
     return identity
 
 
@@ -215,17 +222,59 @@ async def renew(identity: ManagerIdentity) -> None:
     logger.info("Manager: client certificate renewed")
 
 
-async def unenroll(notify: bool = True) -> None:
-    """Forget the manager. The manager is told first (best effort) so it can mark the
-    instance as decommissioned instead of waiting for it."""
+class LicensesActive(ManagerIdentityError):
+    """Leaving the manager would drop licensed modules."""
+
+
+def check_no_licenses() -> None:
+    from .licenses import license_ids
+    if license_ids():
+        raise LicensesActive("Licenze attive dal manager: scollegando l'istanza i moduli con licenza non si "
+                             "caricherebbero più. Revocarle prima dal manager (o forzare)")
+
+
+async def unenroll(notify: bool = True, force: bool = True) -> None:
+    """Forget the manager and its repository (standalone). The manager is told
+    first (best effort) so it can mark the instance as decommissioned instead
+    of waiting for it. force=False refuses while a license is active."""
+    if not force:
+        check_no_licenses()
     identity = ident.load_identity()
     if identity and notify and not identity.revoked:
         try:
             async with httpx.AsyncClient(verify=identity.ssl_context(), timeout=_TIMEOUT) as client:
-                await client.post(f"{identity.manager_url}/agent/unenroll")
+                await client.post(f"{identity.manager_url}/agent/unenroll", json={})
         except Exception as e:
             logger.warning("Manager not notified of the unenroll: %s", e)
     from .support import cleanup_all
     await cleanup_all()
     ident.remove_identity()
     ident.remove_pending()
+    ident.remove_repo()
+
+
+async def disconnect_keep_repo(force: bool = False) -> dict:
+    """Leave the manager keeping it as the release repository: the manager
+    marks the instance disconnected and signs a certificate of scope repo for
+    a new key; the enrollment goes, the CA stays. Fails (and changes nothing)
+    when the manager does not answer: the repository needs its certificate."""
+    if not force:
+        check_no_licenses()
+    identity = ident.load_identity()
+    if identity is None or identity.revoked:
+        raise ManagerIdentityError("Istanza non collegata a un manager")
+    key_pem, csr_pem = ident.new_key_and_csr()
+    async with httpx.AsyncClient(verify=identity.ssl_context(), timeout=_TIMEOUT) as client:
+        r = await client.post(f"{identity.manager_url}/agent/unenroll",
+                              json={"keep_repo": True, "csr": csr_pem.decode()})
+    if r.status_code != 200:
+        raise ManagerIdentityError(f"Scollegamento rifiutato dal manager: {_detail(r)}")
+    cert_pem = str(r.json().get("cert_pem", "")).encode()
+    ca_pem = ident.read_file("ca.pem") or b""
+    ident.check_issued_cert(cert_pem, key_pem, ca_pem)
+    from .support import cleanup_all
+    await cleanup_all()
+    ident.save_repo(identity.manager_url, identity.instance_id, cert_pem, key_pem)
+    ident.remove_identity(keep_ca=True)
+    ident.remove_pending()
+    return ident.load_repo() or {}

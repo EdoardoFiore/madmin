@@ -38,6 +38,12 @@ The manager tunes the agent through the answer's config (report and facts
 intervals, longest backoff), each value clamped to protocol.CONFIG_LIMITS;
 fields, wants and config keys this agent does not know are ignored.
 
+In presence-only mode (policy.mode, the customer's choice) a report carries
+the mode, the facts cut to protocol.PRESENCE_FACTS, the licenses, the
+updater's and the kernel's state and the command results: no stats, history
+or support. An answer's open_session and support_request are ignored there,
+and commands.execute refuses what is not a presence command.
+
 Without an enrollment (DATA_DIR/manager/state.json) the task only watches that
 file, so `python -m core.manager enroll` takes effect without a restart. With a
 registration waiting for approval (pending.json) it polls the manager every
@@ -150,6 +156,9 @@ class ManagerAgent:
         self._facts_at = 0.0
         self._facts_due = True
         self._facts_sent = ""
+        # Digest of what the mode shares of the facts: (facts_at, mode, digest)
+        self._shared: tuple = (None, None, "")
+        self.mode = protocol.MODE_MANAGED
         # Monotonic time of the last history sent; None: not yet (a machine up
         # for less than STATS_HISTORY_INTERVAL has a monotonic clock below it)
         self._history_at: Optional[float] = None
@@ -414,18 +423,27 @@ class ManagerAgent:
         self._wake.clear()
         now = time.monotonic()
         want = self._want
+        mode = await asyncio.to_thread(policy.mode)
+        if mode != self.mode:
+            # The manager stored what the other mode shared: send it again
+            self.mode = mode
+            self._facts_sent = ""
+            self._history_at = None
+        presence = mode == protocol.MODE_PRESENCE
         caps = commands.capabilities()
         body = {
             "v": protocol.PROTOCOL_VERSION,
             "instance_id": identity.instance_id,
             "revision_min": protocol.PROTOCOL_REVISION_MIN,
             "revision_max": protocol.PROTOCOL_REVISION,
+            "mode": mode,
             "caps_digest": protocol.caps_digest(caps, FEATURES),
         }
         if not self._caps_sent or want.get(protocol.WANT_CAPABILITIES):
             body["capabilities"] = caps
             body["features"] = FEATURES
-        body["stats"] = await collect_stats()
+        if not presence:
+            body["stats"] = await collect_stats()
 
         if self._facts is None or self._facts_due or want.get(protocol.WANT_FACTS) \
                 or now - self._facts_at >= self.config["facts_interval"]:
@@ -433,23 +451,30 @@ class ManagerAgent:
             self._facts = await collect_facts()
             self._facts_digest = facts_digest(self._facts)
             self._facts_at = now
-        body["facts_digest"] = self._facts_digest
-        if self._facts_digest != self._facts_sent or want.get(protocol.WANT_FACTS):
-            body["facts"] = self._facts
+        shared, digest = self._facts, self._facts_digest
+        if presence:
+            shared = protocol.presence_facts(self._facts)
+            if self._shared[:2] != (self._facts_at, mode):
+                self._shared = (self._facts_at, mode, facts_digest(shared))
+            digest = self._shared[2]
+        body["facts_digest"] = digest
+        if digest != self._facts_sent or want.get(protocol.WANT_FACTS):
+            body["facts"] = shared
 
-        from . import stats
-        if self._history_at is None or now - self._history_at >= protocol.STATS_HISTORY_INTERVAL:
-            history = await stats.history(24, protocol.STATS_HISTORY_POINTS)
-            if history is not None:
-                body["stats_history"] = history
-        detail = want.get(protocol.WANT_STATS_DETAIL)
-        hours = detail.get("hours") if isinstance(detail, dict) else None
-        if isinstance(hours, int) and not isinstance(hours, bool) and 1 <= hours <= 24:
-            history = await stats.history(hours, DETAIL_POINTS)
-            if history is not None:
-                body["stats_detail"] = history
+        if not presence:
+            from . import stats
+            if self._history_at is None or now - self._history_at >= protocol.STATS_HISTORY_INTERVAL:
+                history = await stats.history(24, protocol.STATS_HISTORY_POINTS)
+                if history is not None:
+                    body["stats_history"] = history
+            detail = want.get(protocol.WANT_STATS_DETAIL)
+            hours = detail.get("hours") if isinstance(detail, dict) else None
+            if isinstance(hours, int) and not isinstance(hours, bool) and 1 <= hours <= 24:
+                history = await stats.history(hours, DETAIL_POINTS)
+                if history is not None:
+                    body["stats_detail"] = history
 
-        body["state"] = await self._state()
+        body["state"] = await self._state(presence)
         # Running and finished in one step (no await between them): a command
         # is always in one of the two lists, or the manager would think it lost
         body["state"]["commands"] = {"running": sorted(self._running)}
@@ -463,18 +488,20 @@ class ManagerAgent:
         body["progress"] = [{"id": k, "progress": v} for k, v in self._progress.items()]
         return body
 
-    async def _state(self) -> dict:
-        """report.state: what the manager compares with what it believes."""
+    async def _state(self, presence: bool = False) -> dict:
+        """report.state: what the manager compares with what it believes
+        (no support in presence-only mode)."""
         state: dict = {}
         try:
             state["ca"] = await asyncio.to_thread(ident.trusted_ca_fingerprints)
         except Exception as e:
             logger.warning("Manager: trusted CAs not readable: %s", e)
-        try:
-            from .support import support_state
-            state["support"] = await support_state()
-        except Exception as e:
-            logger.warning("Manager: support state not readable: %s", e)
+        if not presence:
+            try:
+                from .support import support_state
+                state["support"] = await support_state()
+            except Exception as e:
+                logger.warning("Manager: support state not readable: %s", e)
         try:
             from .licenses import license_ids
             state["licenses"] = await asyncio.to_thread(license_ids)
@@ -516,7 +543,8 @@ class ManagerAgent:
                 del self._progress[p["id"]]
         want = answer.get("want")
         self._want = want if isinstance(want, dict) else {}
-        request = _support_request(answer.get("support_request"))
+        presence = body.get("mode") == protocol.MODE_PRESENCE
+        request = None if presence else _support_request(answer.get("support_request"))
         if request is not None and request["id"] in await asyncio.to_thread(policy.rejected):
             request = None
         self.support_request = request
@@ -546,11 +574,11 @@ class ManagerAgent:
             cmd_id = payload.get("id") if isinstance(payload, dict) else None
             if isinstance(cmd_id, str) and 1 <= len(cmd_id) <= 64:
                 self.dispatch(cmd_id, payload, manager_host)
-        if answer.get("open_session") is True:
+        if answer.get("open_session") is True and not presence:
             self.session.open(identity)
 
         next_in = protocol.clamp_seconds(answer.get("next_in"), protocol.NEXT_IN_RANGE,
-                                         self.config["report_interval"])
+                                         self.config["presence_interval" if presence else "report_interval"])
         return next_in * random.uniform(1 - JITTER, 1 + JITTER)
 
     # --- Commands ---

@@ -3,9 +3,10 @@
  * manager support account).
  *
  * Card "Manager" (above Gestione sistema): the link (which manager, reports
- * arriving or not) and the support access the customer allows: the consent
- * (1-24 hours), the standing "sempre consentita", an operator's request, the
- * access open now.
+ * arriving or not, what it sees: managed or presence only, leaving it) and
+ * the support access the customer allows: the consent (1-24 hours), the
+ * standing "sempre consentita", an operator's request, the access open now.
+ * After leaving with the repository kept: which manager, and dropping it.
  * Backup section: the archives the manager keeps for this instance, listed
  * like the other repositories; the restore happens here (the manager never
  * restores).
@@ -14,7 +15,8 @@ import { apiGet, apiPost, apiPut } from '../api.js';
 import { getUser } from '../app.js';
 import { t } from '../i18n.js';
 import {
-    actionAttrs, changeActionAttrs, escapeHtml, formatBytes, formatDate, reauthDialog, registerActions, showToast,
+    actionAttrs, changeActionAttrs, confirmDialog, escapeHtml, formatBytes, formatDate, reauthDialog, registerActions,
+    showToast,
 } from '../utils.js';
 import {
     giveConsent, kindsLabel, onManagerStatus, refreshManagerStatus, rejectRequest, userHasOtp, withdrawConsent,
@@ -51,7 +53,12 @@ export function managerCardHtml() {
             </div>`;
 }
 
+const isPresence = s => s.mode === 'presence';
+
 function linkBadge(s) {
+    if (!s.enrolled && s.repo) {
+        return `<span class="badge bg-azure-lt">${escapeHtml(t('manager.link.repoShort'))}</span>`;
+    }
     if (!s.enrolled) {
         return `<span class="badge bg-secondary-lt">${escapeHtml(t(s.revoked ? 'manager.link.revokedShort'
             : s.pending ? 'manager.link.pendingShort' : 'manager.link.noneShort'))}</span>`;
@@ -67,10 +74,28 @@ function linkHtml(s) {
         [t('manager.link.instance'), `<code class="small">${escapeHtml(s.instance_id)}</code>`],
     ];
     if (s.status_at) rows.push([t('manager.link.lastReport'), escapeHtml(formatDate(s.status_at))]);
+    const modes = ['managed', 'presence'].map(m => `
+        <input type="radio" class="btn-check" name="mgr-mode" id="mgr-mode-${m}" value="${m}" ${s.mode === m ? 'checked' : ''}
+               ${changeActionAttrs('mgrMode')}>
+        <label class="btn btn-sm py-0" for="mgr-mode-${m}" title="${escapeHtml(t(`manager.mode.${m}Hint`))}">${escapeHtml(t(`manager.mode.${m}`))}</label>`).join('');
+    rows.push([t('manager.mode.title'), `<div class="btn-group" role="group" aria-label="${escapeHtml(t('manager.mode.title'))}">${modes}</div>`]);
     return `
         <div class="small">
-            ${rows.map(([k, v]) => `<div class="d-flex gap-2 mb-1"><span class="text-secondary text-nowrap" style="min-width: 6.5rem">${escapeHtml(k)}</span><span class="text-break">${v}</span></div>`).join('')}
+            ${rows.map(([k, v]) => `<div class="d-flex align-items-center gap-2 mb-1"><span class="text-secondary text-nowrap" style="min-width: 6.5rem">${escapeHtml(k)}</span><span class="text-break">${v}</span></div>`).join('')}
             ${s.error ? `<div class="text-danger mt-1">${escapeHtml(s.error)}</div>` : ''}
+            <button class="btn btn-sm btn-ghost-danger px-0 mt-1" ${actionAttrs('mgrDisconnect')}>
+                <i class="ti ti-plug-connected-x me-1"></i>${escapeHtml(t('manager.leave.button'))}</button>
+        </div>`;
+}
+
+function repoHtml(s) {
+    return `
+        <div class="d-flex flex-wrap align-items-center gap-2 small">
+            <div class="flex-fill text-secondary">
+                ${escapeHtml(t('manager.repo.text', { url: s.repo.url, at: formatDate(s.repo.at) }))}
+                <div>${escapeHtml(t('manager.link.howto'))}</div>
+            </div>
+            <button class="btn btn-sm btn-outline-danger" ${actionAttrs('mgrRepoForget')}>${escapeHtml(t('manager.repo.forget'))}</button>
         </div>`;
 }
 
@@ -138,7 +163,9 @@ function draw(s) {
     const el = document.getElementById('mgr-card');
     if (!el) return;
     if (badge) badge.innerHTML = linkBadge(s);
-    if (!s.enrolled) {
+    if (!s.enrolled && s.repo) {
+        el.innerHTML = repoHtml(s);
+    } else if (!s.enrolled) {
         el.innerHTML = `<div class="small text-secondary">${escapeHtml(t(s.revoked ? 'manager.link.revoked'
             : s.pending ? 'manager.link.pending' : 'manager.link.none'))} ${escapeHtml(t('manager.link.howto'))}</div>`;
     } else {
@@ -147,7 +174,7 @@ function draw(s) {
                 <div class="col-lg-4">${linkHtml(s)}</div>
                 <div class="col-lg-8">
                     <div class="small fw-bold text-uppercase text-secondary mb-2">${escapeHtml(t('manager.support.title'))}</div>
-                    ${supportHtml(s)}
+                    ${isPresence(s) ? `<div class="small text-secondary">${escapeHtml(t('manager.mode.presenceSupport'))}</div>` : supportHtml(s)}
                 </div>
             </div>`;
     }
@@ -179,6 +206,89 @@ async function saveStanding() {
         showToast(t('manager.standing.saved'), 'success');
     } catch (e) {
         draw(status);
+        showToast(e.message, 'error', 8000);
+    }
+}
+
+// --- Link mode, leaving ---
+
+async function saveMode() {
+    const mode = document.querySelector('input[name="mgr-mode"]:checked')?.value;
+    if (!mode || mode === status?.mode) return;
+    let body = { mode };
+    if (mode === 'presence') {
+        const ok = await confirmDialog(t('manager.mode.title'), t('manager.mode.toPresence'), t('common.confirm'),
+            'btn-warning', false, null);
+        if (!ok) { draw(status); return; }
+    } else {
+        const creds = await reauthDialog({
+            title: t('manager.mode.title'),
+            message: t('manager.mode.toManaged'),
+            confirmText: t('common.save'),
+            confirmClass: 'btn-primary',
+            otp: userHasOtp(),
+        });
+        if (!creds) { draw(status); return; }
+        body = { ...body, ...creds };
+    }
+    try {
+        draw(await apiPut('/manager/mode', body));
+        await refreshManagerStatus();
+        showToast(t('manager.mode.saved'), 'success');
+    } catch (e) {
+        draw(status);
+        showToast(e.message, 'error', 8000);
+    }
+}
+
+async function leave() {
+    const licensed = Object.keys(status?.licenses || {});
+    if (licensed.length) {
+        showToast(t('manager.leave.licenses', { features: licensed.join(', ') }), 'error', 10000);
+        return;
+    }
+    const option = (value, checked) => `
+        <label class="form-selectgroup-item flex-fill">
+            <input type="radio" name="mgr-leave" value="${value}" class="form-selectgroup-input" ${checked ? 'checked' : ''}>
+            <div class="form-selectgroup-label d-flex align-items-start p-3 text-start">
+                <span class="form-selectgroup-check me-3 mt-1"></span>
+                <span><strong>${escapeHtml(t(`manager.leave.${value}`))}</strong>
+                    <span class="d-block small text-secondary">${escapeHtml(t(`manager.leave.${value}Hint`))}</span></span>
+            </div>
+        </label>`;
+    const creds = await reauthDialog({
+        title: t('manager.leave.title'),
+        html: true,
+        message: `<p>${escapeHtml(t('manager.leave.message', { url: status?.manager_url || '' }))}</p>
+            <div class="form-selectgroup form-selectgroup-boxes d-flex flex-column">${option('keepRepo', true)}${option('isolate', false)}</div>`,
+        confirmText: t('manager.leave.confirm'),
+        confirmClass: 'btn-danger',
+        otp: userHasOtp(),
+        collect: el => ({ keep_repo: el.querySelector('input[name="mgr-leave"]:checked')?.value !== 'isolate' }),
+    });
+    if (!creds) return;
+    try {
+        draw(await apiPost('/manager/disconnect', creds));
+        await refreshManagerStatus();
+        showToast(t('manager.leave.done'), 'success');
+    } catch (e) {
+        showToast(e.message, 'error', 10000);
+    }
+}
+
+async function forgetRepo() {
+    const creds = await reauthDialog({
+        title: t('manager.repo.forget'),
+        message: t('manager.repo.forgetMessage'),
+        confirmText: t('manager.repo.forget'),
+        confirmClass: 'btn-danger',
+        otp: userHasOtp(),
+    });
+    if (!creds) return;
+    try {
+        draw(await apiPost('/manager/repo/forget', creds));
+        await refreshManagerStatus();
+    } catch (e) {
         showToast(e.message, 'error', 8000);
     }
 }
@@ -215,8 +325,8 @@ let backupsShown = false;
 function drawBackupsVisibility(s) {
     const section = document.getElementById('mgr-backups-section');
     if (!section) return;
-    section.classList.toggle('d-none', !s.enrolled);
-    if (s.enrolled && !backupsShown) {
+    section.classList.toggle('d-none', !s.enrolled || isPresence(s));
+    if (s.enrolled && !isPresence(s) && !backupsShown) {
         backupsShown = true;
         loadBackups();
     }
@@ -274,6 +384,9 @@ registerActions({
     mgrReject: (id) => rejectRequest(id),
     mgrWithdraw: () => withdrawConsent(),
     mgrStanding: () => saveStanding(),
+    mgrMode: () => saveMode(),
+    mgrDisconnect: () => leave(),
+    mgrRepoForget: () => forgetRepo(),
     mgrRestore: (id, createdAt) => restore(id, createdAt),
     mgrBackupsReload: () => loadBackups(),
 });
