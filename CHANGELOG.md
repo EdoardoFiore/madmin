@@ -8,6 +8,20 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.49.0] - 2026-12-13
+
+Automatic security and end-of-support updates. Rings and hold come from MADMIN Manager 1.19.0; with an older manager the ring is computed from the instance id.
+
+### Added
+- **Automatic updates** (`core/manager/autoupdate.py`), with a repository (managed, presence, disconnected): the newest security release of the signed index is installed in the instance's night window (the apt-daily-upgrade time, 03:00 without one, plus minutes spread per instance) of the first night after its publication plus the ring's days. At the end of support (`supported_until` + 14 days) the newest release is installed the same way; the customer can postpone it once by 14 days. A release that failed or was rolled back is not tried again; one the repository lacks (404) is skipped for a day. Installed through the same path as a manager command (madmind and the updater check it against the index as root).
+- Protocol: answer `updates {ring, hold}` (ring 0 = canaries; a hold lasts at most 7 days from publication), `report.state.autoupdate {planned, last}`, constants `UPDATE_RINGS_*`, `UPDATE_HOLD_MAX_DAYS`, `EOL_*`, `update_ring`, `parse_updates`.
+- **Settings → Manager → Aggiornamenti** for every instance: the automatic update planned, the last one and its result, the ring, the end-of-support date with **Rinvia di 14 giorni**, **Installa** next to a newer release (from the repository, now), **Carica .release** (a signed release file uploaded in 3 MB chunks, also without a repository). Banner on every page the day before an automatic update and from 30 days before the end of support.
+- API: `POST /api/manager/updates/install`, `/updates/postpone`, `/updates/upload` (+ `PUT /updates/upload/{id}`, `POST /updates/upload/{id}/install`, `DELETE`); password and 2FA asked again.
+- madmind `update` task: `manual: true` (an uploaded file) installs without `--from-repo` and with a health gate that does not wait for the manager.
+
+### Changed
+- One installation at a time across manager commands, automatic updates and the local page (`update.install`).
+
 ## [2.48.0] - 2026-12-13
 
 Simpler release signing. Needs MADMIN Manager 1.18.0 for the single upload.
