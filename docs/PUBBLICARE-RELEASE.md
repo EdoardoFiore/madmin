@@ -189,8 +189,28 @@ può rendere stable una release.
   istanze canary.
 - **Aggiorna MADMIN** sulla singola istanza.
 
-Con la fase 4.2 le release di sicurezza si installano da sole di notte, a
-turni.
+**Release di sicurezza** (firmate con `--security high|critical`, poi
+promosse a stable): si installano da sole, senza rollout, su tutte le
+istanze collegate (gestite, solo presenza, scollegate col repository). Di
+notte, all'ora degli aggiornamenti del sistema operativo dell'istanza (03:00
+se il manager non l'ha cambiata), a turni: il turno 0 (istanze con
+l'etichetta `canary`) la prima notte dopo `published_at`, gli altri nelle
+notti successive (numero di turni in **Impostazioni** del manager). Se un
+problema emerge dopo l'uscita, **Release → Sospendi diffusione** ferma le
+installazioni automatiche di quella release fino a 7 giorni dalla sua
+uscita (non oltre: la correzione di sicurezza deve arrivare); intanto si
+ritira o si pubblica una correzione. Una release che non riparte su
+un'istanza torna indietro e quell'istanza non la riprova.
+
+**Fine supporto**: 14 giorni dopo `supported_until` l'istanza installa da
+sola la release più recente, nella sua notte e nel suo turno; il cliente
+può rinviare una volta di 14 giorni (Impostazioni → Manager →
+Aggiornamenti). Prima della scadenza vede un avviso per 30 giorni.
+
+**Aggiornamento dal cliente**: in MADMIN (Impostazioni → Manager →
+Aggiornamenti) **Installa** su una release più recente dell'indice, oppure
+**Carica .release** con un file firmato (anche senza manager: la firma e
+la versione le controlla l'updater, l'indice non serve).
 
 ## Altre operazioni
 
