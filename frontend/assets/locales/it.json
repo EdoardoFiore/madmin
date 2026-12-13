@@ -1576,6 +1576,33 @@
             "text": "Scollegata dal manager {url} il {at}: resta solo il repository delle release (aggiornamenti di sicurezza).",
             "forget": "Rimuovi repository",
             "forgetMessage": "L'istanza non riceverà più gli aggiornamenti di sicurezza da quel manager: diventa indipendente."
+        },
+        "updates": {
+            "title": "Aggiornamenti",
+            "installed": "Versione",
+            "supportedUntil": "Supportata fino al",
+            "eolSoon": "fine supporto tra {days} giorni",
+            "eolPast": "supporto terminato",
+            "unlisted": "release non presente nell'indice del repository",
+            "withdrawn": "release ritirata: aggiornare",
+            "index": "Indice n. {serial}, firmato da {key}, valido fino al {expires}",
+            "indexExpired": "Indice scaduto il {expires}: gli aggiornamenti non sono verificabili finché il repository non ne pubblica uno nuovo.",
+            "noIndex": "Nessun indice delle release ricevuto finora.",
+            "upToDate": "Nessuna release più recente.",
+            "newer": "Release più recenti",
+            "fixes": "{count} vulnerabilità corrette",
+            "security": {
+                "high": "sicurezza",
+                "critical": "sicurezza critica"
+            },
+            "candidate": "candidate",
+            "source": {
+                "manager": "Repository: il manager",
+                "repo": "Repository: il vecchio manager"
+            },
+            "check": "Controlla ora",
+            "checked": "Indice delle release controllato",
+            "checkedAt": "ultimo controllo {at}"
         }
     }
 }

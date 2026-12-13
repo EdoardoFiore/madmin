@@ -10,6 +10,11 @@ which outlives the restart of MADMIN. The command's result
 only says the update started; its outcome is the updater's journal,
 reported in every report's state.update.
 
+When the manager publishes a signed release index (GET /agent/index.json),
+it goes next to the release (updates.fetch_for_install) and madmind passes it
+to madmin-update, which checks the release against it before opening it;
+once an index was accepted, a release from the manager needs one.
+
 The updater's health gate waits for the manager: after the restart the
 report carries state.update {result: "verifying"}, the manager answers with
 update_confirm = <release id>, and the agent has madmind write it
@@ -30,7 +35,7 @@ from config import build_info, get_settings
 from core.madmind import host
 from core.madmind.client import MadmindError
 
-from . import protocol
+from . import protocol, updates
 from .commands import CommandArgs, CommandContext, CommandError, command, host_task
 
 logger = logging.getLogger(__name__)
@@ -125,9 +130,15 @@ async def _update(args: UpdateArgs, ctx: CommandContext) -> dict:
                             lambda pct: ctx.report("download", pct))
     ctx.report("verify")
     try:
+        try:
+            indexed = await updates.fetch_for_install(downloads_dir())
+        except (updates.RepositoryError, protocol.ReleaseIndexError, httpx.HTTPError) as e:
+            raise CommandError(f"indice delle release non valido: {e}")
+        extra = {"index": True} if indexed else {}
         reply = await host_task("release rifiutata o updater non avviato", "update", release_id=args.release_id,
-                                sha256=args.sha256, command_id=ctx.cmd_id, deadline=args.deadline)
+                                sha256=args.sha256, command_id=ctx.cmd_id, deadline=args.deadline, **extra)
     finally:
         os.unlink(dest)     # madmind installs its own copy
+        updates.remove_installed_index(downloads_dir())
     ctx.report("started", message=reply["unit"])
     return {"release_id": args.release_id, "unit": reply["unit"], "started": True}

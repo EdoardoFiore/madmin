@@ -1576,6 +1576,33 @@
             "text": "Left the manager {url} on {at}: it stays only as the release repository (security updates).",
             "forget": "Drop the repository",
             "forgetMessage": "The instance will no longer get security updates from that manager: it becomes standalone."
+        },
+        "updates": {
+            "title": "Updates",
+            "installed": "Version",
+            "supportedUntil": "Supported until",
+            "eolSoon": "support ends in {days} days",
+            "eolPast": "support ended",
+            "unlisted": "release not listed in the repository's index",
+            "withdrawn": "release withdrawn: update",
+            "index": "Index no. {serial}, signed by {key}, valid until {expires}",
+            "indexExpired": "Index expired on {expires}: updates cannot be verified until the repository publishes a new one.",
+            "noIndex": "No release index received yet.",
+            "upToDate": "No newer release.",
+            "newer": "Newer releases",
+            "fixes": "{count} vulnerabilities fixed",
+            "security": {
+                "high": "security",
+                "critical": "critical security"
+            },
+            "candidate": "candidate",
+            "source": {
+                "manager": "Repository: the manager",
+                "repo": "Repository: the former manager"
+            },
+            "check": "Check now",
+            "checked": "Release index checked",
+            "checkedAt": "last check {at}"
         }
     }
 }

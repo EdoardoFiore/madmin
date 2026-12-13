@@ -7,6 +7,8 @@
  * the support access the customer allows: the consent (1-24 hours), the
  * standing "sempre consentita", an operator's request, the access open now.
  * After leaving with the repository kept: which manager, and dropping it.
+ * Updates (with a repository): the signed release index as it concerns this
+ * installation (supported until, newer releases, what they fix).
  * Backup section: the archives the manager keeps for this instance, listed
  * like the other repositories; the restore happens here (the manager never
  * restores).
@@ -49,6 +51,7 @@ export function managerCardHtml() {
                     <div class="card-body py-3" id="mgr-card">
                         <div class="text-muted small">${escapeHtml(t('common.loading'))}</div>
                     </div>
+                    <div class="card-body border-top py-3 d-none" id="mgr-updates"></div>
                 </div>
             </div>`;
 }
@@ -179,6 +182,90 @@ function draw(s) {
             </div>`;
     }
     drawBackupsVisibility(s);
+    drawUpdatesVisibility(s);
+}
+
+// --- Updates: the repository's signed release index ---
+
+let updatesShown = false;
+
+function drawUpdatesVisibility(s) {
+    const el = document.getElementById('mgr-updates');
+    if (!el) return;
+    const has = s.enrolled || !!s.repo;
+    el.classList.toggle('d-none', !has);
+    if (has && !updatesShown) {
+        updatesShown = true;
+        loadUpdates();
+    }
+}
+
+const SECURITY_BADGE = { high: 'bg-orange-lt', critical: 'bg-red-lt' };
+
+function securityBadge(level) {
+    if (!SECURITY_BADGE[level]) return '';
+    return `<span class="badge ${SECURITY_BADGE[level]} ms-1">${escapeHtml(t(`manager.updates.security.${level}`))}</span>`;
+}
+
+function updatesHtml(u) {
+    const rows = [[t('manager.updates.installed'), `<code>${escapeHtml(u.version)}</code>`]];
+    const cur = u.current;
+    if (cur) {
+        let eol = '';
+        if (u.eol_days < 0) eol = `<span class="badge bg-red-lt ms-1">${escapeHtml(t('manager.updates.eolPast'))}</span>`;
+        else if (u.eol_warn) eol = `<span class="badge bg-orange-lt ms-1">${escapeHtml(t('manager.updates.eolSoon', { days: u.eol_days }))}</span>`;
+        rows.push([t('manager.updates.supportedUntil'), `${escapeHtml(formatDate(cur.supported_until))}${eol}`]);
+        if (cur.withdrawn) rows.push(['', `<span class="text-danger">${escapeHtml(t('manager.updates.withdrawn'))}</span>`]);
+    } else if (u.index) {
+        rows.push(['', `<span class="text-secondary">${escapeHtml(t('manager.updates.unlisted'))}</span>`]);
+    }
+    const notes = [];
+    if (u.source) notes.push(escapeHtml(t(`manager.updates.source.${u.source.kind}`)));
+    if (u.index) {
+        notes.push(escapeHtml(t('manager.updates.index', {
+            serial: u.index.serial, key: u.index.signed_by || '', expires: formatDate(u.index.expires),
+        })));
+    }
+    if (u.checked_at) notes.push(escapeHtml(t('manager.updates.checkedAt', { at: formatDate(u.checked_at) })));
+    const alerts = [];
+    if (u.index?.expired) alerts.push(`<div class="text-danger">${escapeHtml(t('manager.updates.indexExpired', { expires: formatDate(u.index.expires) }))}</div>`);
+    if (!u.index) alerts.push(`<div class="text-secondary">${escapeHtml(t('manager.updates.noIndex'))}</div>`);
+    if (u.error) alerts.push(`<div class="text-danger">${escapeHtml(u.error)}</div>`);
+    const newer = u.index ? (u.newer.length ? `
+        <div class="small fw-bold text-uppercase text-secondary mt-2 mb-1">${escapeHtml(t('manager.updates.newer'))}${securityBadge(u.security)}</div>
+        <ul class="list-unstyled small mb-0">
+            ${u.newer.map(r => `<li><code>${escapeHtml(r.version)}</code>
+                ${r.channel === 'candidate' ? `<span class="badge bg-purple-lt ms-1">${escapeHtml(t('manager.updates.candidate'))}</span>` : ''}
+                ${securityBadge(r.security)}
+                <span class="text-secondary ms-1">${escapeHtml(formatDate(r.published_at))}</span>
+                ${r.fixes.length ? `<span class="text-secondary ms-1" title="${escapeHtml(r.fixes.map(f => `${f.id} (${f.component})`).join(', '))}">· ${escapeHtml(t('manager.updates.fixes', { count: r.fixes.length }))}</span>` : ''}
+            </li>`).join('')}
+        </ul>` : `<div class="small text-secondary mt-2">${escapeHtml(t('manager.updates.upToDate'))}</div>`) : '';
+    return `
+        <div class="d-flex align-items-center mb-2">
+            <div class="small fw-bold text-uppercase text-secondary flex-fill">${escapeHtml(t('manager.updates.title'))}</div>
+            <button class="btn btn-sm btn-outline-secondary" ${actionAttrs('mgrUpdatesCheck')}>
+                <i class="ti ti-refresh me-1"></i>${escapeHtml(t('manager.updates.check'))}</button>
+        </div>
+        <div class="small">
+            ${rows.map(([k, v]) => `<div class="d-flex align-items-center gap-2 mb-1"><span class="text-secondary text-nowrap" style="min-width: 6.5rem">${escapeHtml(k)}</span><span class="text-break">${v}</span></div>`).join('')}
+            ${alerts.join('')}
+            <div class="text-secondary mt-1">${notes.join(' · ')}</div>
+        </div>
+        ${newer}`;
+}
+
+async function loadUpdates(check = false) {
+    const el = document.getElementById('mgr-updates');
+    if (!el) return;
+    try {
+        const u = check ? await apiPost('/manager/updates/check', {}) : await apiGet('/manager/updates');
+        el.innerHTML = updatesHtml(u);
+        if (check) showToast(t('manager.updates.checked'), 'success');
+    } catch (e) {
+        if (check) showToast(e.message, 'error', 8000);
+        else el.innerHTML = `<div class="small text-danger">${escapeHtml(e.message)}</div>`;
+    }
 }
 
 async function saveStanding() {
@@ -389,12 +476,14 @@ registerActions({
     mgrRepoForget: () => forgetRepo(),
     mgrRestore: (id, createdAt) => restore(id, createdAt),
     mgrBackupsReload: () => loadBackups(),
+    mgrUpdatesCheck: () => loadUpdates(true),
 });
 
 /** After the settings page is in the DOM: draw both parts and follow the status. */
 export async function initManagerSettings() {
     if (!canSeeManager()) return;
     backupsShown = false;
+    updatesShown = false;
     if (unsubscribe) unsubscribe();
     unsubscribe = onManagerStatus(draw);
     draw(await refreshManagerStatus());

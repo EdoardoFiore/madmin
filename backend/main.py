@@ -493,6 +493,8 @@ async def lifespan(app: FastAPI):
     load_command_handlers()
     manager_task = spawn_background(manager_agent.run(), "manager-agent")
     manager_sweeper_task = spawn_background(manager_support_sweeper(), "manager-support-sweeper")
+    from core.manager import updates as manager_updates
+    manager_updates_task = spawn_background(manager_updates.run(), "manager-release-index")
     # A kernel on trial on an instance without a manager is confirmed here
     from core.manager.osactions import local_kernel_confirm
     kernel_confirm_task = spawn_background(local_kernel_confirm(), "kernel-local-confirm")
@@ -528,6 +530,7 @@ async def lifespan(app: FastAPI):
     syslog_task.cancel()
     manager_task.cancel()
     manager_sweeper_task.cancel()
+    manager_updates_task.cancel()
     kernel_confirm_task.cancel()
     traffic_task.cancel()
     capture_task.cancel()
@@ -559,7 +562,7 @@ async def lifespan(app: FastAPI):
         await syslog_task
     except asyncio.CancelledError:
         pass
-    for task in (manager_task, manager_sweeper_task, kernel_confirm_task):
+    for task in (manager_task, manager_sweeper_task, manager_updates_task, kernel_confirm_task):
         try:
             await task
         except asyncio.CancelledError:

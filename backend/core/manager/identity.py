@@ -436,6 +436,22 @@ def save_repo(url: str, instance_id: str, cert_pem: bytes, key_pem: bytes) -> No
     }, indent=2).encode())
 
 
+def repo_ssl_context() -> ssl.SSLContext:
+    """The old manager's /repo/: its CA (ca.pem, pinned at enrollment) as the
+    only anchor, the repository certificate as client."""
+    ca = read_file("ca.pem")
+    if ca is None or read_file("repo_identity.pem") is None:
+        raise ManagerIdentityError("repository: ca.pem o repo_identity.pem mancante")
+    ctx = server_ssl_context(ca)
+    ctx.load_cert_chain(_path("repo_identity.pem"))
+    return ctx
+
+
+def save_repo_cert(cert_pem: bytes, key_pem: bytes) -> None:
+    """A renewed repository certificate (POST /repo/renew)."""
+    write_private("repo_identity.pem", cert_pem.rstrip(b"\n") + b"\n" + key_pem)
+
+
 def remove_repo() -> None:
     """Forget the repository; the CA too, unless an enrollment uses it."""
     _unlink("repo.json", "repo_identity.pem")

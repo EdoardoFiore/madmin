@@ -287,6 +287,31 @@ async def forget_repo(data: Reauth, request: Request, user: User = Depends(_admi
     return await _status()
 
 
+# --- Release index (updates.py) ---
+
+_CHECK_GAP = 30.0
+_last_check = [0.0]
+
+
+@router.get("/updates")
+async def updates_status(_user: User = Depends(_admin)) -> dict:
+    """The repository's signed index as it concerns this installation."""
+    from . import updates
+    return await asyncio.to_thread(updates.summary)
+
+
+@router.post("/updates/check")
+async def updates_check(_user: User = Depends(_admin)) -> dict:
+    """Fetch the repository's index now (at most every _CHECK_GAP seconds)."""
+    import time
+    from . import updates
+    now = time.monotonic()
+    if now - _last_check[0] < _CHECK_GAP:
+        raise HTTPException(429, "Controllo appena eseguito: riprovare tra qualche secondo")
+    _last_check[0] = now
+    return await updates.refresh()
+
+
 # --- Backups kept by the manager ---
 
 @router.get("/backups")
