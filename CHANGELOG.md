@@ -8,6 +8,18 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.54.0] - 2026-12-13
+
+The WAN is the default-route interface everywhere in the UI, as in the backend (issue #11).
+
+### Fixed
+- Network and Gateway Access (PR #12, Nicola Bombaci): the interface view labelled and protected (`--protect-wan`) `eth0` as the WAN, and the Gateway Access matrix left `eth0` out of the LANs, whatever the default route said. With the WAN on another name (`ens18`, `ens3`) the wrong interface was read-only and the real WAN appeared among the LANs. Both now use the `default_route` marker of `/api/network/interfaces`; virtual interfaces and the two-LAN minimum unchanged.
+- DHCP (module 1.4.1): the subnet's interface choice (new subnet, edit) left out `eth0` instead of the WAN, so a WAN not named `eth0` could be picked for a DHCP server. `/api/modules/dhcp/interfaces` marks the default-route interface as `/api/network/interfaces` does and the views leave it out; when the list cannot be loaded the choice is empty instead of offering `eth0`.
+
+### Tests
+- frontend (PR #12): WAN not named `eth0`, `eth0` not the WAN, several candidates, no default route, the two-LAN boundary of Gateway Access.
+- unit: the DHCP interfaces endpoint marks the default-route interface, none without a default route.
+
 ## [2.53.2] - 2026-12-13
 
 ### Docs
