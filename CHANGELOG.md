@@ -8,6 +8,18 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.47.0] - 2026-12-13
+
+Signed release index. Works with any MADMIN Manager; the index is served from 1.17.0.
+
+### Added
+- **Signed release index** (`protocol.parse_index`): the releases a repository offers with the size and sha256 of each file, channel, security level, vulnerabilities fixed, end of support and withdrawal, signed offline with the release keys (`scripts/sign-index.sh`, see `docs/RELEASING.md`).
+- `madmin-update verify|install --index INDEX.json --from-repo`: before the archive is opened, the whole file's size and sha256 against the signed index; withdrawn releases refused, candidates only with `/etc/madmin/channel` = `candidate`, serial never lower than the last accepted (`state/index-serial`), expired index refused. Once an index was accepted, releases from a repository need one. `madmin-update verify-index INDEX.json`.
+- madmind `update` task: `index: true` takes `index.json` + `.sig` from the downloads next to the release (size limits) and passes them to the updater; every update from the manager is `--from-repo`. The rescue does the same.
+- The manager's index (`/agent/index.json`) or, after leaving with the repository kept, the old manager's (`/repo/index.json`, repository certificate renewed 30 days before its end through `/repo/renew`) is fetched every 6 hours, checked with the installed release keys and cached; an older serial is ignored.
+- **Settings → Manager → Aggiornamenti**: version, supported until (warning 30 days before), newer releases with their security level and vulnerabilities fixed, index validity, **Controlla ora**. API `GET /api/manager/updates`, `POST /api/manager/updates/check`.
+- `setup-madmin.sh --channel stable|candidate` (`/etc/madmin/channel`, root's).
+
 ## [2.46.1] - 2026-12-13
 
 ### Fixed

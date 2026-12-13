@@ -55,6 +55,47 @@ an upload not signed by one of them is refused there too.
    is a `candidate`: install it on a test instance (Istanze > Aggiorna), then
    promote it to `stable`.
 
+## Release index
+
+The manager also distributes a **signed release index**: the list of the
+releases it offers, each with the size and sha256 of its `.release` file,
+channel (`stable` | `candidate`), security level (`none` | `high` |
+`critical`), the vulnerabilities it fixes, publication date, end of support
+(`supported_until`, 6 months by default) and `withdrawn`. Format:
+`backend/core/manager/protocol.py` (`parse_index`).
+
+Every instance checks it with its own release keys, never because of the
+server it came from. `madmin-update` checks it again as root before it
+installs a release from a repository:
+
+- the release file's size and sha256 match an entry, **before the archive
+  is opened**; withdrawn entries are refused;
+- a `candidate` only where `/etc/madmin/channel` says `candidate`
+  (`setup-madmin.sh --channel candidate`, test instances);
+- the `serial` is never lower than the last accepted one
+  (`/opt/madmin/state/index-serial`), and an expired index is not used;
+- once an index was accepted, a release from a repository without one is
+  refused. A file installed by root by hand needs no index.
+
+Ceremony, after every upload, promotion or withdrawal of a release, and
+before the current index expires (`expires`, 120 days):
+
+1. In the manager: Release → Indice firmato → **Esporta bozza**
+   (`index.draft.json`: the previous entries plus the new releases, serial
+   increased, `expires` in 120 days).
+2. Check it on the offline machine; set `security`, `fixes`,
+   `supported_until`, `withdrawn` where needed.
+3. `bash scripts/sign-index.sh index.draft.json primary.key.pem`: it checks
+   the draft with the instances' rules, shows a summary, asks the
+   passphrase and writes `index.json` + `index.json.sig`.
+4. In the manager: **Carica indice firmato** (both files). The manager
+   refuses an index not signed by one of its release keys, or with a serial
+   not higher than the current one.
+
+An instance shows the index in Settings → Manager → Aggiornamenti
+(supported until, newer releases, vulnerabilities fixed);
+`madmin-update verify-index index.json` shows what the updater thinks of one.
+
 ## What an update does
 
 `madmin-update install <file.release>` (the agent starts it after downloading
