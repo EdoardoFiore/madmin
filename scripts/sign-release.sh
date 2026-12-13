@@ -4,20 +4,21 @@
 # =================================================================
 #   bash scripts/sign-release.sh [--yes] [--index index.draft.json]
 #        [--security auto|none|high|critical] [--no-fixes]
-#        madmin-<id>.unsigned.tar <private-key.pem>
+#        madmin-<id>.unsigned.tar <private-key.pem> [<private-key.pem> ...]
 #
-# Signs manifest.json with the Ed25519 release key and writes
-# madmin-<id>.release next to the input: the file to upload to the manager.
-# The passphrase is asked once.
+# Signs manifest.json with the release keys and writes madmin-<id>.release
+# next to the input: the file to upload to the manager. Several keys (an
+# Ed25519 and an ML-DSA one: hybrid) give one signature each, in the
+# MADMIN-SIG container (sign-common.sh); each passphrase is asked once.
 #
 # --index: the draft exported by the manager (Release > Esporta bozza
 # indice). The new release is added to it (channel candidate, the size and
 # sha256 of the .release just written, supported for 6 months), issued now,
 # valid INDEX_VALIDITY_DAYS, checked with the instances' rules and signed
-# with the same key: index.json and index.json.sig are written next to the
+# with the same keys: index.json and index.json.sig are written next to the
 # .release. Upload the three files together (Release > Carica release).
-# Needs python3 and the repository checkout (backend/core/manager/protocol.py);
-# without --index only openssl and tar.
+# Needs python3, openssl (3.5 or later for ML-DSA), tar and the repository
+# checkout (backend/core/manager/protocol.py).
 #
 # Fixes: the draft lists the vulnerabilities of the MADMIN venv the manager
 # found on the instances (suggested_fixes, "Serve release MADMIN"). Those
@@ -36,33 +37,36 @@ YES="false"
 DRAFT=""
 SECURITY="auto"
 FIXES="true"
-while [ $# -gt 2 ]; do
+while [ $# -gt 0 ]; do
     case "$1" in
         --yes) YES="true" ;;
         --index) DRAFT="$2"; shift ;;
         --security) SECURITY="$2"; shift ;;
         --no-fixes) FIXES="false" ;;
-        *) echo "Unknown option: $1" >&2; exit 1 ;;
+        --*) echo "Unknown option: $1" >&2; exit 1 ;;
+        *) break ;;
     esac
     shift
 done
 IN="${1:?unsigned release (.unsigned.tar)}"
-KEY="${2:?private key (.pem)}"
+shift
+[ $# -ge 1 ] || { echo "private key(s) (.pem) missing" >&2; exit 1; }
+KEYS=("$@")
 case "$SECURITY" in auto|none|high|critical) ;; *) echo "--security: auto, none, high or critical" >&2; exit 1 ;; esac
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROTOCOL="$HERE/../backend/core/manager/protocol.py"
 WORK="$(mktemp -d)"
-trap 'unset MADMIN_SIGN_PASS; rm -rf "$WORK"' EXIT
+trap 'sign_lock 2>/dev/null; rm -rf "$WORK"' EXIT
 # shellcheck source=sign-common.sh
 . "$HERE/sign-common.sh"
 
+[ -f "$PROTOCOL" ] || { echo "Needs the repository checkout ($PROTOCOL)" >&2; exit 1; }
 NAMES="$(tar -tf "$IN" | sort | tr '\n' ' ')"
 [ "$NAMES" = "manifest.json payload.tar.gz " ] || { echo "Not an unsigned release: $NAMES" >&2; exit 1; }
 tar -xf "$IN" -C "$WORK" manifest.json
 cat "$WORK/manifest.json"
 if [ -n "$DRAFT" ]; then
     [ -f "$DRAFT" ] || { echo "Index draft not found: $DRAFT" >&2; exit 1; }
-    [ -f "$PROTOCOL" ] || { echo "--index needs the repository checkout ($PROTOCOL)" >&2; exit 1; }
     # The fixes of this release and its security level, shown before signing
     python3 -I - "$PROTOCOL" "$DRAFT" "$WORK/manifest.json" "$SECURITY" "$FIXES" "$WORK/fixes.json" <<'PY'
 import importlib.util, json, sys
@@ -162,4 +166,4 @@ PY
     echo "Signed: $OUT_DIR/index.json + index.json.sig"
 fi
 sign_lock
-echo "Key: $(sign_key_id)"
+echo "Keys: $(sign_key_id)"

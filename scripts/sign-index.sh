@@ -2,7 +2,7 @@
 # =================================================================
 #              MADMIN - Release index signing (offline machine)
 # =================================================================
-#   bash scripts/sign-index.sh [--yes] index.draft.json <private-key.pem>
+#   bash scripts/sign-index.sh [--yes] index.draft.json <private-key.pem> [<private-key.pem> ...]
 #
 # For a change of the index without a new release: a promotion to stable,
 # a withdrawal, a new end of support, or the renewal before it expires (a
@@ -25,12 +25,14 @@ umask 077
 YES="false"
 if [ "${1:-}" = "--yes" ]; then YES="true"; shift; fi
 IN="${1:?index draft (.json)}"
-KEY="${2:?private key (.pem)}"
+shift
+[ $# -ge 1 ] || { echo "private key(s) (.pem) missing" >&2; exit 1; }
+KEYS=("$@")
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROTOCOL="$HERE/../backend/core/manager/protocol.py"
 OUT_DIR="$(dirname "$IN")"
 WORK="$(mktemp -d)"
-trap 'unset MADMIN_SIGN_PASS; rm -rf "$WORK"' EXIT
+trap 'sign_lock 2>/dev/null; rm -rf "$WORK"' EXIT
 # shellcheck source=sign-common.sh
 . "$HERE/sign-common.sh"
 
@@ -81,4 +83,4 @@ chmod 644 "$OUT_DIR/index.json.part" "$OUT_DIR/index.json.sig.part"
 mv "$OUT_DIR/index.json.part" "$OUT_DIR/index.json"
 mv "$OUT_DIR/index.json.sig.part" "$OUT_DIR/index.json.sig"
 echo "Signed: $OUT_DIR/index.json + index.json.sig"
-echo "Key: $(sign_key_id)"
+echo "Keys: $(sign_key_id)"

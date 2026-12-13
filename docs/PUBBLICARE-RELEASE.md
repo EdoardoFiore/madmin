@@ -13,7 +13,7 @@ Ogni release, una volta preparate le chiavi:
 | 1 | Repository | versione, CHANGELOG, tag, CI verde |
 | 2 | Macchina di build | `build-release.sh` → `madmin-<id>.unsigned.tar` |
 | 3 | Manager | Release → Carica release → **Scarica la bozza dell'indice** |
-| 4 | Macchina offline | `sign-release.sh --index index.draft.json …` (una passphrase) → `.release`, `index.json`, `index.json.sig` |
+| 4 | Macchina offline | `sign-release.sh --index index.draft.json …` (una chiave per algoritmo) → `.release`, `index.json`, `index.json.sig` |
 | 5 | Manager | Release → **Carica release** con i tre file |
 | 6 | Manager | prova su un'istanza di test (**Aggiorna MADMIN**) |
 | 7 | Manager + offline | **Promuovi a stable** → bozza → `sign-index.sh` → carica |
@@ -42,23 +42,34 @@ passato dalla macchina offline.
 
 ## 0. Una volta sola: le chiavi di firma
 
-1. Sulla macchina offline, nel checkout:
+1. Sulla macchina offline, nel checkout (Ubuntu 26.04: per ML-DSA serve
+   OpenSSL 3.5 o successivo):
 
    ```bash
-   bash scripts/release-key.sh primary     # passphrase chiesta due volte
-   bash scripts/release-key.sh reserve     # passphrase diversa
+   bash scripts/release-key.sh primary                     # Ed25519, passphrase chiesta due volte
+   bash scripts/release-key.sh reserve                     # passphrase diversa
+   bash scripts/release-key.sh --alg ml-dsa-65 pq-primary  # post-quantum (ML-DSA-65)
+   bash scripts/release-key.sh --alg ml-dsa-65 pq-reserve
    ```
 
    Ognuno crea `<nome>.key.pem` (privata, cifrata) e `<nome>.pub.pem`
-   (pubblica) e stampa l'id della chiave (16 caratteri). La primaria va nel
-   vault aziendale, la riserva con il secondo metodo, indipendente. Mai in
-   rete, mai nel repository, mai sul manager.
+   (pubblica) e stampa l'id della chiave (16 caratteri). Le primarie vanno
+   nel vault aziendale, le riserve con il secondo metodo, indipendente. Mai
+   in rete, mai nel repository, mai sul manager.
+
+   Con chiavi dei due algoritmi la firma è **ibrida**: ogni release e ogni
+   indice portano una firma Ed25519 e una ML-DSA, e le istanze le chiedono
+   entrambe (per falsificarne una bisogna rompere entrambi gli algoritmi).
+   Si può partire con le sole Ed25519 e aggiungere le ML-DSA più avanti, con
+   una release firmata da tutte e due che porta le nuove chiavi pubbliche.
 
 2. Le chiavi pubbliche nel repository, così le istanze le installano:
 
    ```bash
    cp primary.pub.pem scripts/release-keys/primary.pem
    cp reserve.pub.pem scripts/release-keys/reserve.pem
+   cp pq-primary.pub.pem scripts/release-keys/pq-primary.pem
+   cp pq-reserve.pub.pem scripts/release-keys/pq-reserve.pem
    git add scripts/release-keys/*.pem
    git commit -m "chore(release): release signing keys"
    ```
@@ -125,12 +136,15 @@ riesporta e si rifirma).
 ```bash
 cd madmin            # checkout della stessa versione o più recente
 bash scripts/sign-release.sh --index /media/usb/index.draft.json \
-    /media/usb/madmin-<id>.unsigned.tar primary.key.pem
+    /media/usb/madmin-<id>.unsigned.tar primary.key.pem pq-primary.key.pem
 ```
 
 Mostra il manifest: controlla versione, build e `payload_sha256` con
 l'output della build, poi le **vulnerabilità corrette**, quindi conferma e
-inserisci la passphrase (una volta).
+inserisci le passphrase (una per chiave; se due chiavi hanno la stessa,
+viene chiesta una volta sola). Con le chiavi ibride si firma sempre con
+una chiave per algoritmo (la primaria Ed25519 e la primaria ML-DSA; le
+riserve solo se una primaria non è disponibile).
 
 Le vulnerabilità corrette sono calcolate dallo script: la bozza del manager
 contiene le vulnerabilità dei pacchetti Python di MADMIN trovate sulle
@@ -183,7 +197,7 @@ stable rifiutano le *candidate*.
 2. sulla macchina offline:
 
    ```bash
-   bash scripts/sign-index.sh /media/usb/index.draft.json primary.key.pem
+   bash scripts/sign-index.sh /media/usb/index.draft.json primary.key.pem pq-primary.key.pem
    ```
 
    mostra il riepilogo, chiede conferma e passphrase e scrive `index.json` e

@@ -7,17 +7,49 @@ release whose manifest is signed by a key it trusts.
 
 ## Keys (once)
 
-Two Ed25519 keys, each in a passphrase-protected file kept offline: the
-primary in the company vault, the reserve with the second, independent
-method. Never on the manager, never in CI, never in the repository.
+Recommended: **hybrid from the first release**, an Ed25519 pair and an
+ML-DSA-65 pair (FIPS 204, post-quantum), each with a primary and a reserve,
+in passphrase-protected files kept offline: the primaries in the company
+vault, the reserves with the second, independent method. Never on the
+manager, never in CI, never in the repository. ML-DSA needs OpenSSL 3.5 or
+later on the offline machine (Ubuntu 26.04).
 
 ```bash
-bash scripts/release-key.sh primary     # primary.key.pem (secret), primary.pub.pem
+bash scripts/release-key.sh primary                       # Ed25519: primary.key.pem (secret), primary.pub.pem
 bash scripts/release-key.sh reserve
+bash scripts/release-key.sh --alg ml-dsa-65 pq-primary    # ML-DSA-65
+bash scripts/release-key.sh --alg ml-dsa-65 pq-reserve
 cp primary.pub.pem scripts/release-keys/primary.pem
 cp reserve.pub.pem scripts/release-keys/reserve.pem
+cp pq-primary.pub.pem scripts/release-keys/pq-primary.pem
+cp pq-reserve.pub.pem scripts/release-keys/pq-reserve.pem
 git add scripts/release-keys/*.pem && git commit -m "chore(release): release signing keys"
 ```
+
+## Signatures
+
+`manifest.json.sig` and `index.json.sig` are either the raw signature of one
+Ed25519 key (64 bytes, the only form updaters before 2.52.0 read) or the
+`MADMIN-SIG 1` container, one `<alg> <key id> <base64>` line per key
+(`ed25519`, `ml-dsa-44|65|87`; protocol "Release signatures"). The signing
+scripts take one or more private keys and write the raw form for a single
+Ed25519 key, the container otherwise:
+
+```bash
+bash scripts/sign-release.sh --index index.draft.json madmin-<id>.unsigned.tar primary.key.pem pq-primary.key.pem
+bash scripts/sign-index.sh index.draft.json primary.key.pem pq-primary.key.pem
+```
+
+**Rule** (updater, backend, manager alike): for every algorithm the verifier
+has trusted keys of, one signature of that algorithm must verify with one
+of them. An instance trusting Ed25519 and ML-DSA keys needs both signatures
+(forging one means breaking both algorithms); the primary and the reserve
+of the same algorithm stand in for each other. An instance that trusts
+only Ed25519 keys takes a container too (it checks the Ed25519 line), so
+adding ML-DSA later is a release signed by both that carries the ML-DSA
+public keys. Instances must run 2.52.0 or later before the first release
+signed with the container (installs from a checkout of 2.52.0 or later
+are).
 
 The keys in `scripts/release-keys/` are installed with every release
 (`/opt/madmin/updater/keys/`); a release is verified with the keys of the
