@@ -1500,7 +1500,16 @@
         "banner": {
             "active": "Manager support allowed ({kinds}) until {at}.",
             "license": "License not renewed by the manager ({features}): it ends on {at}",
-            "licenseHint": "Once it ends the module is not loaded at the next start. Check the link with the manager."
+            "licenseHint": "Once it ends the module is not loaded at the next start. Check the link with the manager.",
+            "planned": {
+                "security": "Security update: MADMIN {version} will be installed on {at}.",
+                "eol": "End of support: MADMIN {version} will be installed on {at}."
+            },
+            "plannedHint": "MADMIN restarts during the update: the panel is not reachable for a few minutes.",
+            "details": "Details",
+            "eol": "Support for MADMIN {version} ends on {date}.",
+            "eolPast": "Support for MADMIN {version} ended on {date}.",
+            "eolHint": "From {at} the newest version is installed automatically. It can be postponed once from Settings."
         },
         "consent": {
             "title": "Allow support",
@@ -1602,7 +1611,49 @@
             },
             "check": "Check now",
             "checked": "Release index checked",
-            "checkedAt": "last check {at}"
+            "checkedAt": "last check {at}",
+            "noSource": "No release repository: update by uploading a signed .release file.",
+            "install": "Install",
+            "installTitle": "Install update",
+            "installMessage": "Install MADMIN {version} from the repository now? MADMIN restarts during the update; if it does not come back properly the updater returns to the current version.",
+            "job": {
+                "queued": "Preparing the update to {release}…",
+                "download": "Downloading {release}…",
+                "verify": "Checking {release}…",
+                "started": "Update to {release} started: MADMIN will restart shortly.",
+                "error": "Update to {release} not started: {error}"
+            },
+            "upload": {
+                "button": "Upload .release",
+                "hint": "Update from a signed .release file (also without a repository)",
+                "title": "Update from file",
+                "message": "Upload and install {name} ({size})? Signature, version and operating system are checked before installing. MADMIN restarts during the update.",
+                "confirm": "Upload and install",
+                "progress": "Uploading… {pct}%",
+                "checking": "Checking the file…"
+            },
+            "auto": {
+                "title": "Automatic updates",
+                "hint": "Security releases install themselves at night, at the time of the operating system updates, in rings: ring 0 the first night, the others on the following days. At the end of support the newest release is installed.",
+                "ring": "ring {ring}",
+                "none": "No automatic update planned.",
+                "planned": {
+                    "security": "MADMIN {version} (security) will be installed on {at}",
+                    "eol": "MADMIN {version} (end of support) will be installed on {at}"
+                },
+                "last": "Last automatic update: {release}, {at}: {result}",
+                "result": {
+                    "started": "in progress",
+                    "ok": "completed",
+                    "rolled_back": "rolled back (previous version restored)",
+                    "failed": "failed"
+                },
+                "eol": "Mandatory end-of-support update from {at}.",
+                "postponedBy": "(postponed by {user})",
+                "postpone": "Postpone {days} days",
+                "postponeTitle": "Postpone the end-of-support update",
+                "postponeMessage": "The mandatory end-of-support update is postponed by {days} days. It can be postponed only once for this version."
+            }
         }
     }
 }

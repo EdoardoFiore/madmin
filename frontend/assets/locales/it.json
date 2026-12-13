@@ -1500,7 +1500,16 @@
         "banner": {
             "active": "Assistenza del manager consentita ({kinds}) fino al {at}.",
             "license": "Licenza non rinnovata dal manager ({features}): scade il {at}",
-            "licenseHint": "Dopo la scadenza il modulo non si carica al riavvio. Verificare il collegamento col manager."
+            "licenseHint": "Dopo la scadenza il modulo non si carica al riavvio. Verificare il collegamento col manager.",
+            "planned": {
+                "security": "Aggiornamento di sicurezza: MADMIN {version} verrà installata il {at}.",
+                "eol": "Fine supporto: MADMIN {version} verrà installata il {at}."
+            },
+            "plannedHint": "MADMIN si riavvia durante l'aggiornamento: il pannello non è raggiungibile per qualche minuto.",
+            "details": "Dettagli",
+            "eol": "Il supporto di MADMIN {version} termina il {date}.",
+            "eolPast": "Il supporto di MADMIN {version} è terminato il {date}.",
+            "eolHint": "Dal {at} viene installata automaticamente la versione più recente. Si può rinviare una volta da Impostazioni."
         },
         "consent": {
             "title": "Consenti l'assistenza",
@@ -1602,7 +1611,49 @@
             },
             "check": "Controlla ora",
             "checked": "Indice delle release controllato",
-            "checkedAt": "ultimo controllo {at}"
+            "checkedAt": "ultimo controllo {at}",
+            "noSource": "Nessun repository delle release: aggiornare caricando un file .release firmato.",
+            "install": "Installa",
+            "installTitle": "Installa aggiornamento",
+            "installMessage": "Installare ora MADMIN {version} dal repository? MADMIN si riavvia durante l'aggiornamento; se non riparte correttamente l'updater torna alla versione attuale.",
+            "job": {
+                "queued": "Aggiornamento a {release} in preparazione…",
+                "download": "Download di {release}…",
+                "verify": "Verifica di {release}…",
+                "started": "Aggiornamento a {release} avviato: MADMIN si riavvierà a breve.",
+                "error": "Aggiornamento a {release} non avviato: {error}"
+            },
+            "upload": {
+                "button": "Carica .release",
+                "hint": "Aggiorna da un file .release firmato (anche senza repository)",
+                "title": "Aggiorna da file",
+                "message": "Caricare e installare {name} ({size})? La firma, la versione e il sistema operativo vengono verificati prima dell'installazione. MADMIN si riavvia durante l'aggiornamento.",
+                "confirm": "Carica e installa",
+                "progress": "Caricamento… {pct}%",
+                "checking": "Verifica del file…"
+            },
+            "auto": {
+                "title": "Aggiornamenti automatici",
+                "hint": "Le release di sicurezza si installano da sole di notte, all'ora degli aggiornamenti del sistema operativo, a turni: il turno 0 la prima notte, gli altri nei giorni successivi. Alla fine del supporto si installa la release più recente.",
+                "ring": "turno {ring}",
+                "none": "Nessun aggiornamento automatico pianificato.",
+                "planned": {
+                    "security": "MADMIN {version} (sicurezza) verrà installata il {at}",
+                    "eol": "MADMIN {version} (fine supporto) verrà installata il {at}"
+                },
+                "last": "Ultimo aggiornamento automatico: {release}, {at}: {result}",
+                "result": {
+                    "started": "in corso",
+                    "ok": "completato",
+                    "rolled_back": "annullato (ripristinata la versione precedente)",
+                    "failed": "non riuscito"
+                },
+                "eol": "Aggiornamento obbligatorio per fine supporto dal {at}.",
+                "postponedBy": "(rinviato da {user})",
+                "postpone": "Rinvia di {days} giorni",
+                "postponeTitle": "Rinvia l'aggiornamento di fine supporto",
+                "postponeMessage": "L'aggiornamento obbligatorio di fine supporto viene rinviato di {days} giorni. Si può rinviare una sola volta per questa versione."
+            }
         }
     }
 }

@@ -7,13 +7,15 @@
  * the support access the customer allows: the consent (1-24 hours), the
  * standing "sempre consentita", an operator's request, the access open now.
  * After leaving with the repository kept: which manager, and dropping it.
- * Updates (with a repository): the signed release index as it concerns this
- * installation (supported until, newer releases, what they fix).
+ * Updates: the signed release index as it concerns this installation
+ * (supported until, newer releases, what they fix), the automatic update
+ * planned (security, end of support: postponed once), installing a newer
+ * release now, uploading a signed .release (also without a repository).
  * Backup section: the archives the manager keeps for this instance, listed
  * like the other repositories; the restore happens here (the manager never
  * restores).
  */
-import { apiGet, apiPost, apiPut } from '../api.js';
+import { _extractDetail, apiDelete, apiFetch, apiGet, apiPost, apiPut } from '../api.js';
 import { getUser } from '../app.js';
 import { t } from '../i18n.js';
 import {
@@ -192,9 +194,9 @@ let updatesShown = false;
 function drawUpdatesVisibility(s) {
     const el = document.getElementById('mgr-updates');
     if (!el) return;
-    const has = s.enrolled || !!s.repo;
-    el.classList.toggle('d-none', !has);
-    if (has && !updatesShown) {
+    // shown to every instance: without a repository, the upload of a .release
+    el.classList.remove('d-none');
+    if (!updatesShown) {
         updatesShown = true;
         loadUpdates();
     }
@@ -209,6 +211,56 @@ const SECURITY_BADGE = { high: 'bg-orange-lt', critical: 'bg-red-lt' };
 function securityBadge(level) {
     if (!SECURITY_BADGE[level]) return '';
     return `<span class="badge ${SECURITY_BADGE[level]} ms-1">${escapeHtml(t(`manager.updates.security.${level}`))}</span>`;
+}
+
+const REASON_ICON = { security: 'ti-shield-check', eol: 'ti-calendar-exclamation' };
+
+function autoHtml(u) {
+    const a = u.auto;
+    if (!a?.enabled) return '';
+    const lines = [];
+    if (a.planned) {
+        lines.push(`<i class="ti ${REASON_ICON[a.planned.reason] || 'ti-download'} me-1"></i>${escapeHtml(t(`manager.updates.auto.planned.${a.planned.reason}`, {
+            version: a.planned.version, at: formatDate(a.planned.at) }))}`);
+    } else {
+        lines.push(`<span class="text-secondary">${escapeHtml(t('manager.updates.auto.none'))}</span>`);
+    }
+    if (a.last) {
+        const cls = a.last.result === 'ok' ? 'text-success' : a.last.result === 'started' ? 'text-secondary' : 'text-danger';
+        lines.push(`<span class="${cls}">${escapeHtml(t('manager.updates.auto.last', {
+            release: a.last.release_id, at: formatDate(new Date(a.last.at * 1000).toISOString()),
+            result: t(`manager.updates.auto.result.${a.last.result}`) }))}</span>`);
+    }
+    const e = a.eol;
+    if (e) {
+        let line = escapeHtml(t('manager.updates.auto.eol', { at: day(e.forced_at) }));
+        if (e.postponed) line += ` <span class="text-secondary">${escapeHtml(t('manager.updates.auto.postponedBy', { user: e.postponed.by }))}</span>`;
+        if (e.can_postpone) {
+            line += ` <button class="btn btn-sm btn-ghost-warning py-0 px-1" ${actionAttrs('mgrEolPostpone')}>
+                ${escapeHtml(t('manager.updates.auto.postpone', { days: 14 }))}</button>`;
+        }
+        lines.push(line);
+    }
+    return `
+        <div class="small fw-bold text-uppercase text-secondary mt-3 mb-1">${escapeHtml(t('manager.updates.auto.title'))}
+            <span class="text-secondary fw-normal text-lowercase ms-1" title="${escapeHtml(t('manager.updates.auto.hint'))}">
+                ${escapeHtml(t('manager.updates.auto.ring', { ring: a.ring }))} <i class="ti ti-info-circle"></i></span></div>
+        <div class="small">${lines.map(l => `<div class="mb-1">${l}</div>`).join('')}</div>`;
+}
+
+const JOB_ACTIVE = new Set(['queued', 'download', 'verify']);
+
+function jobHtml(u) {
+    const j = u.local;
+    if (!j) return '';
+    if (j.step === 'error') {
+        return `<div class="small text-danger mt-2"><i class="ti ti-alert-triangle me-1"></i>${escapeHtml(t('manager.updates.job.error', { release: j.release_id, error: j.error || '' }))}</div>`;
+    }
+    if (j.step === 'started') {
+        return `<div class="small text-success mt-2"><i class="ti ti-player-play me-1"></i>${escapeHtml(t('manager.updates.job.started', { release: j.release_id }))}</div>`;
+    }
+    const pct = j.step === 'download' && j.pct != null ? ` ${j.pct}%` : '';
+    return `<div class="small text-secondary mt-2"><span class="spinner-border spinner-border-sm me-1"></span>${escapeHtml(t(`manager.updates.job.${j.step}`, { release: j.release_id }))}${pct}</div>`;
 }
 
 function updatesHtml(u) {
@@ -232,31 +284,52 @@ function updatesHtml(u) {
     }
     if (u.checked_at) notes.push(escapeHtml(t('manager.updates.checkedAt', { at: formatDate(u.checked_at) })));
     const alerts = [];
-    if (u.index?.expired) alerts.push(`<div class="text-danger">${escapeHtml(t('manager.updates.indexExpired', { expires: formatDate(u.index.expires) }))}</div>`);
-    if (!u.index) alerts.push(`<div class="text-secondary">${escapeHtml(t('manager.updates.noIndex'))}</div>`);
+    if (!u.source) alerts.push(`<div class="text-secondary">${escapeHtml(t('manager.updates.noSource'))}</div>`);
+    else if (u.index?.expired) alerts.push(`<div class="text-danger">${escapeHtml(t('manager.updates.indexExpired', { expires: formatDate(u.index.expires) }))}</div>`);
+    else if (!u.index) alerts.push(`<div class="text-secondary">${escapeHtml(t('manager.updates.noIndex'))}</div>`);
     if (u.error) alerts.push(`<div class="text-danger">${escapeHtml(u.error)}</div>`);
+    const busy = u.local && JOB_ACTIVE.has(u.local.step);
+    const canInstall = !!u.source && !!u.index && !u.index.expired && !busy;
     const newer = u.index ? (u.newer.length ? `
-        <div class="small fw-bold text-uppercase text-secondary mt-2 mb-1">${escapeHtml(t('manager.updates.newer'))}${securityBadge(u.security)}</div>
+        <div class="small fw-bold text-uppercase text-secondary mt-3 mb-1">${escapeHtml(t('manager.updates.newer'))}${securityBadge(u.security)}</div>
         <ul class="list-unstyled small mb-0">
-            ${u.newer.map(r => `<li><code>${escapeHtml(r.version)}</code>
-                ${r.channel === 'candidate' ? `<span class="badge bg-purple-lt ms-1">${escapeHtml(t('manager.updates.candidate'))}</span>` : ''}
+            ${u.newer.map(r => `<li class="d-flex flex-wrap align-items-center gap-1 mb-1"><code>${escapeHtml(r.version)}</code>
+                ${r.channel === 'candidate' ? `<span class="badge bg-purple-lt">${escapeHtml(t('manager.updates.candidate'))}</span>` : ''}
                 ${securityBadge(r.security)}
-                <span class="text-secondary ms-1">${escapeHtml(day(r.published_at))}</span>
-                ${r.fixes.length ? `<span class="text-secondary ms-1" title="${escapeHtml(r.fixes.map(f => `${f.id} (${f.component})`).join(', '))}">· ${escapeHtml(t('manager.updates.fixes', { count: r.fixes.length }))}</span>` : ''}
+                <span class="text-secondary">${escapeHtml(day(r.published_at))}</span>
+                ${r.fixes.length ? `<span class="text-secondary" title="${escapeHtml(r.fixes.map(f => `${f.id} (${f.component})`).join(', '))}">· ${escapeHtml(t('manager.updates.fixes', { count: r.fixes.length }))}</span>` : ''}
+                ${canInstall ? `<button class="btn btn-sm btn-ghost-primary py-0 px-1 ms-auto" ${actionAttrs('mgrUpdateInstall', r.release_id, r.version)}>
+                    <i class="ti ti-download me-1"></i>${escapeHtml(t('manager.updates.install'))}</button>` : ''}
             </li>`).join('')}
         </ul>` : `<div class="small text-secondary mt-2">${escapeHtml(t('manager.updates.upToDate'))}</div>`) : '';
     return `
-        <div class="d-flex align-items-center mb-2">
+        <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
             <div class="small fw-bold text-uppercase text-secondary flex-fill">${escapeHtml(t('manager.updates.title'))}</div>
-            <button class="btn btn-sm btn-outline-secondary" ${actionAttrs('mgrUpdatesCheck')}>
-                <i class="ti ti-refresh me-1"></i>${escapeHtml(t('manager.updates.check'))}</button>
+            <button class="btn btn-sm btn-outline-secondary" ${actionAttrs('mgrUpdateUpload')} ${busy ? 'disabled' : ''}
+                    title="${escapeHtml(t('manager.updates.upload.hint'))}">
+                <i class="ti ti-upload me-1"></i>${escapeHtml(t('manager.updates.upload.button'))}</button>
+            ${u.source ? `<button class="btn btn-sm btn-outline-secondary" ${actionAttrs('mgrUpdatesCheck')}>
+                <i class="ti ti-refresh me-1"></i>${escapeHtml(t('manager.updates.check'))}</button>` : ''}
         </div>
         <div class="small">
             ${rows.map(([k, v]) => `<div class="d-flex align-items-center gap-2 mb-1"><span class="text-secondary text-nowrap" style="min-width: 6.5rem">${escapeHtml(k)}</span><span class="text-break">${v}</span></div>`).join('')}
             ${alerts.join('')}
             <div class="text-secondary mt-1">${notes.join(' · ')}</div>
         </div>
+        ${jobHtml(u)}
+        ${autoHtml(u)}
         ${newer}`;
+}
+
+let jobTimer = null;
+
+function drawUpdates(u) {
+    const el = document.getElementById('mgr-updates');
+    if (!el) return;
+    el.innerHTML = updatesHtml(u);
+    clearTimeout(jobTimer);
+    // follow an update started here until the updater runs (MADMIN restarts)
+    if (u.local && JOB_ACTIVE.has(u.local.step)) jobTimer = setTimeout(() => loadUpdates(), 2000);
 }
 
 async function loadUpdates(check = false) {
@@ -264,11 +337,95 @@ async function loadUpdates(check = false) {
     if (!el) return;
     try {
         const u = check ? await apiPost('/manager/updates/check', {}) : await apiGet('/manager/updates');
-        el.innerHTML = updatesHtml(u);
+        drawUpdates(u);
         if (check) showToast(t('manager.updates.checked'), 'success');
     } catch (e) {
         if (check) showToast(e.message, 'error', 8000);
         else el.innerHTML = `<div class="small text-danger">${escapeHtml(e.message)}</div>`;
+    }
+}
+
+async function installRelease(releaseId, version) {
+    const creds = await reauthDialog({
+        title: t('manager.updates.installTitle'),
+        message: t('manager.updates.installMessage', { version }),
+        confirmText: t('manager.updates.install'),
+        confirmClass: 'btn-primary',
+        otp: userHasOtp(),
+    });
+    if (!creds) return;
+    try {
+        drawUpdates(await apiPost('/manager/updates/install', { release_id: releaseId, ...creds }));
+    } catch (e) {
+        showToast(e.message, 'error', 10000);
+    }
+}
+
+async function postponeEol() {
+    const creds = await reauthDialog({
+        title: t('manager.updates.auto.postponeTitle'),
+        message: t('manager.updates.auto.postponeMessage', { days: 14 }),
+        confirmText: t('manager.updates.auto.postpone', { days: 14 }),
+        confirmClass: 'btn-warning',
+        otp: userHasOtp(),
+    });
+    if (!creds) return;
+    try {
+        drawUpdates(await apiPost('/manager/updates/postpone', creds));
+        await refreshManagerStatus();
+    } catch (e) {
+        showToast(e.message, 'error', 10000);
+    }
+}
+
+function pickFile() {
+    return new Promise((resolve) => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.release';
+        input.addEventListener('change', () => resolve(input.files[0] || null), { once: true });
+        input.click();
+    });
+}
+
+async function uploadRelease() {
+    const file = await pickFile();
+    if (!file) return;
+    const creds = await reauthDialog({
+        title: t('manager.updates.upload.title'),
+        message: t('manager.updates.upload.message', { name: file.name, size: formatBytes(file.size) }),
+        confirmText: t('manager.updates.upload.confirm'),
+        confirmClass: 'btn-primary',
+        otp: userHasOtp(),
+    });
+    if (!creds) return;
+    const el = document.getElementById('mgr-updates');
+    let up;
+    try {
+        up = await apiPost('/manager/updates/upload', { size: file.size, ...creds });
+    } catch (e) {
+        showToast(e.message, 'error', 10000);
+        return;
+    }
+    const base = `/manager/updates/upload/${encodeURIComponent(up.upload_id)}`;
+    const progress = document.createElement('div');
+    progress.className = 'small text-secondary mt-2';
+    el?.appendChild(progress);
+    try {
+        for (let offset = 0; offset < file.size; offset += up.chunk) {
+            progress.textContent = t('manager.updates.upload.progress', { pct: Math.floor(offset * 100 / file.size) });
+            const form = new FormData();
+            form.append('offset', String(offset));
+            form.append('chunk', file.slice(offset, offset + up.chunk), 'chunk');
+            const r = await apiFetch(base, { method: 'PUT', body: form });
+            if (!r.ok) throw new Error(_extractDetail(await r.json().catch(() => ({ detail: `HTTP ${r.status}` }))));
+        }
+        progress.textContent = t('manager.updates.upload.checking');
+        drawUpdates(await apiPost(`${base}/install`, {}));
+    } catch (e) {
+        progress.remove();
+        apiDelete(base).catch(() => {});
+        showToast(e.message, 'error', 10000);
     }
 }
 
@@ -481,6 +638,9 @@ registerActions({
     mgrRestore: (id, createdAt) => restore(id, createdAt),
     mgrBackupsReload: () => loadBackups(),
     mgrUpdatesCheck: () => loadUpdates(true),
+    mgrUpdateInstall: (id, version) => installRelease(id, version),
+    mgrUpdateUpload: () => uploadRelease(),
+    mgrEolPostpone: () => postponeEol(),
 });
 
 /** After the settings page is in the DOM: draw both parts and follow the status. */

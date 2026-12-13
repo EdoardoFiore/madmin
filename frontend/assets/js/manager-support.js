@@ -12,7 +12,7 @@
  */
 import { apiGet, apiPost } from './api.js';
 import { t } from './i18n.js';
-import { actionAttrs, escapeHtml, reauthDialog, registerActions, showToast } from './utils.js';
+import { actionAttrs, escapeHtml, formatDate, reauthDialog, registerActions, showToast } from './utils.js';
 
 const POLL = 60 * 1000;
 const LICENSE_WARN_DAYS = 7;
@@ -140,6 +140,9 @@ export function userHasOtp() {
     return otp;
 }
 
+// A date (YYYY-MM-DD or ISO) as a day
+const dayOf = v => new Date(/^\d{4}-\d\d-\d\d$/.test(v) ? `${v}T00:00:00Z` : v).toLocaleDateString([], { dateStyle: 'medium' });
+
 function render() {
     if (!el) return;
     const sup = state?.support;
@@ -194,6 +197,36 @@ function render() {
                     <strong>${escapeHtml(t('manager.banner.license', { features: soon.map(([f]) => f).join(', '), at: timeOf(soon[0][1]) }))}</strong>
                     <div class="small opacity-75">${escapeHtml(t('manager.banner.licenseHint'))}</div>
                 </div>
+            </div>
+        </div>`);
+    }
+    // Automatic updates: the one planned within a day and a half (MADMIN
+    // restarts), the end of support of this release
+    const au = state?.autoupdate;
+    if (au?.planned) {
+        blocks.push(`
+        <div class="alert alert-info alert-important m-0 rounded-0 border-0 py-2" role="status">
+            <div class="container-xl d-flex flex-wrap align-items-center gap-2">
+                <i class="ti ti-download fs-2"></i>
+                <div class="flex-fill">
+                    <strong>${escapeHtml(t(`manager.banner.planned.${au.planned.reason}`, { version: au.planned.version, at: formatDate(au.planned.at) }))}</strong>
+                    <div class="small opacity-75">${escapeHtml(t('manager.banner.plannedHint'))}</div>
+                </div>
+                <a class="btn btn-sm btn-light" href="#settings/system">${escapeHtml(t('manager.banner.details'))}</a>
+            </div>
+        </div>`);
+    }
+    if (au?.eol) {
+        const past = new Date(au.eol.supported_until) < new Date();
+        blocks.push(`
+        <div class="alert alert-warning alert-important m-0 rounded-0 border-0 py-2" role="status">
+            <div class="container-xl d-flex flex-wrap align-items-center gap-2">
+                <i class="ti ti-calendar-exclamation fs-2"></i>
+                <div class="flex-fill">
+                    <strong>${escapeHtml(t(past ? 'manager.banner.eolPast' : 'manager.banner.eol', { version: au.eol.version, date: dayOf(au.eol.supported_until) }))}</strong>
+                    <div class="small opacity-75">${escapeHtml(t('manager.banner.eolHint', { at: dayOf(au.eol.forced_at) }))}</div>
+                </div>
+                <a class="btn btn-sm btn-light" href="#settings/system">${escapeHtml(t('manager.banner.details'))}</a>
             </div>
         </div>`);
     }
