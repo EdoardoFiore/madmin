@@ -8,6 +8,12 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.45.0] - 2026-12-13
+
+### Changed
+- The manager is no longer a page of its own (menu Manager removed). In **Settings**, a compact card **Manager** above Gestione sistema shows the link (manager, instance id, last report, state) and the support access: request, consent, access open now, «sempre consentita» as two switches. The backups kept by the manager are in the **Backup** card, as a repository next to the local and remote ones, with **Ripristina**.
+- Consenting to support asks for a reason (optional), prefilled with the operator's request. It is sent to the manager with the consent (`state.support.consent.reason`): the operator opening access under it does not have to give one again (MADMIN Manager 1.15.0).
+
 ## [2.44.2] - 2026-12-12
 
 ### Fixed
