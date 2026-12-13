@@ -4,7 +4,10 @@ repository's signed index this instance installs by itself.
 
 Only with a repository (managed, presence, disconnected: updates.source())
 and a valid index; only what the index lists, not withdrawn, newer than the
-installed release and of an allowed channel (updates.channel()):
+installed release and of an allowed channel (updates.channel()). A
+standalone instance with a custom repository decides itself: security
+releases only with check "security_auto", never the end of support (a banner
+only), no ring or hold from a manager:
 
 - security: the newest release with security != none, in the first night
   window on or after its published_at + ring days;
@@ -104,7 +107,15 @@ def instance_key() -> str:
     if identity is not None:
         return identity.instance_id
     repo = ident.load_repo()
-    return (repo or {}).get("instance_id") or "standalone"
+    if (repo or {}).get("instance_id"):
+        return repo["instance_id"]
+    # standalone: no instance id; the machine's, so instances do not share a ring
+    try:
+        with open("/etc/machine-id") as f:
+            machine = f.read().strip()
+    except OSError:
+        machine = ""
+    return f"standalone-{hashlib.sha256(machine.encode()).hexdigest()[:16]}" if machine else "standalone"
 
 
 def ring(sent: Optional[dict] = None) -> int:
@@ -173,13 +184,18 @@ def eol_date(entry: dict, postponed: Optional[dict]) -> datetime:
 def plan(index: Optional[dict], data: Optional[dict] = None, now: Optional[float] = None,
          window=None, sent: Optional[dict] = None) -> Optional[dict]:
     """{release_id, version, sha256, reason, at (ISO)} or None."""
-    if index is None or updates.source() is None:
+    src = updates.source()
+    if index is None or src is None:
+        return None
+    forced = updates.forced(src)
+    if not forced and src.get("check") != "security_auto":
         return None
     now = time.time() if now is None else now
     if protocol.index_expired(index, now):
         return None
     data = _load() if data is None else data
-    sent = rollout() if sent is None else sent
+    # a standalone follows no manager (an old rollout.json is ignored)
+    sent = {} if not forced else rollout() if sent is None else sent
     mine_id = build_info().get("release_id") or ""
     mine = updates._vkey(MADMIN_VERSION)
     allowed = ("stable", "candidate") if updates.channel() == "candidate" else ("stable",)
@@ -203,12 +219,12 @@ def plan(index: Optional[dict], data: Optional[dict] = None, now: Optional[float
         e = security[0]
         earliest = datetime.fromtimestamp(protocol.iso_time(e["published_at"]), timezone.utc) + timedelta(days=days)
         plans.append((_when(earliest, now_dt, e["release_id"], window), 0, "security", e))
-    current = protocol.index_entry(index, mine_id)
+    current = protocol.index_entry(index, mine_id) if forced else None
     if current is not None:
-        forced = eol_date(current, policy.eol_postponement(mine_id))
-        if forced <= now_dt + timedelta(days=1):
+        due = eol_date(current, policy.eol_postponement(mine_id))
+        if due <= now_dt + timedelta(days=1):
             e = newer[0]
-            plans.append((_when(forced + timedelta(days=days), now_dt, e["release_id"], window), 1, "eol", e))
+            plans.append((_when(due + timedelta(days=days), now_dt, e["release_id"], window), 1, "eol", e))
     if not plans:
         return None
     at, _, reason, e = min(plans, key=lambda p: (p[0], p[1]))
@@ -219,43 +235,67 @@ def plan(index: Optional[dict], data: Optional[dict] = None, now: Optional[float
 # --- What the instance and the manager are shown ---
 
 def eol_info(index: Optional[dict]) -> Optional[dict]:
-    """{supported_until, forced_at, postponed, can_postpone} of the installed release."""
+    """{supported_until, forced_at, postponed, can_postpone} of the installed
+    release; forced_at None on a standalone instance (never forced)."""
     if index is None:
         return None
     mine_id = build_info().get("release_id") or ""
     current = protocol.index_entry(index, mine_id)
     if current is None:
         return None
-    postponed = policy.eol_postponement(mine_id)
+    forced = updates.forced()
+    postponed = policy.eol_postponement(mine_id) if forced else None
     warn_from = protocol.iso_time(current["supported_until"]) - protocol.EOL_WARN_DAYS * DAY
     return {"supported_until": current["supported_until"],
-            "forced_at": eol_date(current, postponed).isoformat(), "postponed": postponed,
-            "can_postpone": postponed is None and updates.source() is not None and time.time() >= warn_from}
+            "forced_at": eol_date(current, postponed).isoformat() if forced else None, "postponed": postponed,
+            "can_postpone": forced and postponed is None and time.time() >= warn_from}
 
 
 def status() -> dict:
     """GET /api/manager/updates: what is planned, what happened, the ring."""
     data = _load()
     index = updates.cached()
-    return {"planned": data.get("planned"), "last": data.get("last"), "ring": ring(),
-            "held": rollout().get("hold") or [], "eol": eol_info(index), "enabled": updates.source() is not None}
+    src = updates.source()
+    forced = updates.forced(src)
+    check = None if src is None or forced else src.get("check")
+    return {"planned": data.get("planned"), "last": data.get("last"), "ring": ring({} if not forced else None),
+            "held": (rollout().get("hold") or []) if forced else [], "eol": eol_info(index),
+            "enabled": forced or check == "security_auto", "check": check}
 
 
 BANNER_BEFORE = 36 * 3600
 
 
+def _available(index: Optional[dict]) -> Optional[dict]:
+    """The newest security release a standalone with check "notify" may install."""
+    if index is None or protocol.index_expired(index):
+        return None
+    for e in updates.summary(index)["newer"]:
+        if e["security"] != "none":
+            return {"version": e["version"], "security": e["security"]}
+    return None
+
+
 def banner() -> dict:
     """What every page shows: the automatic update planned within
-    BANNER_BEFORE, the end of support from EOL_WARN_DAYS before it."""
+    BANNER_BEFORE, the end of support from EOL_WARN_DAYS before it; on a
+    standalone instance its custom repository (always: the customer must see
+    where releases come from) and, with check "notify", a security release
+    to install."""
     now = time.time()
     planned = _load().get("planned")
     if planned and protocol.iso_time(planned["at"]) - now > BANNER_BEFORE:
         planned = None
-    eol = eol_info(updates.cached())
+    index = updates.cached()
+    eol = eol_info(index)
     if eol and protocol.iso_time(eol["supported_until"]) - protocol.EOL_WARN_DAYS * DAY > now:
         eol = None
-    return {"planned": {k: planned[k] for k in ("version", "reason", "at")} if planned else None,
-            "eol": {"version": MADMIN_VERSION, **eol} if eol else None}
+    src = updates.source()
+    custom = src if src is not None and src["kind"] == "custom" else None
+    return {"planned": {k: planned[k] for k in ("version", "reason", "at")} if planned and src else None,
+            "eol": {"version": MADMIN_VERSION, **eol} if eol else None,
+            "repository": {"url": custom["url"], "check": custom["check"]} if custom else None,
+            "available": _available(index) if custom and custom["check"] == "notify" else None}
 
 
 def report_state() -> dict:
@@ -274,6 +314,8 @@ def postpone(by: str) -> dict:
     current = protocol.index_entry(index, mine_id) if index else None
     if current is None:
         raise ValueError("la release installata non è nell'indice delle release")
+    if not updates.forced():
+        raise ValueError("su un'istanza indipendente l'aggiornamento di fine supporto non è mai automatico")
     info = eol_info(index)
     if info["postponed"] is not None:
         raise ValueError("l'aggiornamento di fine supporto è già stato rinviato una volta")

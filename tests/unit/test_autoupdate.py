@@ -168,6 +168,50 @@ def test_postpone_only_near_the_end(monkeypatch):
         autoupdate.postpone("ann")
 
 
+# --- Standalone instance, custom repository ---
+
+def custom(check):
+    return {"kind": "custom", "url": "https://repo.example/repo", "ssl": lambda: None, "check": check}
+
+
+def test_standalone_installs_security_only_when_chosen(monkeypatch):
+    idx = index(CURRENT, entry("2.48.0+bbb", security="high", published=-10))
+    for check in ("off", "notify"):
+        monkeypatch.setattr(updates, "source", lambda c=check: custom(c))
+        assert plan(idx) is None
+    monkeypatch.setattr(updates, "source", lambda: custom("security_auto"))
+    # no manager: a ring or hold from an old rollout is not followed
+    p = plan(idx, sent={"ring": 0, "hold": ["2.48.0+bbb"]})
+    assert p["release_id"] == "2.48.0+bbb" and p["reason"] == "security"
+    # the end of support is never forced
+    old = entry("2.47.0+aaa", published=-200, supported=-60)
+    assert plan(index(old, entry("2.49.0+ccc", published=-10))) is None
+
+
+def test_standalone_end_of_support_is_a_banner(monkeypatch):
+    monkeypatch.setattr(updates, "source", lambda: custom("notify"))
+    monkeypatch.setattr(autoupdate.time, "time", lambda: T)
+    monkeypatch.setattr(updates, "build_info", lambda: {"layout": 1, "release_id": "2.47.0+aaa"})
+    monkeypatch.setattr(updates, "MADMIN_VERSION", "2.47.0")
+    idx = index(entry("2.47.0+aaa", published=-200, supported=-5),
+                entry("2.48.0+bbb", security="critical", published=-2))
+    monkeypatch.setattr(updates, "cached", lambda: idx)
+    info = autoupdate.eol_info(idx)
+    assert info["forced_at"] is None and not info["can_postpone"]
+    with pytest.raises(ValueError):
+        autoupdate.postpone("ann")
+    b = autoupdate.banner()
+    assert b["eol"]["forced_at"] is None and b["planned"] is None
+    assert b["repository"] == {"url": "https://repo.example/repo", "check": "notify"}
+    assert b["available"] == {"version": "2.48.0", "security": "critical"}
+    st = autoupdate.status()
+    assert st["check"] == "notify" and not st["enabled"] and st["held"] == []
+    # with a manager: no repository banner, nothing "available" (installed by itself)
+    monkeypatch.setattr(updates, "source", lambda: SRC)
+    b = autoupdate.banner()
+    assert b["repository"] is None and b["available"] is None and b["eol"]["forced_at"]
+
+
 # --- Execution ---
 
 def test_tick_installs_once_and_follows(monkeypatch):

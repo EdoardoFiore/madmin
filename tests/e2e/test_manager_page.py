@@ -96,7 +96,9 @@ def _put_chunk(token, upload_id, offset, data: bytes):
 
 def test_updates_without_a_repository(token):
     status, out = request("GET", "/api/manager", token=token)
-    assert status == 200 and out["autoupdate"] == {"planned": None, "eol": None}, out
+    assert status == 200 and out["autoupdate"] == {"planned": None, "eol": None, "repository": None,
+                                                    "available": None}, out
+    assert out["custom_repo"] is None
     status, out = request("GET", "/api/manager/updates", token=token)
     assert status == 200, out
     assert out["source"] is None and out["auto"]["enabled"] is False and out["local"] is None
@@ -108,6 +110,24 @@ def test_updates_without_a_repository(token):
                         token=token)
     assert status == 422
     status, out = request("POST", "/api/manager/updates/postpone", {"password": PASSWORD}, token=token)
+    assert status == 409, out
+
+
+def test_custom_repository_is_tried_before_it_is_saved(token):
+    """A standalone instance chooses its repository: https only, reachable,
+    with an index signed by a trusted key; nothing kept otherwise."""
+    body = {"url": "http://repo.example/repo", "check": "notify", "password": PASSWORD}
+    status, out = request("PUT", "/api/manager/repository", body, token=token)
+    assert status == 400 and "https" in out["detail"], out
+    status, _ = request("PUT", "/api/manager/repository", {**body, "check": "always"}, token=token)
+    assert status == 422
+    status, out = request("PUT", "/api/manager/repository",
+                          {**body, "url": "https://127.0.0.1:1/repo", "ca_pem": "not a certificate"}, token=token)
+    assert status == 400 and "CA" in out["detail"], out
+    status, out = request("PUT", "/api/manager/repository", {**body, "url": "https://127.0.0.1:1/repo"}, token=token)
+    assert status == 400 and "raggiungibile" in out["detail"], out
+    assert request("GET", "/api/manager", token=token)[1]["custom_repo"] is None
+    status, out = request("POST", "/api/manager/repository/remove", {"password": PASSWORD}, token=token)
     assert status == 409, out
 
 
