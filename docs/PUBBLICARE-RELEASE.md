@@ -129,9 +129,20 @@ bash scripts/sign-release.sh --index /media/usb/index.draft.json \
 ```
 
 Mostra il manifest: controlla versione, build e `payload_sha256` con
-l'output della build, poi conferma e inserisci la passphrase (una volta).
-Per una release che corregge vulnerabilità aggiungi `--security high` o
-`--security critical`: la 4.2 installerà queste release in automatico.
+l'output della build, poi le **vulnerabilità corrette**, quindi conferma e
+inserisci la passphrase (una volta).
+
+Le vulnerabilità corrette sono calcolate dallo script: la bozza del manager
+contiene le vulnerabilità dei pacchetti Python di MADMIN trovate sulle
+istanze (stato *Serve release MADMIN*, campo `suggested_fixes`), il
+manifest le versioni dei pacchetti della release; quelle che la release
+corregge (versione uguale o successiva a quella corretta) diventano i
+`fixes` della release. Il livello di sicurezza segue (`--security auto`, il
+default): `critical` o `high` se una di esse lo è, altrimenti `none`. Una
+release con livello `high` o `critical` si installa da sola sulle istanze
+(vedi §8). Per forzarlo: `--security none|high|critical`; per non annotare
+nulla: `--no-fixes`. L'elenco delle vulnerabilità della flotta **non viene
+mai firmato**: resta sul manager.
 
 Accanto all'`.unsigned.tar` trovi i tre file da riportare al manager:
 
@@ -140,10 +151,10 @@ Accanto all'`.unsigned.tar` trovi i tre file da riportare al manager:
 - `index.json.sig`
 
 La release entra nell'indice come *candidate*, supportata per 6 mesi. Per
-annotare le vulnerabilità corrette (CVE, componente) o una fine supporto
-diversa, modifica a mano `index.draft.json` prima di firmare: lo script
-controlla la bozza con le stesse regole delle istanze e si ferma se qualcosa
-non va.
+una fine supporto diversa, o vulnerabilità corrette che il manager non
+conosce (del codice di MADMIN, componente `madmin`), modifica a mano
+`index.draft.json` prima di firmare: lo script controlla la bozza con le
+stesse regole delle istanze e si ferma se qualcosa non va.
 
 ## 5. Caricamento
 
@@ -194,7 +205,8 @@ promosse a stable): si installano da sole, senza rollout, su tutte le
 istanze collegate (gestite, solo presenza, scollegate col repository). Di
 notte, all'ora degli aggiornamenti del sistema operativo dell'istanza (03:00
 se il manager non l'ha cambiata), a turni: il turno 0 (istanze con
-l'etichetta `canary`) la prima notte dopo `published_at`, gli altri nelle
+l'etichetta `canary`, con qualsiasi valore tranne vuoto, `0`, `false`, `no`,
+`off`: le stesse che vanno per prime nei rollout) la prima notte dopo `published_at`, gli altri nelle
 notti successive (numero di turni in **Impostazioni** del manager). Se un
 problema emerge dopo l'uscita, **Release → Sospendi diffusione** ferma le
 installazioni automatiche di quella release fino a 7 giorni dalla sua

@@ -149,6 +149,15 @@ from datetime import datetime, timezone
 stage, payload, version, build, os_id, osv_file = sys.argv[1:7]
 backend = os.path.join(stage, "backend")
 
+# Versions of the venv (wheel file names, PEP 503 names): the manager's index
+# draft matches them against the vulnerabilities its scans found
+python = {}
+for w in sorted(glob.glob(os.path.join(stage, "wheels", os_id, "*.whl"))
+                + glob.glob(os.path.join(stage, "wheels", os_id, "*.tar.gz"))):
+    m = re.match(r"^(.+?)-(\d[^-]*?)(-|\.tar\.gz$)", os.path.basename(w))
+    if m:
+        python[re.sub(r"[-_.]+", "-", m.group(1)).lower()] = m.group(2)
+
 def last_step(directory):
     nums = [int(m.group(1)) for f in glob.glob(os.path.join(directory, "*.py"))
             if (m := re.match(r"(\d{4})_", os.path.basename(f)))]
@@ -182,6 +191,8 @@ print(json.dumps({
     "allow_downgrade_from": [],
     "payload_sha256": h.hexdigest(),
     "payload_size": os.path.getsize(payload),
+    # Informative (the instance ignores it): the venv's Python packages
+    "python": python,
     # Informative (the instance ignores it): OSV check of the wheels at build time
     "osv": json.load(open(osv_file)),
 }, indent=2))

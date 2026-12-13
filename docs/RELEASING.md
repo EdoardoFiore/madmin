@@ -77,13 +77,29 @@ installs a release from a repository:
 When it is signed:
 
 - with every new release: `sign-release.sh --index` adds it to the draft
-  (candidate, size and sha256 of the `.release` it writes, `--security`,
-  supported for 6 months) and signs both with one passphrase;
+  (candidate, size and sha256 of the `.release` it writes, its fixes and
+  security level, supported for 6 months) and signs both with one
+  passphrase;
 - alone, with `sign-index.sh`, from a draft the manager exports already
   changed: a promotion to stable (Promuovi), a withdrawal (Ritira), or as it
   is to renew it before it expires (`expires`, 120 days; the manager mails
   the superusers 30, 14, 7, 3 and 1 day before). `supported_until` and
-  `fixes` are edited by hand in the draft before signing.
+  `fixes` can be edited by hand in the draft before signing.
+
+**Fixes.** The manager's scans find the vulnerabilities of the MADMIN venv
+on the instances (status "Serve release MADMIN": a Python package with a
+fixed version on PyPI). The draft carries them as `suggested_fixes`
+(`{id, component python:<name>, severity, fixed_version, instances}`).
+`build-release.sh` writes the venv's versions in the manifest (`python`,
+informative), and `sign-release.sh --index` makes the suggested fixes the
+release carries at `fixed_version` or newer the fixes of its entry
+(`protocol.fixes_for`); `--security auto`, the default, sets `critical` or
+`high` when one of them is (`protocol.security_for`), and a release whose
+level is not `none` is installed automatically. `--security` with a level
+overrides it, `--no-fixes` leaves the fixes empty. `suggested_fixes` is
+**never signed**: both scripts drop it, and the manager refuses an index
+that carries it (the instances and a public repository never get the
+fleet's findings).
 
 The manager refuses an index not signed by one of its release keys, expired
 or with a serial not higher than the current one. Once there is an index,
