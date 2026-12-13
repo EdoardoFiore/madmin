@@ -44,16 +44,13 @@ an upload not signed by one of them is refused there too.
 
 ## Build, sign, upload
 
-1. Commit and tag (`git tag v1.3.0`), then test on the test server.
-2. On an Ubuntu 24.04 machine (the wheels are built for its Python):
-   `bash scripts/build-release.sh` → `dist/madmin-<version>+<build>.unsigned.tar`.
-3. Copy the `.unsigned.tar` to the offline machine and sign it:
-   `bash scripts/sign-release.sh dist/madmin-<id>.unsigned.tar primary.key.pem`.
-   It shows the manifest first: check version, build and `payload_sha256`
-   against the build output.
-4. Upload `madmin-<id>.release` in the manager (Release > Carica release). It
-   is a `candidate`: install it on a test instance (Istanze > Aggiorna), then
-   promote it to `stable`.
+Step by step, from the first release: [PUBBLICARE-RELEASE.md](PUBBLICARE-RELEASE.md)
+(Italian). In short: tag, `build-release.sh` on Ubuntu 26.04, the index
+draft from the manager, `sign-release.sh --index index.draft.json
+<unsigned.tar> <key>` on the offline machine (one passphrase: the
+`.release`, `index.json` and `index.json.sig`), the three files uploaded
+together (Release > Carica release), a test on a `candidate` instance, the
+promotion to stable through a signed index (`sign-index.sh`), then rollouts.
 
 ## Release index
 
@@ -77,20 +74,21 @@ installs a release from a repository:
 - once an index was accepted, a release from a repository without one is
   refused. A file installed by root by hand needs no index.
 
-Ceremony, after every upload, promotion or withdrawal of a release, and
-before the current index expires (`expires`, 120 days):
+When it is signed:
 
-1. In the manager: Release → Indice firmato → **Esporta bozza**
-   (`index.draft.json`: the previous entries plus the new releases, serial
-   increased, `expires` in 120 days).
-2. Check it on the offline machine; set `security`, `fixes`,
-   `supported_until`, `withdrawn` where needed.
-3. `bash scripts/sign-index.sh index.draft.json primary.key.pem`: it checks
-   the draft with the instances' rules, shows a summary, asks the
-   passphrase and writes `index.json` + `index.json.sig`.
-4. In the manager: **Carica indice firmato** (both files). The manager
-   refuses an index not signed by one of its release keys, or with a serial
-   not higher than the current one.
+- with every new release: `sign-release.sh --index` adds it to the draft
+  (candidate, size and sha256 of the `.release` it writes, `--security`,
+  supported for 6 months) and signs both with one passphrase;
+- alone, with `sign-index.sh`, from a draft the manager exports already
+  changed: a promotion to stable (Promuovi), a withdrawal (Ritira), or as it
+  is to renew it before it expires (`expires`, 120 days; the manager mails
+  the superusers 30, 14, 7, 3 and 1 day before). `supported_until` and
+  `fixes` are edited by hand in the draft before signing.
+
+The manager refuses an index not signed by one of its release keys, expired
+or with a serial not higher than the current one. Once there is an index,
+the index says the channel of a release (the upload copies it to the
+manager's release list, which no longer changes it by itself).
 
 An instance shows the index in Settings → Manager → Aggiornamenti
 (supported until, newer releases, vulnerabilities fixed);

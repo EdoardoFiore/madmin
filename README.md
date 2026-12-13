@@ -22,6 +22,7 @@
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Production Operations](#production-operations)
+- [Releases](#releases)
 - [Security Hardening (Post-Install Checklist)](#security-hardening-post-install-checklist)
 - [Authentication Flow](#authentication-flow)
 - [API Reference](#api-reference)
@@ -296,6 +297,13 @@ journalctl -u madmin --since "1 hour ago"
 ```
 
 ---
+
+## Releases
+
+Instances are updated from signed releases distributed by the MADMIN Manager.
+Step by step, from the signing keys to the rollout:
+[docs/PUBBLICARE-RELEASE.md](docs/PUBBLICARE-RELEASE.md); technical
+reference (formats, updater checks): [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Security Hardening (Post-Install Checklist)
 
