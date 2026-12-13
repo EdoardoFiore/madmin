@@ -96,8 +96,7 @@ def _put_chunk(token, upload_id, offset, data: bytes):
 
 def test_updates_without_a_repository(token):
     status, out = request("GET", "/api/manager", token=token)
-    assert status == 200 and out["autoupdate"] == {"planned": None, "eol": None, "repository": None,
-                                                    "available": None}, out
+    assert status == 200 and out["autoupdate"] == {"planned": None, "eol": None, "available": None}, out
     assert out["custom_repo"] is None
     status, out = request("GET", "/api/manager/updates", token=token)
     assert status == 200, out

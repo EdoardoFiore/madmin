@@ -1511,8 +1511,6 @@
             "eol": "Support for MADMIN {version} ends on {date}.",
             "eolPast": "Support for MADMIN {version} ended on {date}.",
             "eolHint": "From {at} the newest version is installed automatically. It can be postponed once from Settings.",
-            "repository": "Custom release repository: {url}",
-            "repositoryHint": "Chosen in Settings. Releases are installed only when signed with the installed keys.",
             "available": "Security update available: MADMIN {version}.",
             "availableHint": "Install it from Settings → Manager → Updates.",
             "eolHintStandalone": "No automatic update on a standalone instance: install a supported version."

@@ -279,9 +279,8 @@ def _available(index: Optional[dict]) -> Optional[dict]:
 def banner() -> dict:
     """What every page shows: the automatic update planned within
     BANNER_BEFORE, the end of support from EOL_WARN_DAYS before it; on a
-    standalone instance its custom repository (always: the customer must see
-    where releases come from) and, with check "notify", a security release
-    to install."""
+    standalone instance with check "notify", a security release to install.
+    The custom repository itself is shown only in Settings > Manager."""
     now = time.time()
     planned = _load().get("planned")
     if planned and protocol.iso_time(planned["at"]) - now > BANNER_BEFORE:
@@ -294,7 +293,6 @@ def banner() -> dict:
     custom = src if src is not None and src["kind"] == "custom" else None
     return {"planned": {k: planned[k] for k in ("version", "reason", "at")} if planned and src else None,
             "eol": {"version": MADMIN_VERSION, **eol} if eol else None,
-            "repository": {"url": custom["url"], "check": custom["check"]} if custom else None,
             "available": _available(index) if custom and custom["check"] == "notify" else None}
 
 

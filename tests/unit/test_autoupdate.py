@@ -202,14 +202,14 @@ def test_standalone_end_of_support_is_a_banner(monkeypatch):
         autoupdate.postpone("ann")
     b = autoupdate.banner()
     assert b["eol"]["forced_at"] is None and b["planned"] is None
-    assert b["repository"] == {"url": "https://repo.example/repo", "check": "notify"}
+    assert "repository" not in b                       # shown in Settings only
     assert b["available"] == {"version": "2.48.0", "security": "critical"}
     st = autoupdate.status()
     assert st["check"] == "notify" and not st["enabled"] and st["held"] == []
-    # with a manager: no repository banner, nothing "available" (installed by itself)
+    # with a manager: nothing "available" (installed by itself)
     monkeypatch.setattr(updates, "source", lambda: SRC)
     b = autoupdate.banner()
-    assert b["repository"] is None and b["available"] is None and b["eol"]["forced_at"]
+    assert b["available"] is None and b["eol"]["forced_at"]
 
 
 # --- Execution ---

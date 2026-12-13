@@ -231,9 +231,7 @@ function render() {
             </div>
         </div>`);
     }
-    // A standalone instance: a security release to install (check "notify"),
-    // and always where its releases come from (chosen locally: a change
-    // nobody expected shows on every page)
+    // A standalone instance: a security release to install (check "notify")
     if (au?.available) {
         blocks.push(`
         <div class="alert alert-warning alert-important m-0 rounded-0 border-0 py-2" role="status">
@@ -244,15 +242,6 @@ function render() {
                     <div class="small opacity-75">${escapeHtml(t('manager.banner.availableHint'))}</div>
                 </div>
                 <a class="btn btn-sm btn-light" href="#settings/system">${escapeHtml(t('manager.banner.details'))}</a>
-            </div>
-        </div>`);
-    }
-    if (au?.repository) {
-        blocks.push(`
-        <div class="alert alert-secondary m-0 rounded-0 border-0 py-1" role="status">
-            <div class="container-xl d-flex flex-wrap align-items-center gap-2 small">
-                <i class="ti ti-database-cog"></i>
-                <span class="flex-fill" title="${escapeHtml(t('manager.banner.repositoryHint'))}">${escapeHtml(t('manager.banner.repository', { url: au.repository.url }))}</span>
             </div>
         </div>`);
     }
