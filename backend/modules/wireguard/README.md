@@ -159,6 +159,10 @@ curl -X POST /api/modules/wireguard/instances/wg_office/groups/wg_office_restric
 | `port` | int | UDP listening port | 51820 |
 | `subnet` | string | VPN subnet CIDR | 10.8.0.0/24 |
 | `dns_servers` | string | DNS for clients | 1.1.1.1, 8.8.8.8 |
+
+`endpoint` (the address clients connect to) is not a creation field: without it the profiles carry the detected public address. Set it with `PATCH /instances/{id}` `{"endpoint": "host"}` (the UI does), then download the profiles.
+
+**Client mode (imported profile)**: the profile's `DNS =` servers are applied to the tunnel link as wg-quick does (`resolvectl dns`, domain `~.`): MADMIN's own lookups may then go to them. For a site-to-site client whose peer pushes public or unreachable resolvers, remove the `DNS =` line from the profile before importing.
 | `tunnel_mode` | enum | `full` or `split` | full |
 | `firewall_default_policy` | enum | `ACCEPT` or `DROP` | ACCEPT |
 

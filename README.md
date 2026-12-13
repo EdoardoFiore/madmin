@@ -233,6 +233,7 @@ hand later is protected too).
   *Firewall → Advanced → Filter → INPUT*, `ACCEPT tcp 22123` (optionally limited to an
   interface or source), above the final `DROP`. Otherwise the server is reachable only from
   its console.
+- Through the API (scripted installs): sources and destinations are address objects, a rule with a plain `source` is refused (422). `POST /api/firewall/addresses` `{"name": "mgmt", "type": "cidr", "value": "10.0.0.0/24"}`, then `POST /api/firewall/rules` with `"source_refs": [{"object_id": "<id>"}]`, `POST /api/firewall/apply` and, within 120 s, `POST /api/firewall/commit/confirm` (commit-confirm: unconfirmed, the change is rolled back). Run it from the machine itself (`https://127.0.0.1:7443`, loopback is always accepted) when the installer session may drop.
 - On a **cloud VM**, open 22123 in the provider's security group / firewall as well.
 - Connect with `ssh -p 22123 <user>@<server>`.
 - If 22123 is already taken by another service, or sshd rejects the new configuration, SSH

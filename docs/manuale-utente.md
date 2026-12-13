@@ -619,6 +619,12 @@ IPsec è una VPN progettata per connessioni **site-to-site** stabili e permanent
 - Il tunnel può essere avviato/fermato manualmente
 - La sezione **SA** (Security Associations) mostra le associazioni di sicurezza attive e le statistiche di traffico
 - Un tunnel avviato resta caricato in strongSwan anche dopo un riavvio della macchina o del servizio strongSwan, e viene ricollegato automaticamente se cade. Un tunnel senza Child SA abilitate non viene caricato (non trasporterebbe traffico).
+- L'avvio negozia subito la fase 1 e tutte le Child SA abilitate (dalla 2.53.0; prima le Child SA salivano col primo pacchetto o entro circa un minuto).
+- "Nessuna proposta in comune" (NO_PROPOSAL_CHOSEN) significa algoritmi diversi dall'altro lato, **oppure tunnel non attivo sull'altro lato**: un peer che non ha quella connessione caricata risponde così.
+
+#### Post-quantum (ML-KEM)
+
+Con IKEv2 si può aggiungere allo scambio di chiavi un ML-KEM (campo "ML-KEM" accanto al gruppo DH, e in fase 2 accanto al PFS): la proposta diventa ad esempio `aes256-sha256-x25519-ke1_mlkem768`. Lo scambio è ibrido (X25519 + ML-KEM-768, RFC 9370): resta sicuro se anche uno solo dei due regge. Va configurato uguale **su entrambi i lati** e l'altro apparato deve supportare RFC 9370 con ML-KEM (strongSwan 6 sì; per altri vendor verificare la versione). Per la fase 2 vale solo con il PFS attivo e si applica dal primo rekey (la prima Child SA nasce con l'autenticazione, senza uno scambio proprio). Senza ML-KEM i default restano quelli di sempre.
 
 #### Firewall (sezione "Firewall" nel dettaglio tunnel)
 
