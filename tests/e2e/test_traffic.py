@@ -836,3 +836,222 @@ def test_vpn_nat_towards_the_lan(token):
         sh("ip", "netns", "exec", "wan", "ip", "link", "del", "wgnat", check=False)
         sh("rm", "-f", "/etc/wireguard/e2enat.key", "/etc/wireguard/e2enat.psk", check=False)
         request("DELETE", path, token=token)
+
+
+def test_openvpn_nat_towards_the_lan(token):
+    """An OpenVPN client in wan reaches a server in lan through a split
+    tunnel: with its own address by default, with MADMIN's when the instance
+    has NAT towards the LANs (the same rule as WireGuard's, 2.32.0)."""
+    base = "/api/modules/openvpn/instances"
+    conf, pid, log = "/etc/openvpn/e2e-natpeer.ovpn", "/run/e2e-ovpn-nat.pid", "/var/log/openvpn/e2e-natpeer.log"
+    status, inst = request("POST", base, {"name": "e2eovnat", "port": 51196, "subnet": "10.198.0.0/24",
+                                          "tunnel_mode": "split", "endpoint": WAN,
+                                          "routes": [{"network": "10.77.1.0/24", "interface": "e2elan"}]},
+                           token=token, timeout=600)
+    assert status == 201 and inst["nat_lan"] is False, inst
+    path = f"{base}/{inst['id']}"
+    url = f"http://{LAN_HOST}:18083/"
+
+    def seen():
+        return fetch("wan", url)
+    try:
+        status, out = request("POST", f"{path}/start", token=token, timeout=180)
+        assert status == 200 and out["status"] == "running", out
+        status, client = request("POST", f"{path}/clients", {"name": "nat1"}, token=token, timeout=300)
+        assert status == 201, client
+        address = client["allocated_ip"].split("/")[0]
+        status, profile = request("GET", f"{path}/clients/nat1/config", token=token)
+        assert status == 200 and f"remote {WAN}" in profile, profile
+        assert 'route 10.77.1.0 255.255.255.0' in sh("cat", f"/etc/openvpn/server/{inst['id']}.conf").stdout
+        subprocess.run(["sudo", "-n", "tee", conf], input=profile, text=True, capture_output=True, check=True)
+        sh("chmod", "600", conf)
+        sh("ip", "netns", "exec", "wan", "openvpn", "--config", conf, "--daemon", "e2e-natpeer",
+           "--writepid", pid, "--log", log)
+        try:
+            wait_for(lambda: seen() == address, timeout=60, what="lan sees the OpenVPN client's address")
+        except AssertionError:
+            print(sh("cat", log, check=False).stdout)
+            print(sh("ip", "netns", "exec", "wan", "ip", "route", check=False).stdout)
+            raise
+
+        status, out = request("PATCH", path, {"nat_lan": True}, token=token)
+        assert status == 200, out
+        wait_for(lambda: seen() == LAN, timeout=20, what="lan sees MADMIN's address")
+        status, out = request("PATCH", path, {"nat_lan": False}, token=token)
+        assert status == 200, out
+        wait_for(lambda: seen() == address, timeout=20, what="NAT towards the LAN off again")
+    finally:
+        sh("sh", "-c", f"[ -f {pid} ] && kill $(cat {pid}); rm -f {pid}", check=False)
+        sh("rm", "-f", conf, log, check=False)
+        request("DELETE", path, token=token, timeout=180)
+
+
+# -- IPsec site to site with a real peer ------------------------------------
+#
+# The peer is a second charon in the wan namespace, with its own
+# strongswan.conf (STRONGSWAN_CONF) and vici socket; its site network
+# 10.78.0.0/24 sits on a dummy interface there. swanctl runs unconfined: its
+# AppArmor profile allows only /etc/swanctl and /run/charon.vici, which are
+# MADMIN's.
+
+PEER_DIR = "/run/e2e-ipsec"
+PEER_SITE, PEER_SITE_NET = "10.78.0.1", "10.78.0.0/24"
+IPSEC_PSK = "e2e-ipsec-psk-0123456789abcdef"
+PQ_IKE = "aes256-sha256-x25519-ke1_mlkem768"
+PQ_ESP = "aes256gcm16-x25519-ke1_mlkem768"
+
+PEER_STRONGSWAN = f"""include /etc/strongswan.conf
+charon-systemd {{
+  journal {{ default = -1 }}
+  filelog {{ peer {{ path = {PEER_DIR}/charon.log
+                   default = 1
+                   ike = 2 }} }}
+  plugins {{ vici {{ socket = unix://{PEER_DIR}/charon.vici }} }}
+}}
+swanctl {{ socket = unix://{PEER_DIR}/charon.vici }}
+"""
+
+PEER_SWANCTL = f"""connections {{
+  madmin {{
+    version = 2
+    local_addrs = {WAN_HOST}
+    remote_addrs = {WAN}
+    proposals = {PQ_IKE}, aes256-sha256-modp2048
+    local {{ auth = psk
+             id = {WAN_HOST} }}
+    remote {{ auth = psk
+              id = {WAN} }}
+    children {{
+      site {{
+        local_ts = {PEER_SITE_NET}
+        remote_ts = 10.77.1.0/24
+        esp_proposals = {PQ_ESP}, aes256-sha256-modp2048
+      }}
+    }}
+  }}
+}}
+secrets {{
+  ike-madmin {{
+    id-1 = {WAN}
+    id-2 = {WAN_HOST}
+    secret = "{IPSEC_PSK}"
+  }}
+}}
+"""
+
+
+def _peer(*args, check=True):
+    """swanctl of the peer charon."""
+    unconfined = ["aa-exec", "-p", "unconfined", "--"] if sh("test", "-d", "/sys/kernel/security/apparmor",
+                                                                check=False).returncode == 0 else []
+    return sh("env", f"STRONGSWAN_CONF={PEER_DIR}/strongswan.conf", "ip", "netns", "exec", "wan", *unconfined,
+              "swanctl", *args, check=check)
+
+
+def _peer_cleanup():
+    sh("sh", "-c", f"[ -f {PEER_DIR}/pid ] && kill $(cat {PEER_DIR}/pid)", check=False)
+    sh("ip", "netns", "exec", "wan", "ip", "link", "del", "site", check=False)
+    sh("rm", "-rf", PEER_DIR, check=False)
+
+
+@pytest.fixture
+def ipsec_peer(net):
+    _peer_cleanup()
+    sh("mkdir", "-p", PEER_DIR)
+    for name, text in (("strongswan.conf", PEER_STRONGSWAN), ("swanctl.conf", PEER_SWANCTL)):
+        subprocess.run(["sudo", "-n", "tee", f"{PEER_DIR}/{name}"], input=text, text=True, capture_output=True,
+                       check=True)
+    sh("chmod", "600", f"{PEER_DIR}/swanctl.conf")
+    for cmd in (["ip", "link", "add", "site", "type", "dummy"], ["ip", "addr", "add", f"{PEER_SITE}/24", "dev", "site"],
+                ["ip", "link", "set", "site", "up"]):
+        sh("ip", "netns", "exec", "wan", *cmd)
+    server = subprocess.Popen(["sudo", "-n", "ip", "netns", "exec", "wan", "python3", "-c", SERVER, PEER_SITE, "18084"])
+    # ip netns exec execs: the pid written is charon's
+    charon = subprocess.Popen(["sudo", "-n", "sh", "-c",
+                               f"echo $$ > {PEER_DIR}/pid; exec env STRONGSWAN_CONF={PEER_DIR}/strongswan.conf "
+                               f"ip netns exec wan /usr/sbin/charon-systemd"],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    wait_for(lambda: sh("test", "-S", f"{PEER_DIR}/charon.vici", check=False).returncode == 0, timeout=20,
+             what="peer charon up")
+    loaded = _peer("--load-all", "--file", f"{PEER_DIR}/swanctl.conf")
+    assert "loaded connection 'madmin'" in loaded.stdout, loaded.stdout + loaded.stderr
+    yield
+    charon.terminate()
+    server.terminate()
+    _peer_cleanup()
+
+
+def test_ipsec_site_to_site(token, ipsec_peer):
+    """A tunnel to a real peer comes up from the API; the LAN and the peer's
+    site reach each other with their own addresses (no NAT, MOD_IPSEC_NAT),
+    through ESP; then the same tunnel with hybrid post-quantum key exchange
+    (X25519 + ML-KEM-768, RFC 9370) for IKE and the Child SA."""
+    base = "/api/modules/strongswan/tunnels"
+    status, tunnel = request("POST", base, {"name": "e2es2s", "remote_address": WAN_HOST, "psk": IPSEC_PSK},
+                             token=token)
+    assert status == 200, tunnel
+    path = f"{base}/{tunnel['id']}"
+
+    def established():
+        status, out = request("GET", f"{path}/status", token=token)
+        assert status == 200, out
+        return out if out["ike_state"] == "ESTABLISHED" and any(
+            c.get("state") == "INSTALLED" for c in out["child_sas"]) else None
+
+    def up(what):
+        status, out = request("POST", f"{path}/start", token=token, timeout=60)
+        assert status == 200, out
+        try:
+            wait_for(established, timeout=40, what=what)
+        except AssertionError:
+            print(sh("cat", f"{PEER_DIR}/charon.log", check=False).stdout[-6000:])
+            print(sh("journalctl", "-u", "strongswan", "-n", "60", "--no-pager", check=False).stdout)
+            raise
+
+    def both_ways():
+        # lan -> site: the peer sees the LAN host itself
+        wait_for(lambda: fetch("lan", f"http://{PEER_SITE}:18084/") == LAN_HOST, timeout=30,
+                 what="site sees the LAN host's own address")
+        # site -> lan: the LAN host sees the peer's site address
+        res = sh("ip", "netns", "exec", "wan", "curl", "-s", "--max-time", "3", "--interface", PEER_SITE,
+                 f"http://{LAN_HOST}:18083/", check=False)
+        assert res.returncode == 0 and res.stdout.strip() == PEER_SITE, res.stdout + res.stderr
+        sas = _peer("--list-sas").stdout
+        assert "site: #" in sas and "INSTALLED" in sas, sas
+        return sas
+
+    try:
+        # the site is reachable only through the tunnel (a Child SA with
+        # start_action trap would bring it up on the first packet)
+        assert fetch("lan", f"http://{PEER_SITE}:18084/") is None
+        status, child = request("POST", f"{path}/children",
+                                {"name": "site", "local_ts": "10.77.1.0/24", "remote_ts": PEER_SITE_NET},
+                                token=token)
+        assert status == 200, child
+
+        up("tunnel established (classic proposals)")
+        sas = both_ways()
+        assert "MODP_2048" in sas and "ML_KEM" not in sas, sas
+        status, out = request("GET", f"{path}/status", token=token)
+        assert sum(c["bytes_in"] for c in out["child_sas"]) > 0, out
+
+        # Hybrid post-quantum key exchange, IKE and Child SA
+        status, out = request("PATCH", path, {"ike_proposal": PQ_IKE}, token=token)
+        assert status == 200, out
+        status, out = request("PUT", f"{path}/children/{child['id']}", {"esp_proposal": PQ_ESP}, token=token)
+        assert status == 200, out
+        status, out = request("POST", f"{path}/stop", token=token, timeout=60)
+        assert status == 200, out
+        wait_for(lambda: "madmin:" not in _peer("--list-sas").stdout, timeout=30, what="peer SA gone")
+        up("tunnel established (ML-KEM)")
+        sas = both_ways()
+        ike = next(line for line in sas.splitlines() if "/PRF_" in line)
+        assert "CURVE_25519/KE1_ML_KEM_768" in ike, sas
+        # The first Child SA is made with IKE_AUTH, without a key exchange of
+        # its own: a rekey runs the PFS one, which must be the hybrid too
+        _peer("--rekey", "--child", "site")
+        wait_for(lambda: "ESP:AES_GCM_16-256/CURVE_25519/KE1_ML_KEM_768" in _peer("--list-sas").stdout,
+                 timeout=30, what="Child SA rekeyed with ML-KEM")
+        both_ways()
+    finally:
+        request("DELETE", path, token=token, timeout=60)
