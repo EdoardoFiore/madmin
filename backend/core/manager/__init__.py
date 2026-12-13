@@ -4,8 +4,8 @@ MADMIN Manager agent (core, not a module).
 Connects this instance to a central MADMIN Manager: inventory, backups, support
 access (UI and SSH through tunnels opened from here), module licenses.
 Enrollment is done by setup-madmin.sh or `python -m core.manager enroll`;
-superusers see the page Manager (router.py: link, support consent, backups on
-the manager and their local restore). Every manager action is in the audit log
+superusers see it in Settings (router.py: card Manager with the link and the
+support consent; backups on the manager and their local restore in Backup). Every manager action is in the audit log
 as manager:<operator>. Without an enrollment it does nothing.
 
     identity.py   certificate identity, DATA_DIR/manager/

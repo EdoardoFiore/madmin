@@ -1,0 +1,288 @@
+/**
+ * MADMIN - the manager in Settings (customer's superusers only, never a
+ * manager support account).
+ *
+ * Card "Manager" (above Gestione sistema): the link (which manager, reports
+ * arriving or not) and the support access the customer allows: the consent
+ * (1-24 hours), the standing "sempre consentita", an operator's request, the
+ * access open now.
+ * Backup section: the archives the manager keeps for this instance, listed
+ * like the other repositories; the restore happens here (the manager never
+ * restores).
+ */
+import { apiGet, apiPost, apiPut } from '../api.js';
+import { getUser } from '../app.js';
+import { t } from '../i18n.js';
+import {
+    actionAttrs, changeActionAttrs, escapeHtml, formatBytes, formatDate, reauthDialog, registerActions, showToast,
+} from '../utils.js';
+import {
+    giveConsent, kindsLabel, onManagerStatus, refreshManagerStatus, rejectRequest, userHasOtp, withdrawConsent,
+} from '../manager-support.js';
+
+let unsubscribe = null;
+let status = null;
+
+/** The customer's own superusers decide about the manager. */
+export function canSeeManager() {
+    const u = getUser();
+    return !!(u?.is_superuser && !u?.is_manager_support);
+}
+
+function timeOf(unix) {
+    return new Date(unix * 1000).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' });
+}
+
+// --- Card ---
+
+export function managerCardHtml() {
+    if (!canSeeManager()) return '';
+    return `
+            <div class="col-12">
+                <div class="card" id="settings-manager-card">
+                    <div class="card-header">
+                        <h3 class="card-title"><i class="ti ti-building-broadcast-tower me-2"></i>${escapeHtml(t('manager.title'))}</h3>
+                        <div class="card-actions" id="mgr-link-badge"></div>
+                    </div>
+                    <div class="card-body py-3" id="mgr-card">
+                        <div class="text-muted small">${escapeHtml(t('common.loading'))}</div>
+                    </div>
+                </div>
+            </div>`;
+}
+
+function linkBadge(s) {
+    if (!s.enrolled) {
+        return `<span class="badge bg-secondary-lt">${escapeHtml(t(s.revoked ? 'manager.link.revokedShort'
+            : s.pending ? 'manager.link.pendingShort' : 'manager.link.noneShort'))}</span>`;
+    }
+    return s.connected
+        ? `<span class="badge bg-green-lt"><span class="status-dot bg-green me-1"></span>${escapeHtml(t('manager.link.connected'))}</span>`
+        : `<span class="badge bg-red-lt"><span class="status-dot bg-red me-1"></span>${escapeHtml(t('manager.link.disconnected'))}</span>`;
+}
+
+function linkHtml(s) {
+    const rows = [
+        [t('manager.link.url'), `<code>${escapeHtml(s.manager_url)}</code>`],
+        [t('manager.link.instance'), `<code class="small">${escapeHtml(s.instance_id)}</code>`],
+    ];
+    if (s.status_at) rows.push([t('manager.link.lastReport'), escapeHtml(formatDate(s.status_at))]);
+    return `
+        <div class="small">
+            ${rows.map(([k, v]) => `<div class="d-flex gap-2 mb-1"><span class="text-secondary text-nowrap" style="min-width: 6.5rem">${escapeHtml(k)}</span><span class="text-break">${v}</span></div>`).join('')}
+            ${s.error ? `<div class="text-danger mt-1">${escapeHtml(s.error)}</div>` : ''}
+        </div>`;
+}
+
+function supportHtml(s) {
+    const sup = s.support;
+    const parts = [];
+    if (sup.request) {
+        const r = sup.request;
+        parts.push(`
+            <div class="alert alert-warning py-2 mb-2">
+                <div class="d-flex flex-wrap align-items-center gap-2">
+                    <div class="flex-fill small">
+                        <strong>${escapeHtml(t('manager.request.title', { operator: r.operator }))}</strong>
+                        ${escapeHtml(kindsLabel(r.kinds))}${r.reason ? ` · ${escapeHtml(r.reason)}` : ''}
+                        <span class="text-secondary"> · ${escapeHtml(t('manager.request.until', { at: timeOf(r.expires_at) }))}</span>
+                    </div>
+                    <button class="btn btn-sm btn-outline-secondary" ${actionAttrs('mgrReject', r.id)}>${escapeHtml(t('manager.request.reject'))}</button>
+                    <button class="btn btn-sm btn-warning" ${actionAttrs('mgrAllowRequest', r.id)}>
+                        <i class="ti ti-check me-1"></i>${escapeHtml(t('manager.request.allow'))}</button>
+                </div>
+            </div>`);
+    }
+    const c = sup.consent;
+    const line = c
+        ? `<span class="badge bg-red-lt me-1">${escapeHtml(t('manager.consent.active'))}</span>
+           ${escapeHtml(t('manager.consent.activeText', { kinds: kindsLabel(['ui', 'ssh'].filter(k => c[k])), at: timeOf(c.until) }))}
+           <div class="small text-secondary">${[c.reason ? escapeHtml(c.reason) : '', c.by ? escapeHtml(t('manager.consent.by', { user: c.by })) : '']
+               .filter(Boolean).join(' · ')}</div>`
+        : `<span class="text-secondary">${escapeHtml(t('manager.consent.noneActive'))}</span>`;
+    const buttons = c
+        ? `<button class="btn btn-sm btn-outline-warning" ${actionAttrs('mgrConsent')}>${escapeHtml(t('manager.consent.change'))}</button>
+           <button class="btn btn-sm btn-danger" ${actionAttrs('mgrWithdraw')}><i class="ti ti-hand-stop me-1"></i>${escapeHtml(t('manager.consent.withdraw'))}</button>`
+        : `<button class="btn btn-sm btn-warning" ${actionAttrs('mgrConsent')}><i class="ti ti-lifebuoy me-1"></i>${escapeHtml(t('manager.consent.give'))}</button>`;
+    parts.push(`
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                <div class="flex-fill">${line}</div>
+                <div class="btn-list">${buttons}</div>
+            </div>`);
+
+    const open = [];
+    for (const u of sup.open.ui) open.push(escapeHtml(t('manager.open.ui', { user: u })));
+    if (sup.open.ssh.open) open.push(escapeHtml(t('manager.open.ssh', { at: timeOf(sup.open.ssh.expires_at) })));
+    if (open.length) {
+        parts.push(`<div class="small mt-2"><i class="ti ti-plug-connected me-1 text-danger"></i>
+            <span class="text-secondary">${escapeHtml(t('manager.open.title'))}:</span> ${open.join(' · ')}</div>`);
+    }
+    parts.push(`
+            <div class="d-flex flex-wrap align-items-center gap-3 mt-2 pt-2 border-top small">
+                <span class="text-secondary" title="${escapeHtml(t('manager.standing.hint'))}">
+                    ${escapeHtml(t('manager.standing.title'))} <i class="ti ti-info-circle"></i></span>
+                <label class="form-check form-switch form-check-inline m-0">
+                    <input class="form-check-input" type="checkbox" id="mgr-standing-ui" ${changeActionAttrs('mgrStanding')} ${sup.standing.ui ? 'checked' : ''}>
+                    <span class="form-check-label">${escapeHtml(t('manager.kind.ui'))}</span></label>
+                <label class="form-check form-switch form-check-inline m-0">
+                    <input class="form-check-input" type="checkbox" id="mgr-standing-ssh" ${changeActionAttrs('mgrStanding')} ${sup.standing.ssh ? 'checked' : ''}>
+                    <span class="form-check-label">${escapeHtml(t('manager.kind.ssh'))}</span></label>
+            </div>`);
+    return parts.join('');
+}
+
+function draw(s) {
+    if (!s) return;
+    status = s;
+    const badge = document.getElementById('mgr-link-badge');
+    const el = document.getElementById('mgr-card');
+    if (!el) return;
+    if (badge) badge.innerHTML = linkBadge(s);
+    if (!s.enrolled) {
+        el.innerHTML = `<div class="small text-secondary">${escapeHtml(t(s.revoked ? 'manager.link.revoked'
+            : s.pending ? 'manager.link.pending' : 'manager.link.none'))} ${escapeHtml(t('manager.link.howto'))}</div>`;
+    } else {
+        el.innerHTML = `
+            <div class="row g-3">
+                <div class="col-lg-4">${linkHtml(s)}</div>
+                <div class="col-lg-8">
+                    <div class="small fw-bold text-uppercase text-secondary mb-2">${escapeHtml(t('manager.support.title'))}</div>
+                    ${supportHtml(s)}
+                </div>
+            </div>`;
+    }
+    drawBackupsVisibility(s);
+}
+
+async function saveStanding() {
+    const ui = !!document.getElementById('mgr-standing-ui')?.checked;
+    const ssh = !!document.getElementById('mgr-standing-ssh')?.checked;
+    const before = status?.support?.standing || { ui: false, ssh: false };
+    let body = { ui, ssh };
+    if ((ui && !before.ui) || (ssh && !before.ssh)) {
+        const creds = await reauthDialog({
+            title: t('manager.standing.title'),
+            message: t('manager.standing.warning'),
+            confirmText: t('common.save'),
+            confirmClass: 'btn-danger',
+            otp: userHasOtp(),
+        });
+        if (!creds) {
+            draw(status);
+            return;
+        }
+        body = { ...body, ...creds };
+    }
+    try {
+        draw(await apiPut('/manager/support/standing', body));
+        await refreshManagerStatus();
+        showToast(t('manager.standing.saved'), 'success');
+    } catch (e) {
+        draw(status);
+        showToast(e.message, 'error', 8000);
+    }
+}
+
+// --- Backup section: the manager as a repository ---
+
+export function managerBackupsHtml() {
+    if (!canSeeManager()) return '';
+    return `
+                    <div class="d-none" id="mgr-backups-section">
+                        <div class="card-header d-flex justify-content-between align-items-center">
+                            <h4 class="card-title m-0"><i class="ti ti-building-broadcast-tower me-2"></i>${escapeHtml(t('manager.backups.title'))}</h4>
+                            <button class="btn btn-sm btn-outline-secondary" ${actionAttrs('mgrBackupsReload')} title="${escapeHtml(t('common.refresh'))}">
+                                <i class="ti ti-refresh"></i></button>
+                        </div>
+                        <div class="card-body pt-2">
+                            <div class="table-responsive">
+                                <table class="table table-vcenter card-table">
+                                    <thead><tr>
+                                        <th>${escapeHtml(t('manager.backups.origin'))}</th>
+                                        <th>${escapeHtml(t('manager.backups.size'))}</th>
+                                        <th>${escapeHtml(t('manager.backups.date'))}</th>
+                                        <th class="text-end">${escapeHtml(t('common.actions'))}</th>
+                                    </tr></thead>
+                                    <tbody id="mgr-backups-body"></tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>`;
+}
+
+let backupsShown = false;
+
+function drawBackupsVisibility(s) {
+    const section = document.getElementById('mgr-backups-section');
+    if (!section) return;
+    section.classList.toggle('d-none', !s.enrolled);
+    if (s.enrolled && !backupsShown) {
+        backupsShown = true;
+        loadBackups();
+    }
+}
+
+async function loadBackups() {
+    const body = document.getElementById('mgr-backups-body');
+    if (!body) return;
+    body.innerHTML = `<tr><td colspan="4" class="text-center text-muted">${escapeHtml(t('common.loading'))}</td></tr>`;
+    let rows;
+    try {
+        rows = await apiGet('/manager/backups');
+    } catch (e) {
+        body.innerHTML = `<tr><td colspan="4" class="text-danger">${escapeHtml(e.message)}</td></tr>`;
+        return;
+    }
+    body.innerHTML = rows.length ? rows.map(b => `
+        <tr>
+            <td>${escapeHtml(b.label || b.origin || '')}</td>
+            <td>${b.size != null ? escapeHtml(formatBytes(b.size)) : ''}</td>
+            <td>${escapeHtml(formatDate(b.created_at))}</td>
+            <td class="text-end"><button class="btn btn-sm btn-outline-danger" ${actionAttrs('mgrRestore', b.id, b.created_at)}>
+                <i class="ti ti-restore me-1"></i>${escapeHtml(t('manager.backups.restore'))}</button></td>
+        </tr>`).join('')
+        : `<tr><td colspan="4" class="text-center text-muted">${escapeHtml(t('manager.backups.none'))}</td></tr>`;
+}
+
+async function restore(id, createdAt) {
+    const creds = await reauthDialog({
+        title: t('manager.backups.restoreTitle'),
+        html: true,
+        message: `<p>${escapeHtml(t('manager.backups.restoreMessage', { date: formatDate(createdAt) }))}</p>
+                  <p class="text-danger mb-0"><i class="ti ti-alert-triangle me-1"></i>${escapeHtml(t('manager.backups.restoreWarning'))}</p>`,
+        confirmText: t('manager.backups.restore'),
+        confirmClass: 'btn-danger',
+        otp: userHasOtp(),
+    });
+    if (!creds) return;
+    showToast(t('manager.backups.restoring'), 'info', 20000);
+    try {
+        await apiPost(`/manager/backups/${encodeURIComponent(id)}/restore`, creds);
+    } catch (e) {
+        showToast(e.message, 'error', 10000);
+        return;
+    }
+    showToast(t('manager.backups.restored'), 'warning', 30000);
+}
+
+registerActions({
+    mgrConsent: () => giveConsent({ kinds: ['ui'], reason: status?.support?.consent?.reason || '' }),
+    mgrAllowRequest: (id) => {
+        const r = status?.support?.request;
+        return giveConsent({ kinds: r?.kinds || ['ui'], requestId: id, reason: r?.reason || '' });
+    },
+    mgrReject: (id) => rejectRequest(id),
+    mgrWithdraw: () => withdrawConsent(),
+    mgrStanding: () => saveStanding(),
+    mgrRestore: (id, createdAt) => restore(id, createdAt),
+    mgrBackupsReload: () => loadBackups(),
+});
+
+/** After the settings page is in the DOM: draw both parts and follow the status. */
+export async function initManagerSettings() {
+    if (!canSeeManager()) return;
+    backupsShown = false;
+    if (unsubscribe) unsubscribe();
+    unsubscribe = onManagerStatus(draw);
+    draw(await refreshManagerStatus());
+}

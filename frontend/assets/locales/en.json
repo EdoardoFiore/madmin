@@ -105,8 +105,7 @@
         "settings": "Settings",
         "modules": "Modules",
         "modulesSection": "Modules",
-        "firewallAddresses": "Address Objects",
-        "manager": "Manager"
+        "firewallAddresses": "Address Objects"
     },
     "app": {
         "pageNotFound": "Page not found",
@@ -1481,7 +1480,11 @@
             "none": "This instance is not connected to a manager.",
             "pending": "Enrollment waiting for approval on the manager.",
             "revoked": "This instance was revoked by the manager.",
-            "howto": "The connection is made from the root shell: python -m core.manager enroll (see the manual)."
+            "howto": "The connection is made from the root shell: python -m core.manager enroll (see the manual).",
+            "lastReport": "Last report",
+            "noneShort": "Not linked",
+            "pendingShort": "Pending",
+            "revokedShort": "Revoked"
         },
         "support": {
             "title": "Manager support"
@@ -1512,7 +1515,10 @@
             "by": "Given by {user}",
             "change": "Change",
             "give": "Allow support",
-            "noneActive": "No consent in force: the manager cannot open access."
+            "noneActive": "No consent in force: the manager cannot open access.",
+            "reason": "Reason",
+            "reasonPlaceholder": "E.g. the VPN to the head office has been down since this morning",
+            "reasonHint": "Shown to the manager's operator, who does not have to give it again when opening access."
         },
         "open": {
             "title": "Access open now",
@@ -1538,6 +1544,7 @@
             "restoreWarning": "The current configuration is replaced and MADMIN restarts.",
             "restoring": "Downloading and restoring…",
             "restored": "Configuration restored: MADMIN is restarting."
-        }
+        },
+        "title": "Manager"
     }
 }

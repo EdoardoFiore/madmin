@@ -1,4 +1,4 @@
-"""The Manager page's API (/api/manager, 2.44.0) on an instance not connected
+"""The manager's API in Settings (/api/manager, 2.44.0; card in Settings since 2.45.0) on an instance not connected
 to a manager: what it says, what it refuses. The consent and the restore
 with a real manager are checked on the test VMs (madmin-manager CI plays the
 manager side with a fake agent)."""
@@ -23,9 +23,10 @@ def test_status_without_a_manager(token):
     assert sup["consent_hours_max"] == 24
 
 
-def test_menu_has_the_page(token):
+def test_no_menu_entry(token):
+    # In Settings since 2.45.0, not a page of its own
     status, out = request("GET", "/api/ui/menu", token=token)
-    assert status == 200 and "#manager" in [i["route"] for i in out["core"]]
+    assert status == 200 and "#manager" not in [i["route"] for i in out["core"]]
 
 
 def test_needs_a_login():
@@ -44,6 +45,9 @@ def test_nothing_to_allow_without_a_manager(token):
 
 
 def test_consent_limits(token):
+    status, _ = request("POST", "/api/manager/support/consent",
+                        {"ui": True, "hours": 1, "reason": "x" * 501, "password": PASSWORD}, token=token)
+    assert status == 422
     for hours in (0, 25):
         status, _ = request("POST", "/api/manager/support/consent",
                             {"ui": True, "hours": hours, "password": PASSWORD}, token=token)

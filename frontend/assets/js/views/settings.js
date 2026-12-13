@@ -8,6 +8,7 @@ import { checkPermission, applyTheme, getCurrentTheme, getUser } from '../app.js
 import { rebootHost } from '../reboot.js';
 import { t, init as i18nInit, getLang } from '../i18n.js';
 import { actionAttrs, registerActions } from '../utils.js';
+import { initManagerSettings, managerBackupsHtml, managerCardHtml } from './settings-manager.js';
 
 /**
  * Render the settings view
@@ -530,6 +531,7 @@ export async function render(container, params = []) {
                             </table>
                         </div>
                     </div>
+                    ${managerBackupsHtml()}
                 </div>
             </div>
 
@@ -574,6 +576,8 @@ export async function render(container, params = []) {
                 </div>
             </div>
             ` : ''}
+
+            ${managerCardHtml()}
 
             <!-- System Management -->
             ${canManageServices ? `
@@ -655,6 +659,7 @@ export async function render(container, params = []) {
 
     await loadSettings();
     setupEventListeners();
+    initManagerSettings();
 
     // #settings/system: opened from the "refresh required" toasts
     if (params?.[0] === 'system') {

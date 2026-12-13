@@ -25,7 +25,6 @@ const views = {
     'settings': () => import('./views/settings.js'),
     'modules': () => import('./views/modules.js'),
     'logs': () => import('./views/logs.js'),
-    'manager': () => import('./views/manager.js'),
 };
 
 // Current user data
@@ -766,7 +765,6 @@ function getViewTitle(viewName) {
         'network': t('menu.network'),
         'crontab': t('menu.crontab'),
         'settings': t('menu.settings'),
-        'manager': t('menu.manager'),
         'modules': t('menu.modules'),
         'logs': t('menu.logs'),
     };

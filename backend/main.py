@@ -686,11 +686,6 @@ def create_app() -> FastAPI:
              "permission": ["settings.view", "smtp.view", "backup.view", "services.manage"]},
             {"label": "menu.modules", "icon": "puzzle", "route": "#modules", "permission": "modules.view"},
         ]
-        # The manager page: the customer's own superusers only (support access
-        # and restore are theirs to decide), never a manager support account
-        if current_user.is_superuser and not current_user.is_manager_support:
-            core_menu.append({"label": "menu.manager", "icon": "building-broadcast-tower",
-                              "route": "#manager", "permission": None})
         
         # Add module menu items
         module_menu = module_loader.get_menu_items()
