@@ -108,6 +108,9 @@ MANAGER_CA_SHA256="${MADMIN_MANAGER_CA_SHA256:-}"
 # Reinstall of an enrolled instance: after the enrollment (token), restore the
 # configuration from a backup the manager keeps: "latest" or a backup id.
 MANAGER_RESTORE=""
+# Release channel the updater accepts from a repository's index: stable (the
+# default) or candidate (test instances). Root's file, /etc/madmin/channel.
+RELEASE_CHANNEL=""
 
 while [[ "$#" -gt 0 ]]; do
     case $1 in
@@ -126,9 +129,15 @@ while [[ "$#" -gt 0 ]]; do
         --manager-url) MANAGER_URL="$2"; shift ;;
         --manager-ca-sha256) MANAGER_CA_SHA256="$2"; shift ;;
         --manager-restore) MANAGER_RESTORE="$2"; shift ;;
+        --channel) RELEASE_CHANNEL="$2"; shift ;;
     esac
     shift
 done
+
+case "$RELEASE_CHANNEL" in
+    ""|stable|candidate) ;;
+    *) log_error "--channel: stable or candidate"; exit 1 ;;
+esac
 
 # --- Root check ---
 if [[ $EUID -ne 0 ]]; then
@@ -337,6 +346,13 @@ MOCK_IPTABLES=false
 EOF
 
 chmod 600 $INSTALL_DIR/etc/madmin.env
+
+if [ -n "$RELEASE_CHANNEL" ]; then
+    mkdir -p -m 755 /etc/madmin
+    printf '%s\n' "$RELEASE_CHANNEL" > /etc/madmin/channel
+    chmod 644 /etc/madmin/channel
+    log_info "Release channel: $RELEASE_CHANNEL"
+fi
 
 log_success "MADMIN deployed."
 

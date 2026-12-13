@@ -9,8 +9,10 @@ from /opt/madmin/updater/, never from inside a release. Started by the
 agent with systemd-run (so it survives the restart of MADMIN) or by root:
 
     madmin-update verify FILE.release        check signature and payload, print the manifest
+        [--index INDEX.json] [--from-repo]
     madmin-update install FILE.release       update (snapshot, switch, health gate, rollback)
-        [--deadline SECONDS] [--no-manager] [--command-id ID]
+        [--deadline SECONDS] [--no-manager] [--command-id ID] [--index INDEX.json] [--from-repo]
+    madmin-update verify-index INDEX.json    check a signed release index (INDEX.json.sig next to it)
     madmin-update rollback                   back to the previous release (restores its snapshot)
     madmin-update recover [--boot]           finish or undo an interrupted update (--boot: from the
                                              unit ordered before madmin.service, which starts it after)
@@ -43,6 +45,15 @@ Layout (layout 1):
     /opt/madmin/data/            DATA_DIR (the user madmin's, as backups/ and uploads/), never inside a release
     /opt/madmin/updater/         this file, madmin-rescue, keys/*.pem (release keys)
     /opt/madmin/state/           update.json (journal), snapshots/, downloads/
+
+A release from a repository (the manager, --from-repo) may come with the
+signed release index (--index, its .sig next to it). Then, before the tar is
+opened: the index signature by a trusted key, its serial not lower than the
+last accepted (state/index-serial), not expired; the size and sha256 of the
+whole file those of an entry not withdrawn; a candidate only when
+/etc/madmin/channel says candidate. Once an index was accepted, a release from a
+repository without one is refused: a repository cannot go back to unindexed
+releases. A file installed by root by hand (no --from-repo) needs no index.
 
 An update, every step written to the journal before it starts:
 
@@ -113,6 +124,9 @@ KERNEL_TRIAL_MINUTES = 15
 GRUB_CFG = "/boot/grub/grub.cfg"
 SHUTDOWN_SCHEDULED = "/run/systemd/shutdown/scheduled"
 SNAPSHOT_DAYS = 7
+INDEX_SERIAL = f"{STATE}/index-serial"
+CHANNEL_FILE = "/etc/madmin/channel"
+INDEX_MAX = 1 << 20
 OUTER_MEMBERS = {"manifest.json", "manifest.json.sig", "payload.tar.gz"}
 
 # Journal steps, in order; a failure at or after "snapshot" rolls back
@@ -286,12 +300,110 @@ def read_outer(path: str) -> dict:
     return out
 
 
-def verify(path: str) -> dict:
-    """Signature of the manifest, then the payload hash. Returns the manifest."""
-    members = read_outer(path)
+def signed_by(data_path: str, sig_path: str):
+    """The trusted release key that signed the file (Ed25519, raw signature), or None."""
     keys = trusted_keys()
     if not keys:
         raise UpdateError("no trusted release key (updater/keys, /etc/madmin/release-keys.d)")
+    for key in keys:
+        r = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", key, "-rawin",
+                            "-in", data_path, "-sigfile", sig_path],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if r.returncode == 0:
+            return os.path.basename(key)
+    return None
+
+
+def _iso(value) -> float:
+    if not isinstance(value, str) or len(value) > 40:
+        raise UpdateError(f"index: bad time {value!r}")
+    try:
+        d = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise UpdateError(f"index: bad time {value!r}")
+    return (d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)).timestamp()
+
+
+def accepted_serial() -> int:
+    try:
+        return int(_read(INDEX_SERIAL).strip() or 0)
+    except ValueError:
+        return 0
+
+
+def channel() -> str:
+    return "candidate" if _read(CHANNEL_FILE).strip() == "candidate" else "stable"
+
+
+def check_index(index_path: str) -> dict:
+    """A signed release index: signature, serial, expiry. Returns it (with _signed_by)."""
+    sig_path = index_path + ".sig"
+    for p, limit in ((index_path, INDEX_MAX), (sig_path, 1024)):
+        if not os.path.isfile(p) or os.path.getsize(p) > limit:
+            raise UpdateError(f"index: {os.path.basename(p)} missing or too large")
+    signer = signed_by(index_path, sig_path)
+    if signer is None:
+        raise UpdateError("index not signed by a trusted release key")
+    index = read_json(index_path)
+    if not isinstance(index, dict) or index.get("format") != 1 or not isinstance(index.get("releases"), list):
+        raise UpdateError("unsupported index format")
+    serial = index.get("serial")
+    if not isinstance(serial, int) or isinstance(serial, bool) or serial < 1:
+        raise UpdateError("index: bad serial")
+    if serial < accepted_serial():
+        raise UpdateError(f"index serial {serial} older than the one already accepted ({accepted_serial()})")
+    if _iso(index.get("expires")) <= time.time():
+        raise UpdateError(f"index expired on {index.get('expires')}: install by hand, or get a newer index")
+    index["_signed_by"] = signer
+    return index
+
+
+def check_file_in_index(path: str, index: dict) -> dict:
+    """Size and sha256 of the whole release file against the index, before
+    anything opens it. Returns the entry."""
+    size = os.path.getsize(path)
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    digest = h.hexdigest()
+    for entry in index["releases"]:
+        if isinstance(entry, dict) and entry.get("file_sha256") == digest and entry.get("file_size") == size:
+            break
+    else:
+        raise UpdateError("release file not in the signed index (size or sha256)")
+    if entry.get("withdrawn") is not False:
+        raise UpdateError(f"release {entry.get('release_id')} withdrawn from the index")
+    if entry.get("channel") != "stable" and channel() != "candidate":
+        raise UpdateError(f"release {entry.get('release_id')} is a {entry.get('channel')}: this instance takes "
+                          f"stable releases only ({CHANNEL_FILE})")
+    return entry
+
+
+def check_source(path: str, index_path, from_repo: bool):
+    """The index checks of a release from a repository; None when there is
+    no index to check (by hand, or no index ever accepted)."""
+    if not index_path:
+        if from_repo and accepted_serial():
+            raise UpdateError("a signed release index was accepted before: releases from a repository need one")
+        return None
+    index = check_index(index_path)
+    entry = check_file_in_index(path, index)
+    return index, entry
+
+
+def accept_index(index: dict) -> None:
+    if index["serial"] > accepted_serial():
+        os.makedirs(STATE, mode=0o700, exist_ok=True)
+        with open(INDEX_SERIAL + ".tmp", "w") as f:
+            f.write(f"{index['serial']}\n")
+        os.replace(INDEX_SERIAL + ".tmp", INDEX_SERIAL)
+
+
+def verify(path: str, indexed=None) -> dict:
+    """Signature of the manifest, then the payload hash. Returns the manifest.
+    indexed: (index, entry) already checked against the whole file."""
+    members = read_outer(path)
     with tempfile.TemporaryDirectory() as tmp, tarfile.open(path, "r:") as tar:
         for name in ("manifest.json", "manifest.json.sig"):
             if members[name].size > 1 << 20:
@@ -299,14 +411,7 @@ def verify(path: str) -> dict:
             with open(os.path.join(tmp, name), "wb") as f:
                 f.write(tar.extractfile(members[name]).read())
         manifest_path = os.path.join(tmp, "manifest.json")
-        signer = None
-        for key in keys:
-            r = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", key, "-rawin",
-                                "-in", manifest_path, "-sigfile", os.path.join(tmp, "manifest.json.sig")],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if r.returncode == 0:
-                signer = os.path.basename(key)
-                break
+        signer = signed_by(manifest_path, os.path.join(tmp, "manifest.json.sig"))
         if signer is None:
             raise UpdateError("manifest not signed by a trusted release key")
         manifest = read_json(manifest_path)
@@ -318,6 +423,9 @@ def verify(path: str) -> dict:
             h.update(chunk)
         if h.hexdigest() != manifest.get("payload_sha256"):
             raise UpdateError("payload does not match the signed manifest")
+    if indexed is not None and manifest.get("release_id") != indexed[1].get("release_id"):
+        raise UpdateError(f"the index lists this file as {indexed[1].get('release_id')}, "
+                          f"the manifest says {manifest.get('release_id')}")
     manifest["_signed_by"] = signer
     return manifest
 
@@ -921,9 +1029,17 @@ def lock():
 
 
 def cmd_verify(args) -> None:
-    manifest = verify(args.file)
+    indexed = check_source(args.file, args.index, args.from_repo)
+    manifest = verify(args.file, indexed)
     check_applicable(manifest)
     print(json.dumps(manifest, indent=2))
+
+
+def cmd_verify_index(args) -> None:
+    index = check_index(args.file)
+    print(json.dumps({"serial": index["serial"], "expires": index.get("expires"), "signed_by": index["_signed_by"],
+                      "releases": len(index["releases"]), "accepted_serial": accepted_serial(),
+                      "channel": channel()}, indent=2))
 
 
 def cmd_install(args) -> None:
@@ -944,8 +1060,11 @@ def cmd_install(args) -> None:
         pass
     target = None
     try:
-        manifest = verify(args.file)
+        indexed = check_source(args.file, args.index, args.from_repo)
+        manifest = verify(args.file, indexed)
         check_applicable(manifest)
+        if indexed is not None:
+            accept_index(indexed[0])
         rid = manifest["release_id"]
         journal(release_id=rid, signed_by=manifest["_signed_by"], step="unpack")
         log(f"updating {from_release} -> {rid} (signed by {manifest['_signed_by']})")
@@ -1166,8 +1285,14 @@ def main() -> None:
     sub = p.add_subparsers(dest="cmd", required=True)
     v = sub.add_parser("verify")
     v.add_argument("file")
+    v.add_argument("--index", default=None, help="signed release index (INDEX.sig next to it)")
+    v.add_argument("--from-repo", action="store_true", help="the file comes from a repository (the manager)")
+    vi = sub.add_parser("verify-index")
+    vi.add_argument("file")
     i = sub.add_parser("install")
     i.add_argument("file")
+    i.add_argument("--index", default=None, help="signed release index (INDEX.sig next to it)")
+    i.add_argument("--from-repo", action="store_true", help="the file comes from a repository (the manager)")
     i.add_argument("--deadline", type=int, default=DEFAULT_DEADLINE)
     i.add_argument("--no-manager", action="store_true", help="health gate without the manager's confirmation")
     i.add_argument("--command-id", default=None)
@@ -1193,7 +1318,8 @@ def main() -> None:
     args = p.parse_args()
     if os.geteuid() != 0:
         sys.exit("madmin-update must run as root")
-    handlers = {"verify": cmd_verify, "install": cmd_install, "rollback": cmd_rollback, "recover": cmd_recover,
+    handlers = {"verify": cmd_verify, "verify-index": cmd_verify_index, "install": cmd_install,
+                "rollback": cmd_rollback, "recover": cmd_recover,
                 "status": cmd_status, "rebuild-venv": cmd_rebuild_venv, "bootstrap": cmd_bootstrap,
                 "os-upgrade": cmd_os_upgrade, "reboot": cmd_reboot, "reboot-cancel": cmd_reboot_cancel,
                 "kernel-confirm": cmd_kernel_confirm, "boot-check": cmd_boot_check}

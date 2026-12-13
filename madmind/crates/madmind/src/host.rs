@@ -27,6 +27,9 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(120);
 const TASK_TIMEOUT: Duration = Duration::from_secs(200);
 
 const STATE_DIR: &str = "opt/madmin/state";
+const DOWNLOADS: &str = "opt/madmin/data/downloads";
+/// The signed release index and its signature, as madmin-update takes them.
+const INDEX_FILES: [(&str, u64); 2] = [("index.json", 1 << 20), ("index.json.sig", 1024)];
 /// Start of an error that only says to try later.
 const BUSY: &str = "busy: ";
 
@@ -261,10 +264,22 @@ impl Host {
     fn perform(&self, task: &HostTask) -> Result<HostReply, String> {
         let mut reply = HostReply::default();
         match task {
-            HostTask::Update { release_id, sha256, command_id, deadline } => {
+            HostTask::Update { release_id, sha256, command_id, deadline, index } => {
                 let file = self.take_release(release_id, sha256)?;
                 let name = file.to_string_lossy().into_owned();
-                if let Err(e) = self.update_cmd(&["verify", &name], VERIFY_TIMEOUT) {
+                // from a repository: the updater wants its index once it
+                // accepted one (no going back to unindexed releases)
+                let mut source = vec!["--from-repo".to_string()];
+                if *index {
+                    let taken = self.take_index().map_err(|e| {
+                        sysutil::remove(&file);
+                        format!("release refused: {e}")
+                    })?;
+                    source.extend(["--index".to_string(), taken.to_string_lossy().into_owned()]);
+                }
+                let source: Vec<&str> = source.iter().map(String::as_str).collect();
+                let verify = [&["verify", name.as_str()][..], &source[..]].concat();
+                if let Err(e) = self.update_cmd(&verify, VERIFY_TIMEOUT) {
                     sysutil::remove(&file);
                     return Err(format!("release refused: {e}"));
                 }
@@ -274,6 +289,7 @@ impl Host {
                 let deadline = deadline.map(|d| format!("--deadline={d}"));
                 let mut cmd = vec![&*python, &updater, "install", &name, &command];
                 cmd.extend(deadline.as_deref());
+                cmd.extend(source.iter().copied());
                 self.start(&unit, "MADMIN update", &[], &cmd)?;
                 reply.unit = Some(unit);
             }
@@ -398,6 +414,29 @@ impl Host {
         Ok(reply)
     }
 
+    /// The signed release index from the backend's downloads next to the
+    /// release taken by `take_release` (which empties the directory first).
+    /// Only copied: the updater checks it (signature, serial, expiry, the
+    /// release's size and sha256) before it opens the release.
+    fn take_index(&self) -> Result<PathBuf, String> {
+        use std::io::Read as _;
+        let dir = self.path(STATE_DIR).join("downloads");
+        for (name, max) in INDEX_FILES {
+            let from = self.path(DOWNLOADS).join(name);
+            let err = |e: std::io::Error| format!("{name}: {e}");
+            if !std::fs::symlink_metadata(&from).map_err(err)?.is_file() {
+                return Err(format!("{name}: not a file"));
+            }
+            let mut data = Vec::new();
+            std::fs::File::open(&from).map_err(err)?.take(max + 1).read_to_end(&mut data).map_err(err)?;
+            if data.len() as u64 > max {
+                return Err(format!("{name}: too large"));
+            }
+            sysutil::write_file(&dir.join(name), &data, 0o600).map_err(err)?;
+        }
+        Ok(dir.join(INDEX_FILES[0].0))
+    }
+
     /// The release from the backend's downloads into a directory only root
     /// writes: what is checked is what gets installed.
     fn take_release(&self, release_id: &str, sha256: &str) -> Result<PathBuf, String> {
@@ -405,7 +444,7 @@ impl Host {
         use std::io::{Read as _, Write as _};
         use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
         let name = format!("{release_id}.release");
-        let from = self.path("opt/madmin/data/downloads").join(&name);
+        let from = self.path(DOWNLOADS).join(&name);
         let err = |e: std::io::Error| format!("{name}: {e}");
         // not through a link: the file is copied with root's rights
         if !std::fs::symlink_metadata(&from).map_err(err)?.is_file() {
@@ -559,6 +598,7 @@ mod tests {
             sha256: sha.into(),
             command_id: CMD.into(),
             deadline: Some(600),
+            index: false,
         };
         // sha256 of "release"
         let sha = "a4d451ec8f3c4ad04b3a3d1cb2d8b7ebb4e7ef0d8e3b7a5f0d1a8b6fcbd1f3c9";
@@ -590,6 +630,33 @@ mod tests {
         let c = calls(d);
         assert!(c.starts_with("python3 /opt/madmin/updater/madmin-update verify /opt/madmin/state/downloads/"), "{c}");
         assert!(c.contains("--unit=madmin-update-01234567") && c.contains("--command-id=0123456789ab --deadline=600"));
+        assert!(c.contains("verify /opt/madmin/state/downloads/2.36.0+abc.release --from-repo\n"), "{c}");
+        assert!(c.contains("--deadline=600 --from-repo\n"), "{c}");
+
+        // with the repository's index: copied next to the release, both commands get it
+        let indexed = HostTask::Update {
+            release_id: "2.36.0+abc".into(),
+            sha256: sha.clone(),
+            command_id: CMD.into(),
+            deadline: None,
+            index: true,
+        };
+        put(d, file, "release");
+        assert!(h.perform(&indexed).is_err_and(|e| e.contains("index.json") && e.contains("No such file")));
+        assert!(!copy.exists());
+        put(d, file, "release");
+        put(d, "opt/madmin/data/downloads/index.json", "{}");
+        put(d, "opt/madmin/data/downloads/index.json.sig", &"s".repeat(1025));
+        assert!(h.perform(&indexed).is_err_and(|e| e.ends_with("index.json.sig: too large")));
+        put(d, file, "release");
+        put(d, "opt/madmin/data/downloads/index.json.sig", "sig");
+        calls(d);
+        must(h.perform(&indexed));
+        assert_eq!(must(std::fs::read(d.join("opt/madmin/state/downloads/index.json.sig"))), b"sig");
+        let c = calls(d);
+        let idx = "--from-repo --index /opt/madmin/state/downloads/index.json\n";
+        assert!(c.contains(&format!("verify /opt/madmin/state/downloads/2.36.0+abc.release {idx}")), "{c}");
+        assert!(c.contains(&format!("--command-id=0123456789ab {idx}")), "{c}");
 
         let confirm = HostTask::UpdateConfirm { release_id: "2.36.0+abc".into() };
         assert!(!must(h.perform(&confirm)).changed);

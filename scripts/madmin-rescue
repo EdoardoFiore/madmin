@@ -14,8 +14,9 @@ agent's reports are answered it does nothing. Otherwise:
 3. the manager answers with at most one action, chosen by a superuser in
    the UI, from a closed list: none, restart (madmin.service), rollback
    (madmin-update rollback), install {release_id, sha256} (a release the
-   manager holds, verified by madmin-update like any update). Each action
-   id runs once; its outcome is in the next report.
+   manager holds, verified by madmin-update like any update from the
+   manager, with its signed release index when the manager has one). Each
+   action id runs once; its outcome is in the next report.
 
 It never opens a shell, a tunnel or support access: with MADMIN down there
 is no audit log to record them.
@@ -132,6 +133,21 @@ def download(conn, release_id, sha256):
     return dest
 
 
+def fetch_index(conn):
+    """The manager's signed release index (index.json + .sig) in DOWNLOADS, or None."""
+    os.makedirs(DOWNLOADS, mode=0o700, exist_ok=True)
+    dest = f"{DOWNLOADS}/index.json"
+    for name, limit in (("index.json", 1 << 20), ("index.json.sig", 1024)):
+        conn.request("GET", f"/agent/{name}")
+        r = conn.getresponse()
+        body = r.read(limit + 1)
+        if r.status != 200 or len(body) > limit:
+            return None
+        with open(f"{DOWNLOADS}/{name}", "wb") as f:
+            f.write(body)
+    return dest
+
+
 def act(action: dict, conn) -> dict:
     kind = action.get("action")
     if kind == "restart":
@@ -142,8 +158,9 @@ def act(action: dict, conn) -> dict:
         return {"ok": r.returncode == 0, "output": (r.stdout + r.stderr)[-1000:]}
     if kind == "install":
         path = download(conn, str(action["release_id"]), str(action["sha256"]))
-        r = subprocess.run(["/usr/bin/python3", UPDATER, "install", path], capture_output=True, text=True,
-                           timeout=7200)
+        index = fetch_index(conn)
+        cmd = ["/usr/bin/python3", UPDATER, "install", path, "--from-repo"] + (["--index", index] if index else [])
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=7200)
         return {"ok": r.returncode == 0, "output": (r.stdout + r.stderr)[-1000:]}
     return {"ok": False, "output": f"unknown action {kind!r}"}
 

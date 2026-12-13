@@ -31,6 +31,11 @@ pub enum HostTask {
         command_id: String,
         /// The updater's health gate, seconds.
         deadline: Option<u32>,
+        /// The repository's signed release index (`index.json` and
+        /// `index.json.sig`) is next to the release in the downloads: the
+        /// updater checks the release against it.
+        #[serde(default)]
+        index: bool,
     },
     /// The release being verified is fine (the manager saw it).
     UpdateConfirm {
@@ -124,7 +129,7 @@ impl HostTask {
     pub fn check(&self) -> Result<(), String> {
         let ok = |good: bool, what: &str| if good { Ok(()) } else { Err(format!("{what}: not valid")) };
         match self {
-            Self::Update { release_id, sha256, command_id, deadline } => {
+            Self::Update { release_id, sha256, command_id, deadline, .. } => {
                 ok(id(release_id, 80), "release_id")?;
                 ok(hex(sha256, 64), "sha256")?;
                 ok(id(command_id, 64) && command_id.len() >= 8, "command_id")?;
@@ -227,6 +232,7 @@ mod tests {
         let sha = "a".repeat(64);
         for good in [
             json!({"action": "update", "release_id": "2.36.0+0123abc", "sha256": sha, "command_id": "0123456789ab"}),
+            json!({"action": "update", "release_id": "a", "sha256": sha, "command_id": "01234567", "index": true}),
             json!({"action": "upgrade", "command_id": "0123456789ab", "scope": "security"}),
             json!({"action": "reboot", "delay_minutes": 5, "reason": "kernel (è ora)"}),
             json!({"action": "kernel_confirm", "kernel": "7.0.0-12-generic"}),
@@ -245,6 +251,7 @@ mod tests {
             json!({"action": "update", "release_id": "a/b", "sha256": sha, "command_id": "0123456789ab"}),
             json!({"action": "update", "release_id": "a", "sha256": "A", "command_id": "0123456789ab"}),
             json!({"action": "update", "release_id": "a", "sha256": sha, "command_id": "--x45678"}),
+            json!({"action": "update", "release_id": "a", "sha256": sha, "command_id": "01234567", "index": "x"}),
             json!({"action": "upgrade", "command_id": "0123456789ab", "scope": "nginx"}),
             json!({"action": "reboot", "delay_minutes": 5, "reason": "a\nb"}),
             json!({"action": "reboot", "delay_minutes": 5000, "reason": "a"}),
