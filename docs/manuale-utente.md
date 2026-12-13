@@ -921,6 +921,8 @@ Con licenze attive dal manager lo scollegamento è rifiutato: i moduli con licen
 
 **Backup sul manager.** Il manager conserva i backup della configurazione ma non li ripristina: lo fai da Impostazioni → Backup → Backup sul manager con **Ripristina** (password e 2FA; la configurazione attuale viene sostituita e MADMIN si riavvia). Dalla shell di root: `python -m core.manager backups` e `python -m core.manager restore --latest` (dalla directory `backend` con il venv). Una reinstallazione con il token del manager può ripristinare subito l'ultimo backup: `setup-madmin.sh ... --manager-token-file <file> --manager-restore latest`.
 
+**Aggiornamenti.** Con un manager (o con il repository tenuto dopo lo scollegamento) la scheda mostra la sezione **Aggiornamenti**: versione installata, data di fine supporto (avviso 30 giorni prima), release più recenti con livello di sicurezza e vulnerabilità corrette, validità dell'indice delle release. L'indice è firmato con le chiavi di release e l'istanza lo verifica con le proprie: il manager non può farle installare una release che l'indice non elenca, una ritirata o una più vecchia. **Controlla ora** lo scarica subito (altrimenti ogni 6 ore). Le istanze di prova ricevono anche le release *candidate* solo se installate con `setup-madmin.sh --channel candidate` (file `/etc/madmin/channel`, di root).
+
 ## 10. Configurazioni Comuni
 
 Esempi tipici con il firewall del portale. Negli esempi `eth0` è la WAN e `eth1` la LAN.
