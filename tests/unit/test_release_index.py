@@ -220,3 +220,42 @@ def test_no_api_adds_release_keys():
     assert [p.name for p in found] == ["updates.py"]
     text = found[0].read_text()
     assert "write" not in text[text.index("def _trusted_keys"):text.index("def verify")]
+
+
+# --- Fixes suggested by the manager (index draft) ---
+
+def test_py_version_order():
+    order = ["1.0.dev1", "1.0a1", "1.0b2", "1.0rc1.dev1", "1.0rc1", "1.0", "1.0.post1.dev1", "1.0.post1",
+             "1.0.1", "1.10", "2.0+local"]
+    keys = [protocol.py_version_key(v) for v in order]
+    assert keys == sorted(keys) and None not in keys
+    assert protocol.py_version_key("1.0") == protocol.py_version_key("1.0.0")
+    # not comparable: fixes nothing
+    assert protocol.py_version_key("1!2.0") is None and protocol.py_version_key("latest") is None
+
+
+def test_fixes_for_matches_the_release_versions():
+    suggested = [
+        {"id": "CVE-2026-1", "component": "python:cryptography", "severity": "high", "fixed_version": "44.0.1"},
+        {"id": "CVE-2026-2", "component": "python:jinja2", "severity": "critical", "fixed_version": "3.2"},
+        {"id": "CVE-2026-3", "component": "python:typing-extensions", "severity": "medium", "fixed_version": "4"},
+        {"id": "CVE-2026-1", "component": "python:cryptography", "severity": "high", "fixed_version": "44.0.1"},
+        {"id": "bad id!", "component": "python:x", "fixed_version": "1"},
+        {"id": "CVE-2026-4", "component": "os", "fixed_version": "1"},
+        "junk",
+    ]
+    fixes = protocol.fixes_for(suggested, {"cryptography": "44.0.2", "Jinja2": "3.1.9",
+                                           "typing_extensions": "4.12.0"})
+    assert fixes == [{"id": "CVE-2026-1", "component": "python:cryptography", "severity": "high"},
+                     {"id": "CVE-2026-3", "component": "python:typing-extensions", "severity": "medium"}]
+    assert protocol.security_for(fixes) == "high"
+    assert protocol.security_for([{"severity": "medium"}]) == "none"
+    assert protocol.fixes_for(suggested, None) == [] and protocol.fixes_for(None, {"jinja2": "9"}) == []
+    # what the index accepts
+    protocol.parse_index(json.dumps(index(entry(fixes=fixes, security="high"))).encode())
+
+
+def test_suggested_fixes_are_not_part_of_the_index():
+    raw = index(entry())
+    raw[protocol.DRAFT_SUGGESTED] = [{"id": "CVE-2026-1", "component": "python:a", "fixed_version": "1"}]
+    assert protocol.DRAFT_SUGGESTED not in protocol.parse_index(json.dumps(raw).encode())

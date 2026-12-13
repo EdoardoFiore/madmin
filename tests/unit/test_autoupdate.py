@@ -66,6 +66,11 @@ def test_ring_and_spread():
     assert protocol.update_ring("id-1", canary=True) == 0 and protocol.update_ring("id-1", rings=1) == 0
     assert protocol.update_ring("id-1", rings=99) < protocol.UPDATE_RINGS_MAX
     assert protocol.update_ring("id-7") == protocol.update_ring("id-7")
+    # the manager's label canary, one reading for rings and rollouts
+    for value, canary in ((None, False), ("", False), (" 0 ", False), ("False", False), ("no", False),
+                          ("OFF", False), (False, False), (0, False), ("true", True), ("si", True),
+                          ("yes", True), ("1", True), (True, True), ("x", True)):
+        assert protocol.is_canary(value) is canary, value
     assert 0 <= autoupdate.spread("2.48.0+bbb") < 60
     assert autoupdate.spread("2.48.0+bbb") == autoupdate.spread("2.48.0+bbb")
     assert protocol.parse_updates({"ring": 1, "hold": ["2.48.0+bbb", "../x", 3]}) == {"ring": 1, "hold": ["2.48.0+bbb"]}
