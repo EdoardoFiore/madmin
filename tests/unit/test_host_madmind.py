@@ -55,16 +55,24 @@ def test_update(mock, monkeypatch, tmp_path):
     monkeypatch.setattr(manager_agent, "identity", object())
     seen = {}
 
-    def download(_identity, release_id, sha256, dest, report):
+    monkeypatch.setattr(update.updates, "source",
+                        lambda: {"kind": "manager", "url": "https://m.example/agent", "ssl": lambda: None})
+
+    async def no_index(_dest):
+        return False
+    monkeypatch.setattr(update.updates, "fetch_for_install", no_index)
+
+    def download(url, _ssl, sha256, dest, report):
         Path(dest).parent.mkdir(parents=True)
         Path(dest).write_bytes(b"release")
-        seen["dest"] = dest
+        seen["dest"], seen["url"] = dest, url
     monkeypatch.setattr(update, "_download", download)
     sha = hashlib.sha256(b"release").hexdigest()
     args = update.UpdateArgs(release_id="2.37.0+bbb", sha256=sha)
     out = asyncio.run(update._update(args, ctx()))
     assert out["unit"] == "madmin-update" and out["started"]
     assert seen["dest"] == str(tmp_path / "downloads" / "2.37.0+bbb.release") and not Path(seen["dest"]).exists()
+    assert seen["url"] == "https://m.example/agent/releases/2.37.0%2Bbbb"
     assert mock.host_tasks == [{"action": "update", "release_id": "2.37.0+bbb", "sha256": sha,
                                 "command_id": ctx().cmd_id, "deadline": None}]
     mock.host["update"] = {"result": "verifying", "release_id": "2.37.0+bbb", "log_tail": "x", "pid": 1}
@@ -213,3 +221,26 @@ def test_core_runs_no_privileged_command():
     found = {f.relative_to(CORE).as_posix() for f in CORE.rglob("*.py")
              if re.search(r"subprocess\.(run|Popen|call)|create_subprocess|os\.system", f.read_text())}
     assert found == allowed
+
+
+def test_install_uploaded(mock, monkeypatch, tmp_path):
+    """A .release the local administrator uploaded: no download, no index,
+    installed like by hand (madmind: no --from-repo, gate without the manager)."""
+    sha = hashlib.sha256(b"release").hexdigest()
+    dest = tmp_path / "downloads" / "2.37.0+bbb.release"
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(b"release")
+    called = []
+    monkeypatch.setattr(update, "_download", lambda *a: called.append("download"))
+
+    async def fetch(_dest):
+        called.append("index")
+        return True
+    monkeypatch.setattr(update.updates, "fetch_for_install", fetch)
+    out = asyncio.run(update.install("2.37.0+bbb", sha, "0123456789ab", uploaded=True))
+    assert out["started"] and called == [] and not dest.exists()
+    assert mock.host_tasks == [{"action": "update", "release_id": "2.37.0+bbb", "sha256": sha,
+                                "command_id": "0123456789ab", "deadline": None, "manual": True}]
+    with pytest.raises(CommandError) as e:      # from a repository, without one
+        asyncio.run(update.install("2.38.0+ccc", sha, "0123456789ab"))
+    assert e.value.code == protocol.ERR_PRECONDITION

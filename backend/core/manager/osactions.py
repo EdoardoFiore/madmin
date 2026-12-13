@@ -383,9 +383,9 @@ async def _os_services_restart(args: ServicesRestartArgs, ctx: CommandContext) -
 AUTOUPDATE_DROPIN = "/etc/systemd/system/apt-daily-upgrade.timer.d/50-madmin.conf"
 
 
-def autoupdate_state() -> dict:
-    """The time set by the manager (drop-in) and the next run."""
-    import subprocess
+def autoupdate_window() -> dict:
+    """The time set by the manager (drop-in): {time, tz, randomize_minutes},
+    None where there is no drop-in. Reads one file."""
     state = {"time": None, "tz": None, "randomize_minutes": None}
     try:
         text = open(AUTOUPDATE_DROPIN).read()
@@ -397,6 +397,13 @@ def autoupdate_state() -> dict:
             state["randomize_minutes"] = int(m.group(1))
     except OSError:
         pass
+    return state
+
+
+def autoupdate_state() -> dict:
+    """The time set by the manager (drop-in) and the next run."""
+    import subprocess
+    state = autoupdate_window()
     state["next_run"] = None
     try:
         out = subprocess.run(["systemctl", "list-timers", "apt-daily-upgrade.timer", "--all", "--output=json"],

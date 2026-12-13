@@ -82,14 +82,27 @@ class UpdateArgs(CommandArgs):
     deadline: Optional[int] = Field(default=None, ge=60, le=3600)
 
 
-def _download(identity, release_id: str, sha256: str, dest: str, report) -> None:
+class DownloadError(CommandError):
+    def __init__(self, message: str, status: int = 0):
+        super().__init__(message)
+        self.status = status
+
+
+def release_url(src: dict, release_id: str) -> str:
+    """Where a release is in a repository (updates.source()): the manager's
+    /agent/releases/<id>, the old manager's /repo/releases/<id>.release."""
+    rid = quote(release_id, safe="")
+    return f"{src['url']}/releases/{rid}" + (".release" if src["kind"] == "repo" else "")
+
+
+def _download(url: str, ssl_ctx, sha256: str, dest: str, report) -> None:
     os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
     part = dest + ".part"
     h = hashlib.sha256()
-    with httpx.Client(verify=identity.ssl_context(), timeout=httpx.Timeout(60, read=300)) as client:
-        with client.stream("GET", f"{identity.manager_url}/agent/releases/{quote(release_id, safe='')}") as r:
+    with httpx.Client(verify=ssl_ctx, timeout=httpx.Timeout(60, read=300)) as client:
+        with client.stream("GET", url) as r:
             if r.status_code != 200:
-                raise CommandError(f"download rifiutato dal manager (HTTP {r.status_code})")
+                raise DownloadError(f"download rifiutato dal repository (HTTP {r.status_code})", r.status_code)
             total = int(r.headers.get("content-length") or 0)
             done, last = 0, -1
             fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -104,8 +117,64 @@ def _download(identity, release_id: str, sha256: str, dest: str, report) -> None
                         report(pct)
     if h.hexdigest() != sha256:
         os.unlink(part)
-        raise CommandError("file scaricato diverso da quello annunciato dal manager (sha256)")
+        raise CommandError("file scaricato diverso da quello annunciato (sha256)")
     os.replace(part, dest)
+
+
+async def install(release_id: str, sha256: str, command_id: str, report=None, deadline: Optional[int] = None,
+                  src: Optional[dict] = None, uploaded: bool = False) -> dict:
+    """Download a release from the repository `src` (or take the file the
+    local administrator uploaded into the downloads, `uploaded`), then
+    madmind checks it and starts the updater. Returns {release_id, unit}.
+    Raises CommandError (DownloadError with the HTTP status)."""
+    if _installing:
+        raise CommandError("un aggiornamento è già in corso", protocol.ERR_BUSY)
+    _installing.add(release_id)
+    try:
+        return await _install(release_id, sha256, command_id, report, deadline, src, uploaded)
+    finally:
+        _installing.discard(release_id)
+
+
+# One installation at a time: a command, the automatic updates, the local page
+_installing: set = set()
+
+
+async def _install(release_id, sha256, command_id, report, deadline, src, uploaded) -> dict:
+    report = report or (lambda step, pct=None, message=None: None)
+    if build_info()["layout"] < 1:
+        raise CommandError("installazione senza updater (layout precedente): reinstallare l'istanza",
+                           protocol.ERR_PRECONDITION)
+    if (await update_state() or {}).get("result") in ("running", "verifying"):
+        raise CommandError("un aggiornamento è già in corso", protocol.ERR_BUSY)
+    if build_info()["release_id"] == release_id:
+        raise CommandError("questa release è già installata", protocol.ERR_PRECONDITION)
+    dest = os.path.join(downloads_dir(), f"{release_id}.release")
+    try:
+        if not uploaded:
+            if src is None:
+                raise CommandError("nessun repository delle release", protocol.ERR_PRECONDITION)
+            report("download", 0)
+            await asyncio.to_thread(_download, release_url(src, release_id), src["ssl"](), sha256, dest,
+                                    lambda pct: report("download", pct))
+        report("verify")
+        extra = {}
+        if uploaded:
+            extra["manual"] = True
+        else:
+            try:
+                if await updates.fetch_for_install(downloads_dir()):
+                    extra["index"] = True
+            except (updates.RepositoryError, protocol.ReleaseIndexError, httpx.HTTPError) as e:
+                raise CommandError(f"indice delle release non valido: {e}")
+        reply = await host_task("release rifiutata o updater non avviato", "update", release_id=release_id,
+                                sha256=sha256, command_id=command_id, deadline=deadline, **extra)
+    finally:
+        if os.path.exists(dest):
+            os.unlink(dest)     # madmind installs its own copy
+        updates.remove_installed_index(downloads_dir())
+    report("started", message=reply["unit"])
+    return {"release_id": release_id, "unit": reply["unit"], "started": True}
 
 
 # Persistent result: MADMIN restarts during the update, and the command
@@ -113,32 +182,10 @@ def _download(identity, release_id: str, sha256: str, dest: str, report) -> None
 @command(protocol.CMD_UPDATE, UpdateArgs, timeout=1800, persist_result=True, progress=True)
 async def _update(args: UpdateArgs, ctx: CommandContext) -> dict:
     from .client import manager_agent
-    identity = manager_agent.identity
-    if identity is None:
+    if manager_agent.identity is None:
         raise CommandError("istanza non registrata", protocol.ERR_PRECONDITION)
-    if build_info()["layout"] < 1:
-        raise CommandError("installazione senza updater (layout precedente): reinstallare l'istanza",
-                           protocol.ERR_PRECONDITION)
-    if (await update_state() or {}).get("result") in ("running", "verifying"):
-        raise CommandError("un aggiornamento è già in corso", protocol.ERR_BUSY)
-    if build_info()["release_id"] == args.release_id:
-        raise CommandError("questa release è già installata", protocol.ERR_PRECONDITION)
-
-    dest = os.path.join(downloads_dir(), f"{args.release_id}.release")
-    ctx.report("download", 0)
-    await asyncio.to_thread(_download, identity, args.release_id, args.sha256, dest,
-                            lambda pct: ctx.report("download", pct))
-    ctx.report("verify")
-    try:
-        try:
-            indexed = await updates.fetch_for_install(downloads_dir())
-        except (updates.RepositoryError, protocol.ReleaseIndexError, httpx.HTTPError) as e:
-            raise CommandError(f"indice delle release non valido: {e}")
-        extra = {"index": True} if indexed else {}
-        reply = await host_task("release rifiutata o updater non avviato", "update", release_id=args.release_id,
-                                sha256=args.sha256, command_id=ctx.cmd_id, deadline=args.deadline, **extra)
-    finally:
-        os.unlink(dest)     # madmind installs its own copy
-        updates.remove_installed_index(downloads_dir())
-    ctx.report("started", message=reply["unit"])
-    return {"release_id": args.release_id, "unit": reply["unit"], "started": True}
+    src = updates.source()
+    if src is None or src["kind"] != "manager":
+        raise CommandError("istanza non registrata", protocol.ERR_PRECONDITION)
+    return await install(args.release_id, args.sha256, ctx.cmd_id, report=ctx.report, deadline=args.deadline,
+                         src=src)
