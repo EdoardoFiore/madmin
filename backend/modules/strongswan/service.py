@@ -259,6 +259,19 @@ class StrongSwanService:
         )
         return (result.scalar() or 0) > 0
 
+    async def _enabled_child_names(self, tunnel, db) -> List[str]:
+        """The names of the tunnel's enabled Child SAs (unique per tunnel)."""
+        from sqlalchemy import select
+        from modules.strongswan.models import IpsecChildSa
+
+        result = await db.execute(
+            select(IpsecChildSa.name).where(
+                IpsecChildSa.tunnel_id == tunnel.id,
+                IpsecChildSa.enabled == True,  # noqa: E712
+            ).order_by(IpsecChildSa.name)
+        )
+        return [r[0] for r in result.all()]
+
     async def _reconcile_child_sas(self, tunnel, status: Dict[str, Any], db) -> None:
         """
         For an ESTABLISHED tunnel, force-reinitiate any enabled Child SA that
@@ -423,9 +436,23 @@ class StrongSwanService:
             self.last_initiate_error = f"Connessione non caricata in strongSwan: {why}"
             return False
 
-        ok, reason = await sync.initiate(tunnel.id)
-        if not ok:
-            self.last_initiate_error = reason
+        # One initiate per enabled Child SA: vici's initiate with the IKE name
+        # alone negotiates the IKE_SA only, and the children came up later
+        # (first packet on a trap policy, or the watchdog about a minute
+        # after). The first one brings the IKE_SA up, the others reuse it.
+        started, errors = 0, []
+        for name in await self._enabled_child_names(tunnel, db):
+            ok, reason = await sync.initiate(tunnel.id, name)
+            if ok:
+                started += 1
+            else:
+                errors.append(f"{name}: {reason}")
+        if errors:
+            logger.error(f"IPsec tunnel {tunnel.name}: Child SA not initiated: {'; '.join(errors)}")
+        if not started:
+            # one child: its reason as it is (the same text the views map)
+            self.last_initiate_error = (errors[0].split(": ", 1)[1] if len(errors) == 1
+                                        else "; ".join(errors) or "Nessuna Child SA avviata")
             return False
 
         real_status = await self.get_tunnel_status(tunnel.id)

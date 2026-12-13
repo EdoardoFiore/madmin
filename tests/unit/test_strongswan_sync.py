@@ -176,3 +176,48 @@ def test_additional_key_exchange_syntax():
     assert models._PROPOSALS_RE.fullmatch(pq) and models._PROPOSALS_RE.fullmatch("aes256-sha256-modp2048")
     assert not models._PROPOSALS_RE.fullmatch("aes256-sha256-ke1__mlkem768")
     assert models.IpsecTunnel.model_fields["ike_proposal"].default == "aes256-sha256-modp2048"
+
+
+@pytest.mark.parametrize("outcomes,started,error", [
+    ({"lan": (True, ""), "dmz": (True, "")}, True, ""),
+    # one child refused: the tunnel is up, the other is logged
+    ({"lan": (True, ""), "dmz": (False, "Traffic selectors rejected")}, True, ""),
+    ({"lan": (False, "No response from peer")}, False, "No response from peer"),
+])
+def test_bring_tunnel_up_initiates_every_child(monkeypatch, outcomes, started, error):
+    """2.52.1: /start, the watchdog and the boot initiate each enabled Child
+    SA by name. With the IKE name alone vici negotiated the IKE_SA only and
+    the children waited for traffic or the watchdog (up to a minute)."""
+    from modules.strongswan.service import StrongSwanService
+
+    svc = StrongSwanService()
+    calls = []
+
+    async def initiate(tunnel_id, child=None):
+        calls.append(child)
+        return outcomes[child]
+
+    async def children(tunnel, db):
+        return list(outcomes)
+
+    async def yes(*a, **k):
+        return True
+
+    async def applied(db, up=None):
+        return {"loaded": [conn_name(TID)]}
+
+    async def status(tunnel_id):
+        return {"ike_state": "ESTABLISHED"}
+
+    monkeypatch.setattr(svc, "_has_enabled_child_sa", yes)
+    monkeypatch.setattr(svc, "_enabled_child_names", children)
+    monkeypatch.setattr(svc, "get_tunnel_status", status)
+    monkeypatch.setattr(sync, "apply", applied)
+    monkeypatch.setattr(sync, "failed", lambda reply, tid: "")
+    monkeypatch.setattr(sync, "initiate", initiate)
+    tunnel = _tunnel()
+    assert asyncio.run(svc.bring_tunnel_up(tunnel, None)) is started
+    assert calls == list(outcomes) and None not in calls
+    assert svc.last_initiate_error.startswith(error)
+    if started:
+        assert tunnel.status == "established"

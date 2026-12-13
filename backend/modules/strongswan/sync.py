@@ -284,8 +284,12 @@ def failed(reply: dict, tunnel_id) -> Optional[str]:
 _REASONS = [
     ("AUTHENTICATION_FAILED", "Authentication failed — check PSK and that Local/Remote ID match the peer (behind NAT a Local ID is required)"),
     ("INVALID_ID_INFORMATION", "Peer rejected the ID — Local/Remote ID do not match the peer config"),
-    ("NO_PROPOSAL_CHOSEN", "No matching proposal — IKE/ESP algorithms differ from the peer"),
-    ("proposals inacceptable", "No matching proposal — IKE/ESP algorithms differ from the peer"),
+    # NO_PROPOSAL_CHOSEN is also what a peer without that connection loaded
+    # (tunnel stopped on its side) answers
+    ("NO_PROPOSAL_CHOSEN", "No matching proposal — IKE/ESP algorithms differ from the peer, "
+                           "or the tunnel is not enabled on the peer"),
+    ("proposals inacceptable", "No matching proposal — IKE/ESP algorithms differ from the peer, "
+                               "or the tunnel is not enabled on the peer"),
     ("TS_UNACCEPTABLE", "Traffic selectors rejected — local/remote subnets do not match the peer"),
     # Before "retransmit": a peer that answers INVALID_SYNTAX to a valid
     # IKE_SA_INIT is almost always an IKEv1-only gateway
