@@ -4,11 +4,14 @@
 # =================================================================
 #   bash scripts/sign-index.sh [--yes] index.draft.json <private-key.pem>
 #
-# The draft comes from the manager (Release → Indice firmato → Esporta
-# bozza): check it, change what needs changing (channel, security, fixes,
-# supported_until, withdrawn), then sign it here with the release key. It
-# writes index.json and index.json.sig next to the draft: the two files to
-# upload to the manager (Carica indice firmato).
+# For a change of the index without a new release: a promotion to stable,
+# a withdrawal, a new end of support, or the renewal before it expires (a
+# new release is added by sign-release.sh --index). The draft comes from the
+# manager (Release → Indice firmato: Promuovi / Ritira / Esporta bozza):
+# check it, change what needs changing (security, fixes, supported_until),
+# then sign it here with the release key (passphrase asked once). It writes
+# index.json and index.json.sig next to the draft: the two files to upload
+# to the manager (Carica indice firmato).
 #
 # The draft is checked with the same rules the manager and the instances
 # apply (backend/core/manager/protocol.py, standard library only) and
@@ -25,7 +28,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROTOCOL="$HERE/../backend/core/manager/protocol.py"
 OUT_DIR="$(dirname "$IN")"
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+trap 'unset MADMIN_SIGN_PASS; rm -rf "$WORK"' EXIT
+# shellcheck source=sign-common.sh
+. "$HERE/sign-common.sh"
 
 # Exactly the bytes that get signed
 cp "$IN" "$WORK/index.json"
@@ -51,10 +56,9 @@ if [ "$YES" != "true" ]; then
     [[ "$ans" =~ ^[yY]$ ]] || exit 1
 fi
 
-openssl pkeyutl -sign -inkey "$KEY" -rawin -in "$WORK/index.json" -out "$WORK/index.json.sig"
-openssl pkey -in "$KEY" -pubout -out "$WORK/pub.pem"
-openssl pkeyutl -verify -pubin -inkey "$WORK/pub.pem" -rawin -in "$WORK/index.json" \
-    -sigfile "$WORK/index.json.sig" >/dev/null
+sign_unlock
+sign_file "$WORK/index.json" "$WORK/index.json.sig"
+sign_lock
 
 cp "$WORK/index.json" "$OUT_DIR/index.json.part"
 cp "$WORK/index.json.sig" "$OUT_DIR/index.json.sig.part"
@@ -62,4 +66,4 @@ chmod 644 "$OUT_DIR/index.json.part" "$OUT_DIR/index.json.sig.part"
 mv "$OUT_DIR/index.json.part" "$OUT_DIR/index.json"
 mv "$OUT_DIR/index.json.sig.part" "$OUT_DIR/index.json.sig"
 echo "Signed: $OUT_DIR/index.json + index.json.sig"
-echo "Key: $(openssl pkey -pubin -in "$WORK/pub.pem" -outform DER | sha256sum | cut -c1-16)"
+echo "Key: $(sign_key_id)"
