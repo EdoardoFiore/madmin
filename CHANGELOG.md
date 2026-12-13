@@ -8,6 +8,24 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.52.0] - 2026-12-13
+
+Post-quantum readiness: hybrid release signatures (Ed25519 + ML-DSA), ML-KEM in IPsec proposals. Pairs with MADMIN Manager 1.22.0.
+
+### Added
+- **Release signatures with several keys** (protocol "Release signatures"): `manifest.json.sig` and `index.json.sig` are the raw Ed25519 signature of one key, as before, or the `MADMIN-SIG 1` container with one signature per key (`ed25519`, `ml-dsa-44|65|87`). Rule, the same in `madmin-update`, the backend and the manager: for every algorithm the verifier has trusted keys of, one signature of that algorithm must verify. Trusting Ed25519 and ML-DSA keys requires both (hybrid); an instance trusting only Ed25519 keys accepts a container by its Ed25519 line, so the ML-DSA keys can be added by a release signed by both.
+- `release-key.sh --alg ml-dsa-65` (also `ml-dsa-44`, `ml-dsa-87`; OpenSSL 3.5+). `sign-release.sh` and `sign-index.sh` take one or more private keys (each passphrase asked once, a shared one only once) and print the algorithm and id of each.
+- Protocol: `SIG_MAGIC`, `SIG_MAX` (16 KiB), `SIG_ALGS`, `key_algorithm`, `key_id`, `parse_signatures`, `build_signatures`, `check_signatures`, `SignatureError`.
+- strongSwan (module 1.11.0): proposals accept the additional key exchanges of IKEv2 (RFC 9370, `ke1_mlkem768` and the like; strongSwan 6.0.4 has ML-KEM through its openssl plugin). The tunnel and Phase 2 forms offer an optional ML-KEM on top of the DH / PFS group (IKEv2, none by default). Defaults unchanged.
+
+### Changed
+- `index.json.sig` may be up to 16 KiB: backend, `madmin-update`, `madmin-rescue` and madmind.
+- A trusted key file that is not an Ed25519 or ML-DSA public key is logged and ignored; a key of an algorithm the system's openssl does not know still counts (its signature fails: never skipped).
+- Docs: `RELEASING.md` (keys, signatures), `PUBBLICARE-RELEASE.md` (hybrid keys from the ceremony), `scripts/release-keys/README.md`.
+
+### Compatibility
+- Updaters before 2.52.0 read only the raw form: instances must run 2.52.0 or later before the first release signed with the container. Installs from a checkout of 2.52.0 or later do.
+
 ## [2.51.0] - 2026-12-13
 
 Fixes of a release from the manager's vulnerability scans; one reading of the `canary` label. Pairs with MADMIN Manager 1.21.0.
