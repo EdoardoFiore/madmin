@@ -8,6 +8,19 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.51.0] - 2026-12-13
+
+Fixes of a release from the manager's vulnerability scans; one reading of the `canary` label. Pairs with MADMIN Manager 1.21.0.
+
+### Added
+- `build-release.sh` writes the versions of the venv's Python packages in the manifest (`python`, informative: the instance ignores it).
+- `sign-release.sh --index`: the index draft of the manager carries the MADMIN venv vulnerabilities its scans found on the instances (`suggested_fixes`, "Serve release MADMIN"). Those the release fixes (its version of the package not lower than the fixed one) become the `fixes` of its entry, shown before the passphrase, with the ones still open. `--security auto` (new default): `critical` or `high` when one of the fixes is, else `none`, so a release that fixes a serious vulnerability is installed automatically without remembering the option; a level given wins, `--no-fixes` leaves the fixes empty.
+- `sign-index.sh` lists the fixes of every entry before signing.
+- Protocol: `is_canary` (the manager label: any value but missing, empty, `0`, `false`, `no`, `off`), `DRAFT_SUGGESTED`, `pypi_name`, `py_version_key`, `suggested_fixes`, `fixes_for`, `security_for`. No change on the wire.
+
+### Security
+- `suggested_fixes` is never signed: `sign-release.sh` and `sign-index.sh` drop it (the manager also refuses an index carrying it), so the fleet's findings never reach the instances or a public repository.
+
 ## [2.50.2] - 2026-12-13
 
 ### Changed
