@@ -8,6 +8,11 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.53.2] - 2026-12-13
+
+### Docs
+- Removed files no longer needed: `docs/TEMP-stato-lavori.md` (temporary pointer to the manager's work notes, meant to go once the work was merged) and `docs/madmin2/preanalisi.md` (the MADMIN 2 starting-point analysis, all its phases done; kept in git history).
+
 ## [2.53.1] - 2026-12-13
 
 ### Docs
@@ -936,7 +941,7 @@ Phase 0 of MADMIN 2: dependencies at their newest versions, Tabler 1.8.1, first 
 
 ## [2.0.0] - 2026-12-06
 
-First version of MADMIN 2: Ubuntu 26.04, a privileged reconciler (`madmind`, Rust) under an unprivileged backend, versioned commits with confirm and rollback. Design in `docs/madmin2/architettura.md`, starting point in `docs/madmin2/preanalisi.md`. Same code as 1.5.3 otherwise.
+First version of MADMIN 2: Ubuntu 26.04, a privileged reconciler (`madmind`, Rust) under an unprivileged backend, versioned commits with confirm and rollback. Design in `docs/madmin2/architettura.md` (the starting-point analysis, `docs/madmin2/preanalisi.md`, was removed in 2.53.2: see git history). Same code as 1.5.3 otherwise.
 
 ### Changed
 - `MIN_UPGRADE_FROM = "2.0.0"`: a 1.x instance does not update in place to 2.x. It is replaced by a 26.04 VM (install, restore of the 1.5.x archive, re-enroll with the manager).
