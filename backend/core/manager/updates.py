@@ -102,7 +102,10 @@ def verify(raw: bytes, sig: bytes) -> dict:
 
 def source() -> Optional[dict]:
     """Where this instance takes releases from: {kind, url, ssl} or None."""
-    identity = ident.load_identity()
+    try:
+        identity = ident.load_identity()
+    except ident.ManagerIdentityError:
+        identity = None
     if identity is not None and not identity.revoked:
         return {"kind": "manager", "url": f"{identity.manager_url}/agent", "ssl": identity.ssl_context}
     repo = ident.load_repo()
