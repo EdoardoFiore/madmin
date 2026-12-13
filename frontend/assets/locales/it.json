@@ -1485,7 +1485,8 @@
             "noneShort": "Non collegata",
             "pendingShort": "In attesa",
             "revokedShort": "Revocata",
-            "repoShort": "Solo repository"
+            "repoShort": "Solo repository",
+            "standaloneShort": "Indipendente"
         },
         "support": {
             "title": "Assistenza del manager"
@@ -1509,7 +1510,12 @@
             "details": "Dettagli",
             "eol": "Il supporto di MADMIN {version} termina il {date}.",
             "eolPast": "Il supporto di MADMIN {version} è terminato il {date}.",
-            "eolHint": "Dal {at} viene installata automaticamente la versione più recente. Si può rinviare una volta da Impostazioni."
+            "eolHint": "Dal {at} viene installata automaticamente la versione più recente. Si può rinviare una volta da Impostazioni.",
+            "repository": "Repository delle release personalizzato: {url}",
+            "repositoryHint": "Scelto in Impostazioni. Le release si installano solo se firmate con le chiavi installate.",
+            "available": "Aggiornamento di sicurezza disponibile: MADMIN {version}.",
+            "availableHint": "Installarlo da Impostazioni → Manager → Aggiornamenti.",
+            "eolHintStandalone": "Nessun aggiornamento automatico su un'istanza indipendente: installare una versione supportata."
         },
         "consent": {
             "title": "Consenti l'assistenza",
@@ -1607,7 +1613,8 @@
             "candidate": "candidate",
             "source": {
                 "manager": "Repository: il manager",
-                "repo": "Repository: il vecchio manager"
+                "repo": "Repository: il vecchio manager",
+                "custom": "Repository: {url}"
             },
             "check": "Controlla ora",
             "checked": "Indice delle release controllato",
@@ -1652,8 +1659,43 @@
                 "postponedBy": "(rinviato da {user})",
                 "postpone": "Rinvia di {days} giorni",
                 "postponeTitle": "Rinvia l'aggiornamento di fine supporto",
-                "postponeMessage": "L'aggiornamento obbligatorio di fine supporto viene rinviato di {days} giorni. Si può rinviare una sola volta per questa versione."
+                "postponeMessage": "L'aggiornamento obbligatorio di fine supporto viene rinviato di {days} giorni. Si può rinviare una sola volta per questa versione.",
+                "custom": {
+                    "off": "Nessun controllo automatico (scelta del repository).",
+                    "notify": "Solo avviso: le release di sicurezza non si installano da sole."
+                },
+                "eolStandalone": "Fine supporto il {at}: su un'istanza indipendente nessun aggiornamento è obbligatorio."
             }
+        },
+        "custom": {
+            "title": "Repository delle release",
+            "none": "Nessun repository: gli aggiornamenti si installano solo caricando un file .release. Si può scegliere un repository pubblico (per esempio /repo/ di un MADMIN Manager che lo rende pubblico).",
+            "set": "Scegli repository",
+            "edit": "Modifica",
+            "remove": "Rimuovi",
+            "ca": "CA propria",
+            "setBy": "impostato da {user} il {at}",
+            "check": {
+                "off": "Nessun controllo automatico: si controlla e si installa da qui.",
+                "notify": "Solo avviso: controllo dell'indice e banner quando esce una release di sicurezza.",
+                "security_auto": "Sicurezza automatica: le release di sicurezza si installano da sole di notte."
+            },
+            "checkShort": {
+                "off": "Nessun controllo",
+                "notify": "Solo avviso",
+                "security_auto": "Sicurezza automatica"
+            },
+            "dialogTitle": "Repository delle release",
+            "url": "Indirizzo",
+            "urlHint": "https://, la cartella che contiene index.json, index.json.sig e releases/. Per un MADMIN Manager: https://<manager>:8443/repo",
+            "caLabel": "CA del server (facoltativa)",
+            "caHint": "PEM. Vuota = le CA del sistema. Per un MADMIN Manager: il contenuto di https://<manager>:8443/agent/ca.pem, verificato col reparto.",
+            "checkLabel": "Cosa fare",
+            "privacy": "Il repository vede l'indirizzo di questa istanza a ogni controllo. Le release si installano solo se firmate con le chiavi installate da root: il repository non può cambiarle. Prima di salvare l'indice viene scaricato e verificato.",
+            "save": "Salva",
+            "saved": "Repository delle release salvato",
+            "removeMessage": "Senza repository gli aggiornamenti si installano solo caricando un file .release.",
+            "removed": "Repository rimosso"
         }
     }
 }

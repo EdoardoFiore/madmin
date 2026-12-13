@@ -7,6 +7,9 @@
  * the support access the customer allows: the consent (1-24 hours), the
  * standing "sempre consentita", an operator's request, the access open now.
  * After leaving with the repository kept: which manager, and dropping it.
+ * A standalone instance (no manager): the release repository it chose (an
+ * https:// URL, its CA optional, what to do: nothing, notify, install the
+ * security releases), changed with the password again.
  * Updates: the signed release index as it concerns this installation
  * (supported until, newer releases, what they fix), the automatic update
  * planned (security, end of support: postponed once), installing a newer
@@ -60,9 +63,14 @@ export function managerCardHtml() {
 
 const isPresence = s => s.mode === 'presence';
 
+const isStandalone = s => !s.enrolled && !s.repo && !s.pending && !s.revoked;
+
 function linkBadge(s) {
     if (!s.enrolled && s.repo) {
         return `<span class="badge bg-azure-lt">${escapeHtml(t('manager.link.repoShort'))}</span>`;
+    }
+    if (isStandalone(s)) {
+        return `<span class="badge bg-secondary-lt">${escapeHtml(t('manager.link.standaloneShort'))}</span>`;
     }
     if (!s.enrolled) {
         return `<span class="badge bg-secondary-lt">${escapeHtml(t(s.revoked ? 'manager.link.revokedShort'
@@ -101,6 +109,30 @@ function repoHtml(s) {
                 <div>${escapeHtml(t('manager.link.howto'))}</div>
             </div>
             <button class="btn btn-sm btn-outline-danger" ${actionAttrs('mgrRepoForget')}>${escapeHtml(t('manager.repo.forget'))}</button>
+        </div>`;
+}
+
+function customRepoHtml(s) {
+    const r = s.custom_repo;
+    const title = `<div class="small fw-bold text-uppercase text-secondary mt-3 mb-1">${escapeHtml(t('manager.custom.title'))}</div>`;
+    if (!r) {
+        return `${title}
+        <div class="d-flex flex-wrap align-items-center gap-2 small">
+            <div class="flex-fill text-secondary">${escapeHtml(t('manager.custom.none'))}</div>
+            <button class="btn btn-sm btn-outline-primary" ${actionAttrs('mgrRepoSet')}>
+                <i class="ti ti-database-cog me-1"></i>${escapeHtml(t('manager.custom.set'))}</button>
+        </div>`;
+    }
+    return `${title}
+        <div class="d-flex flex-wrap align-items-center gap-2 small">
+            <div class="flex-fill">
+                <code>${escapeHtml(r.url)}</code>
+                ${r.ca ? `<span class="badge bg-azure-lt ms-1">${escapeHtml(t('manager.custom.ca'))}</span>` : ''}
+                <div class="text-secondary">${escapeHtml(t(`manager.custom.check.${r.check}`))}</div>
+                <div class="text-secondary">${escapeHtml(t('manager.custom.setBy', { user: r.by, at: formatDate(r.at) }))}</div>
+            </div>
+            <button class="btn btn-sm btn-outline-secondary" ${actionAttrs('mgrRepoSet')}>${escapeHtml(t('manager.custom.edit'))}</button>
+            <button class="btn btn-sm btn-outline-danger" ${actionAttrs('mgrRepoRemove')}>${escapeHtml(t('manager.custom.remove'))}</button>
         </div>`;
 }
 
@@ -172,7 +204,8 @@ function draw(s) {
         el.innerHTML = repoHtml(s);
     } else if (!s.enrolled) {
         el.innerHTML = `<div class="small text-secondary">${escapeHtml(t(s.revoked ? 'manager.link.revoked'
-            : s.pending ? 'manager.link.pending' : 'manager.link.none'))} ${escapeHtml(t('manager.link.howto'))}</div>`;
+            : s.pending ? 'manager.link.pending' : 'manager.link.none'))} ${escapeHtml(t('manager.link.howto'))}</div>
+            ${isStandalone(s) ? customRepoHtml(s) : ''}`;
     } else {
         el.innerHTML = `
             <div class="row g-3">
@@ -217,7 +250,13 @@ const REASON_ICON = { security: 'ti-shield-check', eol: 'ti-calendar-exclamation
 
 function autoHtml(u) {
     const a = u.auto;
-    if (!a?.enabled) return '';
+    if (!a?.enabled) {
+        // a standalone instance that checks only, or not even that
+        const lines = [];
+        if (a?.check && a.check !== 'security_auto') lines.push(escapeHtml(t(`manager.updates.auto.custom.${a.check}`)));
+        if (a?.eol && !a.eol.forced_at) lines.push(escapeHtml(t('manager.updates.auto.eolStandalone', { at: day(a.eol.supported_until) })));
+        return lines.length ? `<div class="small text-secondary mt-2">${lines.map(l => `<div>${l}</div>`).join('')}</div>` : '';
+    }
     const lines = [];
     if (a.planned) {
         lines.push(`<i class="ti ${REASON_ICON[a.planned.reason] || 'ti-download'} me-1"></i>${escapeHtml(t(`manager.updates.auto.planned.${a.planned.reason}`, {
@@ -232,7 +271,9 @@ function autoHtml(u) {
             result: t(`manager.updates.auto.result.${a.last.result}`) }))}</span>`);
     }
     const e = a.eol;
-    if (e) {
+    if (e && !e.forced_at) {
+        lines.push(`<span class="text-secondary">${escapeHtml(t('manager.updates.auto.eolStandalone', { at: day(e.supported_until) }))}</span>`);
+    } else if (e) {
         let line = escapeHtml(t('manager.updates.auto.eol', { at: day(e.forced_at) }));
         if (e.postponed) line += ` <span class="text-secondary">${escapeHtml(t('manager.updates.auto.postponedBy', { user: e.postponed.by }))}</span>`;
         if (e.can_postpone) {
@@ -276,7 +317,7 @@ function updatesHtml(u) {
         rows.push(['', `<span class="text-secondary">${escapeHtml(t('manager.updates.unlisted'))}</span>`]);
     }
     const notes = [];
-    if (u.source) notes.push(escapeHtml(t(`manager.updates.source.${u.source.kind}`)));
+    if (u.source) notes.push(escapeHtml(t(`manager.updates.source.${u.source.kind}`, { url: u.source.url })));
     if (u.index) {
         notes.push(escapeHtml(t('manager.updates.index', {
             serial: u.index.serial, key: u.index.signed_by || '', expires: formatDate(u.index.expires),
@@ -524,6 +565,82 @@ async function leave() {
     }
 }
 
+function repoForm(v) {
+    const checks = ['off', 'notify', 'security_auto'].map(c =>
+        `<option value="${c}" ${v.check === c ? 'selected' : ''}>${escapeHtml(t(`manager.custom.checkShort.${c}`))}</option>`).join('');
+    return `
+        <div class="mb-3">
+            <label class="form-label" for="mgr-repo-url">${escapeHtml(t('manager.custom.url'))}</label>
+            <input type="url" class="form-control font-monospace" id="mgr-repo-url" maxlength="300" required
+                   placeholder="https://manager.example.com:8443/repo" value="${escapeHtml(v.url || '')}">
+            <div class="form-hint">${escapeHtml(t('manager.custom.urlHint'))}</div>
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="mgr-repo-check">${escapeHtml(t('manager.custom.checkLabel'))}</label>
+            <select class="form-select" id="mgr-repo-check">${checks}</select>
+            <div class="form-hint">${['off', 'notify', 'security_auto'].map(c => escapeHtml(t(`manager.custom.check.${c}`))).join('<br>')}</div>
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="mgr-repo-ca">${escapeHtml(t('manager.custom.caLabel'))}</label>
+            <textarea class="form-control font-monospace small" id="mgr-repo-ca" rows="4"
+                      placeholder="-----BEGIN CERTIFICATE-----">${escapeHtml(v.ca_pem || '')}</textarea>
+            <div class="form-hint">${escapeHtml(t('manager.custom.caHint'))}</div>
+        </div>
+        <div class="small text-secondary">${escapeHtml(t('manager.custom.privacy'))}</div>`;
+}
+
+async function setCustomRepo() {
+    const cur = status?.custom_repo;
+    // the CA is not sent back: kept only when pasted again
+    let values = { url: cur?.url || '', check: cur?.check || 'notify', ca_pem: '' };
+    for (;;) {
+        const creds = await reauthDialog({
+            title: t('manager.custom.dialogTitle'),
+            html: true,
+            message: repoForm(values),
+            confirmText: t('manager.custom.save'),
+            confirmClass: 'btn-primary',
+            otp: userHasOtp(),
+            collect: el => ({
+                url: el.querySelector('#mgr-repo-url').value.trim(),
+                check: el.querySelector('#mgr-repo-check').value,
+                ca_pem: el.querySelector('#mgr-repo-ca').value.trim(),
+            }),
+        });
+        if (!creds) return;
+        values = { url: creds.url, check: creds.check, ca_pem: creds.ca_pem };
+        try {
+            draw(await apiPut('/manager/repository', creds));
+            await refreshManagerStatus();
+            loadUpdates();
+            showToast(t('manager.custom.saved'), 'success');
+            return;
+        } catch (e) {
+            // shown, then the form again with what was typed
+            showToast(e.message, 'error', 10000);
+        }
+    }
+}
+
+async function removeCustomRepo() {
+    const creds = await reauthDialog({
+        title: t('manager.custom.remove'),
+        message: t('manager.custom.removeMessage'),
+        confirmText: t('manager.custom.remove'),
+        confirmClass: 'btn-danger',
+        otp: userHasOtp(),
+    });
+    if (!creds) return;
+    try {
+        draw(await apiPost('/manager/repository/remove', creds));
+        await refreshManagerStatus();
+        loadUpdates();
+        showToast(t('manager.custom.removed'), 'success');
+    } catch (e) {
+        showToast(e.message, 'error', 8000);
+    }
+}
+
 async function forgetRepo() {
     const creds = await reauthDialog({
         title: t('manager.repo.forget'),
@@ -635,6 +752,8 @@ registerActions({
     mgrMode: () => saveMode(),
     mgrDisconnect: () => leave(),
     mgrRepoForget: () => forgetRepo(),
+    mgrRepoSet: () => setCustomRepo(),
+    mgrRepoRemove: () => removeCustomRepo(),
     mgrRestore: (id, createdAt) => restore(id, createdAt),
     mgrBackupsReload: () => loadBackups(),
     mgrUpdatesCheck: () => loadUpdates(true),

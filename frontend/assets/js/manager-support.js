@@ -224,9 +224,35 @@ function render() {
                 <i class="ti ti-calendar-exclamation fs-2"></i>
                 <div class="flex-fill">
                     <strong>${escapeHtml(t(past ? 'manager.banner.eolPast' : 'manager.banner.eol', { version: au.eol.version, date: dayOf(au.eol.supported_until) }))}</strong>
-                    <div class="small opacity-75">${escapeHtml(t('manager.banner.eolHint', { at: dayOf(au.eol.forced_at) }))}</div>
+                    <div class="small opacity-75">${escapeHtml(au.eol.forced_at ? t('manager.banner.eolHint', { at: dayOf(au.eol.forced_at) })
+                        : t('manager.banner.eolHintStandalone'))}</div>
                 </div>
                 <a class="btn btn-sm btn-light" href="#settings/system">${escapeHtml(t('manager.banner.details'))}</a>
+            </div>
+        </div>`);
+    }
+    // A standalone instance: a security release to install (check "notify"),
+    // and always where its releases come from (chosen locally: a change
+    // nobody expected shows on every page)
+    if (au?.available) {
+        blocks.push(`
+        <div class="alert alert-warning alert-important m-0 rounded-0 border-0 py-2" role="status">
+            <div class="container-xl d-flex flex-wrap align-items-center gap-2">
+                <i class="ti ti-shield-exclamation fs-2"></i>
+                <div class="flex-fill">
+                    <strong>${escapeHtml(t('manager.banner.available', { version: au.available.version }))}</strong>
+                    <div class="small opacity-75">${escapeHtml(t('manager.banner.availableHint'))}</div>
+                </div>
+                <a class="btn btn-sm btn-light" href="#settings/system">${escapeHtml(t('manager.banner.details'))}</a>
+            </div>
+        </div>`);
+    }
+    if (au?.repository) {
+        blocks.push(`
+        <div class="alert alert-secondary m-0 rounded-0 border-0 py-1" role="status">
+            <div class="container-xl d-flex flex-wrap align-items-center gap-2 small">
+                <i class="ti ti-database-cog"></i>
+                <span class="flex-fill" title="${escapeHtml(t('manager.banner.repositoryHint'))}">${escapeHtml(t('manager.banner.repository', { url: au.repository.url }))}</span>
             </div>
         </div>`);
     }

@@ -1485,7 +1485,8 @@
             "noneShort": "Not linked",
             "pendingShort": "Pending",
             "revokedShort": "Revoked",
-            "repoShort": "Repository only"
+            "repoShort": "Repository only",
+            "standaloneShort": "Standalone"
         },
         "support": {
             "title": "Manager support"
@@ -1509,7 +1510,12 @@
             "details": "Details",
             "eol": "Support for MADMIN {version} ends on {date}.",
             "eolPast": "Support for MADMIN {version} ended on {date}.",
-            "eolHint": "From {at} the newest version is installed automatically. It can be postponed once from Settings."
+            "eolHint": "From {at} the newest version is installed automatically. It can be postponed once from Settings.",
+            "repository": "Custom release repository: {url}",
+            "repositoryHint": "Chosen in Settings. Releases are installed only when signed with the installed keys.",
+            "available": "Security update available: MADMIN {version}.",
+            "availableHint": "Install it from Settings → Manager → Updates.",
+            "eolHintStandalone": "No automatic update on a standalone instance: install a supported version."
         },
         "consent": {
             "title": "Allow support",
@@ -1607,7 +1613,8 @@
             "candidate": "candidate",
             "source": {
                 "manager": "Repository: the manager",
-                "repo": "Repository: the former manager"
+                "repo": "Repository: the former manager",
+                "custom": "Repository: {url}"
             },
             "check": "Check now",
             "checked": "Release index checked",
@@ -1652,8 +1659,43 @@
                 "postponedBy": "(postponed by {user})",
                 "postpone": "Postpone {days} days",
                 "postponeTitle": "Postpone the end-of-support update",
-                "postponeMessage": "The mandatory end-of-support update is postponed by {days} days. It can be postponed only once for this version."
+                "postponeMessage": "The mandatory end-of-support update is postponed by {days} days. It can be postponed only once for this version.",
+                "custom": {
+                    "off": "No automatic check (repository choice).",
+                    "notify": "Notify only: security releases are not installed automatically."
+                },
+                "eolStandalone": "End of support on {at}: no update is mandatory on a standalone instance."
             }
+        },
+        "custom": {
+            "title": "Release repository",
+            "none": "No repository: updates are installed only by uploading a .release file. A public repository can be chosen (for example /repo/ of a MADMIN Manager that makes it public).",
+            "set": "Choose repository",
+            "edit": "Edit",
+            "remove": "Remove",
+            "ca": "Own CA",
+            "setBy": "set by {user} on {at}",
+            "check": {
+                "off": "No automatic check: check and install from here.",
+                "notify": "Notify only: the index is checked and a banner shows a security release.",
+                "security_auto": "Automatic security: security releases install themselves at night."
+            },
+            "checkShort": {
+                "off": "No check",
+                "notify": "Notify only",
+                "security_auto": "Automatic security"
+            },
+            "dialogTitle": "Release repository",
+            "url": "Address",
+            "urlHint": "https://, the folder holding index.json, index.json.sig and releases/. For a MADMIN Manager: https://<manager>:8443/repo",
+            "caLabel": "Server CA (optional)",
+            "caHint": "PEM. Empty = the system CAs. For a MADMIN Manager: the content of https://<manager>:8443/agent/ca.pem, checked with its operators.",
+            "checkLabel": "What to do",
+            "privacy": "The repository sees this instance's address at every check. Releases are installed only when signed with the keys root installed: the repository cannot change them. The index is downloaded and verified before saving.",
+            "save": "Save",
+            "saved": "Release repository saved",
+            "removeMessage": "Without a repository updates are installed only by uploading a .release file.",
+            "removed": "Repository removed"
         }
     }
 }
