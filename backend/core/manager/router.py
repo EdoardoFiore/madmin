@@ -264,6 +264,7 @@ async def disconnect(data: DisconnectIn, request: Request, user: User = Depends(
         raise HTTPException(502, f"Manager non raggiungibile ({type(e).__name__})")
     # The agent notices within 30 s: the page must not show the old link meanwhile
     manager_agent.identity = None
+    manager_agent.connected = False
     manager_agent.support_request = None
     await manager_agent.session.close()
     _event("manager.left",
