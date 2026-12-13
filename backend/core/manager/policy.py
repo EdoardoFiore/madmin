@@ -4,8 +4,9 @@ What this instance's administrators allow the manager to do: support access.
 DATA_DIR/manager/policy.json (0600, like the identity; not in configuration
 backups, so an archive restored elsewhere carries no consent):
 
-    consent   {ui, ssh, until, by, request_id?}: support access allowed until
-              `until` (unix time, at most SUPPORT_CONSENT_HOURS_MAX ahead)
+    consent   {ui, ssh, until, by, request_id?, reason?}: support access allowed
+              until `until` (unix time, at most SUPPORT_CONSENT_HOURS_MAX ahead),
+              and why (sent to the manager: its operators need not say it again)
     standing  {ui, ssh, by, at}: allowed until changed ("sempre consentita")
     rejected  [{id, at}]: support requests refused (the last few)
 
@@ -60,8 +61,10 @@ def consent(now: Optional[float] = None) -> Optional[dict]:
     flags = _flags(c)
     if not any(flags.values()):
         return None
+    reason = c.get("reason")
     return {**flags, "until": int(until), "by": str(c.get("by", ""))[:100],
-            "request_id": c.get("request_id") if isinstance(c.get("request_id"), str) else None}
+            "request_id": c.get("request_id") if isinstance(c.get("request_id"), str) else None,
+            "reason": reason[:protocol.SUPPORT_REASON_MAX] if isinstance(reason, str) else ""}
 
 
 def standing() -> dict:
@@ -81,7 +84,8 @@ def state(now: Optional[float] = None) -> dict:
     s = standing()
     return {
         "consent": ({"ui": c["ui"], "ssh": c["ssh"], "until": c["until"],
-                     **({"request_id": c["request_id"]} if c["request_id"] else {})} if c else None),
+                     **({"request_id": c["request_id"]} if c["request_id"] else {}),
+                     **({"reason": c["reason"]} if c["reason"] else {})} if c else None),
         "standing": {kind: s[kind] for kind in protocol.SUPPORT_KINDS},
         "rejected": rejected(),
     }
@@ -93,7 +97,7 @@ def allowance(kind: str, now: Optional[float] = None) -> Optional[float]:
 
 
 def give_consent(ui: bool, ssh: bool, hours: int, by: str, request_id: Optional[str] = None,
-                 now: Optional[float] = None) -> dict:
+                 now: Optional[float] = None, reason: str = "") -> dict:
     if not (ui or ssh):
         raise ValueError("consenso vuoto: scegliere UI, SSH o entrambi")
     if not 1 <= hours <= protocol.SUPPORT_CONSENT_HOURS_MAX:
@@ -103,7 +107,8 @@ def give_consent(ui: bool, ssh: bool, hours: int, by: str, request_id: Optional[
         data = _load()
         data["consent"] = {"ui": bool(ui), "ssh": bool(ssh), "until": int(now + hours * 3600),
                            "by": by[:100], "at": int(now),
-                           **({"request_id": request_id[:64]} if request_id else {})}
+                           **({"request_id": request_id[:64]} if request_id else {}),
+                           **({"reason": reason.strip()[:protocol.SUPPORT_REASON_MAX]} if reason.strip() else {})}
         _save(data)
     return consent(now)
 

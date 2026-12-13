@@ -74,6 +74,17 @@ def test_consent_then_withdraw(data_dir):
     assert policy.consent() is None and policy.allowance("ui") is None
 
 
+def test_consent_reason_goes_to_the_manager():
+    now = time.time()
+    c = policy.give_consent(True, True, 1, "admin", request_id="req-2", now=now, reason="  VPN giù da stamattina  ")
+    assert c["reason"] == "VPN giù da stamattina"
+    assert policy.state(now)["consent"]["reason"] == "VPN giù da stamattina"
+    policy.give_consent(True, False, 1, "admin", now=now, reason="x" * 900)
+    assert len(policy.state(now)["consent"]["reason"]) == protocol.SUPPORT_REASON_MAX
+    policy.give_consent(True, False, 1, "admin", now=now)
+    assert "reason" not in policy.state(now)["consent"] and policy.consent(now)["reason"] == ""
+
+
 def test_consent_expires():
     now = time.time()
     policy.give_consent(True, True, 1, "admin", now=now - 3601)
