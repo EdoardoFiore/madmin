@@ -86,6 +86,9 @@ class ConsentIn(Reauth):
     hours: int = Field(ge=1, le=protocol.SUPPORT_CONSENT_HOURS_MAX)
     # The request this consent answers (shown by the manager to its operator)
     request_id: Optional[str] = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9-]{1,64}$")
+    # Why (the request's reason by default): the operators see it and do not
+    # have to write one again when they open access
+    reason: str = Field(default="", max_length=protocol.SUPPORT_REASON_MAX)
 
 
 def _enrolled():
@@ -105,7 +108,8 @@ async def give_consent(data: ConsentIn, request: Request, user: User = Depends(_
         raise HTTPException(400, "Scegliere l'accesso al pannello, SSH o entrambi")
     await require_reauth(session, request, user, data)
     before = await asyncio.to_thread(policy.consent)
-    c = await asyncio.to_thread(policy.give_consent, data.ui, data.ssh, data.hours, user.username, data.request_id)
+    c = await asyncio.to_thread(policy.give_consent, data.ui, data.ssh, data.hours, user.username, data.request_id,
+                                None, data.reason)
     # Narrowed (SSH no longer allowed, say): what it no longer covers ends now
     if before:
         from .support import end_support, not_standing
@@ -117,7 +121,8 @@ async def give_consent(data: ConsentIn, request: Request, user: User = Depends(_
         agent.support_request = None     # answered: the banner goes now, not at the next report
     kinds = "+".join(k for k in protocol.SUPPORT_KINDS if c[k])
     _event("manager.support_consent", f"manager support ({kinds}) allowed by {user.username} for {data.hours} h",
-           user, request, {"ui": c["ui"], "ssh": c["ssh"], "until": c["until"], "request_id": data.request_id})
+           user, request, {"ui": c["ui"], "ssh": c["ssh"], "until": c["until"], "request_id": data.request_id,
+                           "reason": c["reason"]})
     agent.wake()
     return await _status()
 

@@ -7,7 +7,7 @@
  * shown in a banner on every page (Consenti / Rifiuta); while a consent is in
  * force the banner says until when, with "Revoca".
  *
- * Shared by the banner and the Manager page (views/manager.js). Giving access
+ * Shared by the banner and the Manager card in Settings (views/settings-manager.js). Giving access
  * asks the password again (and the 2FA code); taking it back does not.
  */
 import { apiGet, apiPost } from './api.js';
@@ -53,10 +53,12 @@ export async function refreshManagerStatus() {
 }
 
 /**
- * Consent dialog: what (UI, SSH), how long, then the password.
- * @param {{kinds?: string[], requestId?: string}} opts - a request preselects its kinds
+ * Consent dialog: what (UI, SSH), how long, why, then the password. The
+ * reason goes to the manager: its operators do not have to give one again.
+ * @param {{kinds?: string[], requestId?: string, reason?: string}} opts - a
+ *   request preselects its kinds and its reason
  */
-export async function giveConsent({ kinds = ['ui'], requestId = null } = {}) {
+export async function giveConsent({ kinds = ['ui'], requestId = null, reason = '' } = {}) {
     const max = state?.support?.consent_hours_max || 24;
     const options = HOURS.filter(h => h <= max)
         .map(h => `<option value="${h}" ${h === 2 ? 'selected' : ''}>${escapeHtml(t('manager.hours', { n: h }))}</option>`)
@@ -79,6 +81,12 @@ export async function giveConsent({ kinds = ['ui'], requestId = null } = {}) {
             <div class="mt-3">
                 <label class="form-label">${escapeHtml(t('manager.consent.duration'))}</label>
                 <select class="form-select" name="consent-hours">${options}</select>
+            </div>
+            <div class="mt-3">
+                <label class="form-label">${escapeHtml(t('manager.consent.reason'))}</label>
+                <textarea class="form-control" name="consent-reason" rows="2" maxlength="500"
+                    placeholder="${escapeHtml(t('manager.consent.reasonPlaceholder'))}">${escapeHtml(reason)}</textarea>
+                <small class="form-hint">${escapeHtml(t('manager.consent.reasonHint'))}</small>
             </div>`,
         confirmText: t('manager.consent.confirm'),
         confirmClass: 'btn-warning',
@@ -90,7 +98,8 @@ export async function giveConsent({ kinds = ['ui'], requestId = null } = {}) {
                 showToast(t('manager.consent.none'), 'warning');
                 return null;
             }
-            return { ui, ssh, hours: parseInt(modal.querySelector('[name=consent-hours]').value, 10) };
+            return { ui, ssh, hours: parseInt(modal.querySelector('[name=consent-hours]').value, 10),
+                     reason: modal.querySelector('[name=consent-reason]').value.trim() };
         },
     });
     if (!creds) return false;
@@ -183,7 +192,7 @@ async function poll() {
 registerActions({
     managerAllow: (id) => {
         const request = state?.support?.request;
-        return giveConsent({ kinds: request?.kinds || ['ui'], requestId: id });
+        return giveConsent({ kinds: request?.kinds || ['ui'], requestId: id, reason: request?.reason || '' });
     },
     managerReject: (id) => rejectRequest(id),
     managerWithdraw: () => withdrawConsent(),
