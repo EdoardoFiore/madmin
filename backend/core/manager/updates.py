@@ -5,7 +5,10 @@ The repository is the manager this instance is enrolled with (GET
 /agent/index.json and /agent/index.json.sig, mutual TLS) or, for an instance
 that left it keeping the updates (repo.json, kind "manager"), the old
 manager's /repo/ (the CA pinned at enrollment, repo_identity.pem as client
-certificate). Without either there is no repository.
+certificate). A standalone instance may choose one itself (repo.json, kind
+"custom": an https:// URL with the same layout as /repo/, its CA optional,
+and what to do in the background: off | notify | security_auto). Without any
+there is no repository.
 
 The index is signed offline with the release keys (scripts/sign-index.sh). It
 is believed only when one of the keys root installed (KEY_DIRS, the updater's)
@@ -99,7 +102,7 @@ def verify(raw: bytes, sig: bytes) -> dict:
 
 
 def source() -> Optional[dict]:
-    """Where this instance takes releases from: {kind, url, ssl} or None."""
+    """Where this instance takes releases from: {kind, url, ssl[, check]} or None."""
     try:
         identity = ident.load_identity()
     except ident.ManagerIdentityError:
@@ -109,7 +112,25 @@ def source() -> Optional[dict]:
     repo = ident.load_repo()
     if repo is not None:
         return {"kind": "repo", "url": f"{repo['url'].rstrip('/')}/repo", "ssl": ident.repo_ssl_context}
+    if identity is None:
+        custom = ident.load_custom_repo()
+        if custom is not None:
+            return {"kind": "custom", "url": custom["url"], "ssl": ident.custom_repo_ssl_context,
+                    "check": custom["check"]}
     return None
+
+
+def custom_check() -> Optional[str]:
+    """The standalone's choice for its custom repository, None for any other source."""
+    src = source()
+    return src["check"] if src is not None and src["kind"] == "custom" else None
+
+
+def forced(src: Optional[dict] = None) -> bool:
+    """Security and end-of-support updates are not the customer's choice:
+    every instance with a manager (enrolled or kept as repository)."""
+    src = source() if src is None else src
+    return src is not None and src["kind"] != "custom"
 
 
 async def _get(client: httpx.AsyncClient, url: str, limit: int) -> Optional[bytes]:
@@ -118,7 +139,8 @@ async def _get(client: httpx.AsyncClient, url: str, limit: int) -> Optional[byte
         if r.status_code == 404:
             return None
         if r.status_code == 403:
-            raise RepositoryError("accesso al repository rifiutato (403)")
+            raise RepositoryError("accesso al repository rifiutato (403): per un'istanza indipendente "
+                                  "il repository deve essere pubblico")
         if r.status_code != 200:
             raise RepositoryError(f"repository: HTTP {r.status_code}")
         body = bytearray()
@@ -129,9 +151,9 @@ async def _get(client: httpx.AsyncClient, url: str, limit: int) -> Optional[byte
         return bytes(body)
 
 
-async def fetch(src: dict) -> Optional[tuple[bytes, bytes]]:
+async def fetch(src: dict, ssl_ctx=None) -> Optional[tuple[bytes, bytes]]:
     """(index.json, index.json.sig) from the repository; None when it has no index."""
-    async with httpx.AsyncClient(verify=src["ssl"](), timeout=30) as client:
+    async with httpx.AsyncClient(verify=ssl_ctx or src["ssl"](), timeout=30, follow_redirects=False) as client:
         raw = await _get(client, f"{src['url']}/index.json", protocol.INDEX_MAX)
         if raw is None:
             return None
@@ -199,7 +221,7 @@ def summary(index: Optional[dict] = None) -> dict:
     release_id = build_info().get("release_id") or ""
     out: dict = {
         "version": MADMIN_VERSION, "release_id": release_id, "channel": channel(),
-        "source": {"kind": src["kind"], "url": src["url"]} if src else None,
+        "source": {"kind": src["kind"], "url": src["url"], "check": src.get("check")} if src else None,
         "checked_at": _status["checked_at"], "error": _status["error"],
         "index": None, "current": None, "newer": [], "security": "none", "fixes": [],
         "eol_days": None, "eol_warn": False,
@@ -265,10 +287,12 @@ async def run() -> None:
                 await renew_repo_cert()
             except (RepositoryError, ident.ManagerIdentityError, httpx.HTTPError, ValueError) as e:
                 logger.warning("repository certificate not renewed: %s", e)
-            await refresh()
-            if _status["error"]:
-                logger.warning("release index not updated: %s", _status["error"])
-                delay = RETRY_INTERVAL
+            # check "off": the customer checks from the page only
+            if custom_check() != "off":
+                await refresh()
+                if _status["error"]:
+                    logger.warning("release index not updated: %s", _status["error"])
+                    delay = RETRY_INTERVAL
         except asyncio.CancelledError:
             raise
         except Exception:

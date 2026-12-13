@@ -8,7 +8,7 @@ Manager agent CLI (root only, run from the backend directory with the venv):
     python -m core.manager unenroll [--keep-repo] [--force] [--no-notify]
                                 --keep-repo: keep the manager as the release repository
                                 (security updates); refused with active licenses unless --force
-    python -m core.manager repo-forget                   drop the repository kept by unenroll --keep-repo
+    python -m core.manager repo-forget                   drop the release repository (kept by unenroll --keep-repo, or custom)
     python -m core.manager backups                       this instance's backups on the manager
     python -m core.manager restore (--latest | --id ID) [--yes]   restore one, then MADMIN restarts
 
@@ -113,6 +113,10 @@ async def _status(args) -> int:
                   f"{'' if pending.get('ca_pinned') else ' (non verificato)'}")
             return 0
         print("Non registrata su un manager")
+        custom = ident.load_custom_repo()
+        if custom:
+            print(f"Repository delle release: {custom['url']} (controllo {custom['check']}, "
+                  f"impostato da {custom['by']} il {custom['at']})")
         return 1
     _, not_after = identity.cert_validity()
     print(f"Manager:      {identity.manager_url}")

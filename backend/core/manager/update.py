@@ -90,9 +90,10 @@ class DownloadError(CommandError):
 
 def release_url(src: dict, release_id: str) -> str:
     """Where a release is in a repository (updates.source()): the manager's
-    /agent/releases/<id>, the old manager's /repo/releases/<id>.release."""
+    /agent/releases/<id>, <repository>/releases/<id>.release otherwise (the
+    old manager's /repo/, a custom repository)."""
     rid = quote(release_id, safe="")
-    return f"{src['url']}/releases/{rid}" + (".release" if src["kind"] == "repo" else "")
+    return f"{src['url']}/releases/{rid}" + ("" if src["kind"] == "manager" else ".release")
 
 
 def _download(url: str, ssl_ctx, sha256: str, dest: str, report) -> None:

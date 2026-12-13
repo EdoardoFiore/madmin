@@ -26,6 +26,13 @@ After leaving a manager keeping it as the release repository (disconnected):
                         everywhere but its /repo/ endpoints)
     ca.pem              kept: still the only anchor for that manager
 
+A standalone instance (never enrolled, or isolated) may choose a repository
+itself (Settings > Manager, superuser with the password again):
+    repo.json           {kind: "custom", url, check, by, at}
+    repo_ca.pem         optional: the only anchor for that server (else the
+                        system's CAs)
+Enrolling again drops it: an enrolled instance takes releases from its manager.
+
 The folder is not part of the config export: an identity copied to another
 machine would be a clone of this instance.
 """
@@ -429,6 +436,7 @@ def load_repo() -> Optional[dict]:
 
 
 def save_repo(url: str, instance_id: str, cert_pem: bytes, key_pem: bytes) -> None:
+    _unlink("repo_ca.pem")
     write_private("repo_identity.pem", cert_pem.rstrip(b"\n") + b"\n" + key_pem)
     write_private("repo.json", json.dumps({
         "kind": REPO_KIND_MANAGER, "url": url, "instance_id": instance_id,
@@ -453,7 +461,98 @@ def save_repo_cert(cert_pem: bytes, key_pem: bytes) -> None:
 
 
 def remove_repo() -> None:
-    """Forget the repository; the CA too, unless an enrollment uses it."""
-    _unlink("repo.json", "repo_identity.pem")
+    """Forget the repository (the old manager's or a custom one); the CA too,
+    unless an enrollment uses it."""
+    _unlink("repo.json", "repo_identity.pem", "repo_ca.pem")
     if read_file("state.json") is None and read_file("pending.json") is None:
         _unlink("ca.pem")
+
+
+# --- Release repository chosen by a standalone instance (custom) ---
+
+REPO_KIND_CUSTOM = "custom"
+# off: nothing in the background (checked and installed only from the page);
+# notify: the index checked, a banner for a security release; security_auto:
+# security releases installed in the night window (never the end of support)
+CUSTOM_CHECKS = ("off", "notify", "security_auto")
+CUSTOM_URL_MAX = 300
+CUSTOM_CA_MAX = 65536
+
+
+def check_custom_url(url: str) -> str:
+    """https://host[:port][/path], without credentials, query or fragment;
+    returned without the trailing slash. ValueError otherwise."""
+    url = (url or "").strip()
+    if not url or len(url) > CUSTOM_URL_MAX or any(c.isspace() or ord(c) < 32 for c in url):
+        raise ValueError("indirizzo del repository non valido")
+    parts = urlsplit(url)
+    if parts.scheme != "https":
+        raise ValueError("il repository deve essere https://")
+    if not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
+        raise ValueError("indirizzo del repository non valido: solo https://host[:porta]/percorso")
+    try:
+        parts.port
+    except ValueError:
+        raise ValueError("porta del repository non valida")
+    return url.rstrip("/")
+
+
+def check_custom_ca(ca_pem: str) -> bytes:
+    """One or more PEM certificates usable as trust anchors. ValueError otherwise."""
+    data = (ca_pem or "").strip().encode()
+    if len(data) > CUSTOM_CA_MAX:
+        raise ValueError("CA del repository troppo grande")
+    try:
+        certs = x509.load_pem_x509_certificates(data)
+    except ValueError:
+        raise ValueError("CA del repository non valida (PEM)")
+    if not certs or len(certs) > 10:
+        raise ValueError("CA del repository non valida: da 1 a 10 certificati")
+    try:
+        server_ssl_context(data)
+    except ssl.SSLError:
+        raise ValueError("CA del repository non utilizzabile")
+    return data + b"\n"
+
+
+def load_custom_repo() -> Optional[dict]:
+    """{kind, url, check, ca, by, at} or None."""
+    raw = read_file("repo.json")
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw)
+        url = check_custom_url(data.get("url")) if isinstance(data, dict) and isinstance(data.get("url"), str) else None
+    except ValueError:
+        return None
+    if url is None or data.get("kind") != REPO_KIND_CUSTOM or data.get("check") not in CUSTOM_CHECKS:
+        return None
+    return {"kind": REPO_KIND_CUSTOM, "url": url, "check": data["check"], "ca": read_file("repo_ca.pem") is not None,
+            "by": str(data.get("by", ""))[:100], "at": str(data.get("at", ""))}
+
+
+def save_custom_repo(url: str, check: str, ca_pem: Optional[bytes], by: str) -> dict:
+    """Only for a standalone instance (the caller checks it)."""
+    if check not in CUSTOM_CHECKS:
+        raise ValueError("controllo non previsto")
+    url = check_custom_url(url)
+    if ca_pem:
+        write_private("repo_ca.pem", ca_pem)
+    else:
+        _unlink("repo_ca.pem")
+    write_private("repo.json", json.dumps({
+        "kind": REPO_KIND_CUSTOM, "url": url, "check": check, "by": by[:100],
+        "at": datetime.now(timezone.utc).isoformat(),
+    }, indent=2).encode())
+    return load_custom_repo()
+
+
+def custom_repo_ssl_context(ca_pem: Optional[bytes] = None) -> ssl.SSLContext:
+    """The custom repository's CA when given (the only anchor), else the
+    system's. Hostname always checked: never without verification."""
+    ca = ca_pem if ca_pem is not None else read_file("repo_ca.pem")
+    if ca:
+        return server_ssl_context(ca)
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx

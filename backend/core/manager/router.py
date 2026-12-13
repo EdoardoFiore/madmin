@@ -73,6 +73,8 @@ async def _status() -> dict:
         "autoupdate": autoupdate,
         "mode": await asyncio.to_thread(policy.mode),
         "repo": await asyncio.to_thread(ident.load_repo),
+        # a standalone instance's own repository (kind custom)
+        "custom_repo": None if identity is not None else await asyncio.to_thread(ident.load_custom_repo),
         # {feature: exp}: the banner warns LICENSE_WARN_DAYS before a token ends
         "licenses": features,
         "enrolled": identity is not None and not identity.revoked,
@@ -295,6 +297,81 @@ async def forget_repo(data: Reauth, request: Request, user: User = Depends(_admi
     await asyncio.to_thread(ident.remove_repo)
     _event("manager.repo_forgotten", f"release repository {repo['url']} dropped by {user.username}",
            user, request, {"url": repo["url"]})
+    return await _status()
+
+
+# --- Repository of a standalone instance (kind custom) ---
+
+class RepositoryIn(Reauth):
+    url: str = Field(max_length=ident.CUSTOM_URL_MAX)
+    # PEM; empty = the system's CAs
+    ca_pem: str = Field(default="", max_length=ident.CUSTOM_CA_MAX)
+    check: str = Field(pattern="^(off|notify|security_auto)$")
+
+
+def _standalone() -> None:
+    """Only an instance with no manager chooses its repository: an enrolled
+    or disconnected one takes releases from its manager."""
+    try:
+        identity = ident.load_identity()
+    except ident.ManagerIdentityError:
+        identity = True
+    if identity is not None or ident.load_pending() is not None or ident.load_repo() is not None:
+        raise HTTPException(409, "Solo per un'istanza indipendente: questa riceve le release dal suo manager")
+
+
+@router.put("/repository")
+async def set_repository(data: RepositoryIn, request: Request, user: User = Depends(_admin),
+                         session: AsyncSession = Depends(get_session)) -> dict:
+    """The release repository of a standalone instance: tried first (reachable,
+    an index signed by a release key root installed), then kept. Integrity
+    comes from the signatures only; the URL decides who learns about this
+    instance (its address), so it is audited and shown on every page."""
+    import httpx
+    from . import autoupdate, updates
+    await asyncio.to_thread(_standalone)
+    try:
+        url = ident.check_custom_url(data.url)
+        ca = ident.check_custom_ca(data.ca_pem) if data.ca_pem.strip() else None
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    await require_reauth(session, request, user, data)
+    try:
+        got = await updates.fetch({"kind": "custom", "url": url}, ident.custom_repo_ssl_context(ca))
+        if got is None:
+            raise updates.RepositoryError("il repository non pubblica un indice delle release (index.json)")
+        index = await asyncio.to_thread(updates.verify, *got)
+    except (updates.RepositoryError, protocol.ReleaseIndexError) as e:
+        raise HTTPException(400, f"Repository non utilizzabile: {e}")
+    except httpx.HTTPError as e:
+        raise HTTPException(400, f"Repository non raggiungibile: {e.__class__.__name__}")
+    before = await asyncio.to_thread(ident.load_custom_repo)
+    await asyncio.to_thread(ident.save_custom_repo, url, data.check, ca, user.username)
+    try:
+        await asyncio.to_thread(updates.save, *got, index)
+    except updates.RepositoryError as e:     # older than the index already known: kept, not used
+        logger.warning("custom repository: %s", e)
+    _event("manager.repository", f"release repository set to {url} (check {data.check}) by {user.username}",
+           user, request, {"url": url, "check": data.check, "ca": ca is not None,
+                           "before": before["url"] if before else None, "index_serial": index["serial"]})
+    await updates.refresh()
+    await autoupdate.tick()
+    return await _status()
+
+
+@router.post("/repository/remove")
+async def remove_repository(data: Reauth, request: Request, user: User = Depends(_admin),
+                            session: AsyncSession = Depends(get_session)) -> dict:
+    """No repository: updates only by uploading a .release."""
+    repo = await asyncio.to_thread(ident.load_custom_repo)
+    if repo is None:
+        raise HTTPException(409, "Nessun repository personalizzato")
+    await require_reauth(session, request, user, data)
+    await asyncio.to_thread(ident.remove_repo)
+    _event("manager.repository_removed", f"release repository {repo['url']} removed by {user.username}",
+           user, request, {"url": repo["url"]})
+    from . import autoupdate
+    await autoupdate.tick()
     return await _status()
 
 
