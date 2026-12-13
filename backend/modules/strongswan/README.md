@@ -73,7 +73,7 @@ Each Child SA has its own firewall with separate Inbound and Outbound policies:
 
 ### Managing Tunnels
 
-- **Start**: Click the play button to initiate the tunnel. Every enabled Child SA is initiated by name (2.53.0): vici's `initiate` with the connection name alone negotiates the IKE_SA only, and the children then waited for traffic on a trap policy or for the watchdog
+- **Start**: Click the play button to initiate the tunnel and every enabled Child SA
 - **Stop**: Click the stop button to terminate the tunnel
 - **Edit**: Click the edit button to modify settings
 - **Delete**: Click the trash button to remove the tunnel

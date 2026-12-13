@@ -164,9 +164,7 @@ curl -X POST /api/modules/openvpn/instances/office/clients/john-laptop/renew \
 
 ## 🔧 Notes
 
-- **Client mode (imported profile)**: OpenVPN applies the DNS servers the server pushes (`dhcp-option DNS`) to the tunnel link through `dns-updown` (`resolvectl`, domain `~.`): MADMIN's own lookups may go to them. For a site-to-site client, have the server not push DNS (empty DNS list on a MADMIN server) when that is not wanted.
-- After the server restarts (reboot), clients reconnect at their `ping-restart` (120 s pushed by MADMIN servers), not at once.
-- On Ubuntu 26.04 (OpenSSL 3.5) the control channel negotiates the hybrid post-quantum group X25519MLKEM768 with any client that offers it (OpenVPN 2.6+ on OpenSSL 3.5); no setting needed. `persist-key` in the profiles is ignored by OpenVPN 2.7 (a warning in the log) and kept for older clients.
+Client mode DNS, reconnection after a server reboot, post-quantum control channel: [docs/vpn-note-operative.md](../../../docs/vpn-note-operative.md).
 
 ## 🔧 Troubleshooting
 

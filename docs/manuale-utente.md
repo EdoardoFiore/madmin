@@ -621,6 +621,7 @@ IPsec è una VPN progettata per connessioni **site-to-site** stabili e permanent
 - Un tunnel avviato resta caricato in strongSwan anche dopo un riavvio della macchina o del servizio strongSwan, e viene ricollegato automaticamente se cade. Un tunnel senza Child SA abilitate non viene caricato (non trasporterebbe traffico).
 - L'avvio negozia subito la fase 1 e tutte le Child SA abilitate (dalla 2.53.0; prima le Child SA salivano col primo pacchetto o entro circa un minuto).
 - "Nessuna proposta in comune" (NO_PROPOSAL_CHOSEN) significa algoritmi diversi dall'altro lato, **oppure tunnel non attivo sull'altro lato**: un peer che non ha quella connessione caricata risponde così.
+- La stessa LAN remota dichiarata anche in un'altra VPN (WireGuard, OpenVPN) viene accettata senza avvisi, ma il traffico passa da IPsec: vedi [VPN con LAN remote sovrapposte](vpn-lan-sovrapposte.md).
 
 #### Post-quantum (ML-KEM)
 

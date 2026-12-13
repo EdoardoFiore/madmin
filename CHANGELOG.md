@@ -8,6 +8,13 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.53.1] - 2026-12-13
+
+### Docs
+- Operating procedures moved out of the READMEs into `docs/` (READMEs keep a link): `accesso-ssh-api.md` (SSH through the API after install), `test-vpn-due-vm.md` (two-VM VPN check with the lab scripts), `vpn-note-operative.md` (IPsec start and ML-KEM, WireGuard endpoint, OpenVPN reconnection and post-quantum control channel, DNS of imported client profiles).
+- New `vpn-lan-sovrapposte.md`: the same remote LAN on several VPNs (accepted without a warning): which one carries the traffic (IPsec policy, then longest prefix, then metric: WireGuard 0, OpenVPN 100+), two clients of one instance with the same LAN, asymmetric paths, how to check and fix.
+- WireGuard README: the instance options table was split by the 2.53.0 note.
+
 ## [2.53.0] - 2026-12-13
 
 Real tunnels in the e2e tests, and the IPsec start they found broken. Checked by hand between two MADMIN 2.52.0 VMs, this fix applied on one (IPsec classic and ML-KEM, WireGuard and OpenVPN road warrior and site to site, with and without NAT towards the LAN, reboot).
