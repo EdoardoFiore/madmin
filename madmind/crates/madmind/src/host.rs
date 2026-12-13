@@ -264,13 +264,13 @@ impl Host {
     fn perform(&self, task: &HostTask) -> Result<HostReply, String> {
         let mut reply = HostReply::default();
         match task {
-            HostTask::Update { release_id, sha256, command_id, deadline, index } => {
+            HostTask::Update { release_id, sha256, command_id, deadline, index, manual } => {
                 let file = self.take_release(release_id, sha256)?;
                 let name = file.to_string_lossy().into_owned();
                 // from a repository: the updater wants its index once it
                 // accepted one (no going back to unindexed releases)
-                let mut source = vec!["--from-repo".to_string()];
-                if *index {
+                let mut source = if *manual { vec![] } else { vec!["--from-repo".to_string()] };
+                if *index && !*manual {
                     let taken = self.take_index().map_err(|e| {
                         sysutil::remove(&file);
                         format!("release refused: {e}")
@@ -290,6 +290,11 @@ impl Host {
                 let mut cmd = vec![&*python, &updater, "install", &name, &command];
                 cmd.extend(deadline.as_deref());
                 cmd.extend(source.iter().copied());
+                // a file the local administrator uploaded (often because the
+                // manager is not reachable): health gate on this machine only
+                if *manual {
+                    cmd.push("--no-manager");
+                }
                 self.start(&unit, "MADMIN update", &[], &cmd)?;
                 reply.unit = Some(unit);
             }
@@ -599,6 +604,7 @@ mod tests {
             command_id: CMD.into(),
             deadline: Some(600),
             index: false,
+            manual: false,
         };
         // sha256 of "release"
         let sha = "a4d451ec8f3c4ad04b3a3d1cb2d8b7ebb4e7ef0d8e3b7a5f0d1a8b6fcbd1f3c9";
@@ -640,6 +646,7 @@ mod tests {
             command_id: CMD.into(),
             deadline: None,
             index: true,
+            manual: false,
         };
         put(d, file, "release");
         assert!(h.perform(&indexed).is_err_and(|e| e.contains("index.json") && e.contains("No such file")));
@@ -657,6 +664,22 @@ mod tests {
         let idx = "--from-repo --index /opt/madmin/state/downloads/index.json\n";
         assert!(c.contains(&format!("verify /opt/madmin/state/downloads/2.36.0+abc.release {idx}")), "{c}");
         assert!(c.contains(&format!("--command-id=0123456789ab {idx}")), "{c}");
+
+        // uploaded by the local administrator: as by hand, no repository flags
+        let manual = HostTask::Update {
+            release_id: "2.36.0+abc".into(),
+            sha256: sha.clone(),
+            command_id: CMD.into(),
+            deadline: None,
+            index: true,
+            manual: true,
+        };
+        put(d, file, "release");
+        calls(d);
+        must(h.perform(&manual));
+        let c = calls(d);
+        assert!(c.contains("verify /opt/madmin/state/downloads/2.36.0+abc.release\n"), "{c}");
+        assert!(c.contains("--command-id=0123456789ab --no-manager\n") && !c.contains("--from-repo"), "{c}");
 
         let confirm = HostTask::UpdateConfirm { release_id: "2.36.0+abc".into() };
         assert!(!must(h.perform(&confirm)).changed);

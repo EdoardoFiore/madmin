@@ -36,6 +36,12 @@ pub enum HostTask {
         /// updater checks the release against it.
         #[serde(default)]
         index: bool,
+        /// A file the local administrator uploaded, not one from a
+        /// repository: installed like root would by hand (no `--from-repo`,
+        /// so no index needed; signature, downgrade and the rest still apply),
+        /// with a health gate that does not wait for the manager.
+        #[serde(default)]
+        manual: bool,
     },
     /// The release being verified is fine (the manager saw it).
     UpdateConfirm {
@@ -233,6 +239,7 @@ mod tests {
         for good in [
             json!({"action": "update", "release_id": "2.36.0+0123abc", "sha256": sha, "command_id": "0123456789ab"}),
             json!({"action": "update", "release_id": "a", "sha256": sha, "command_id": "01234567", "index": true}),
+            json!({"action": "update", "release_id": "a", "sha256": sha, "command_id": "01234567", "manual": true}),
             json!({"action": "upgrade", "command_id": "0123456789ab", "scope": "security"}),
             json!({"action": "reboot", "delay_minutes": 5, "reason": "kernel (è ora)"}),
             json!({"action": "kernel_confirm", "kernel": "7.0.0-12-generic"}),
