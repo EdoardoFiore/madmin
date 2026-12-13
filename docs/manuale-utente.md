@@ -907,6 +907,18 @@ Se l'istanza è collegata a un MADMIN Manager, in **Impostazioni** (solo superus
 - Finché il consenso è attivo un avviso rosso dice fino a quando: **Revoca** chiude subito gli accessi aperti, senza chiedere la password.
 - **Sempre consentita** (pannello e/o SSH): gli operatori entrano senza chiedere, finché non la disattivi. Ogni accesso resta registrato negli eventi.
 
+**Condivisione.** Decidi tu cosa vede il manager:
+
+- **Gestita**: il manager vede e gestisce l'istanza (inventario, statistiche, backup, aggiornamenti; l'assistenza sempre col tuo consenso).
+- **Solo presenza**: il manager vede solo nome, versione e indirizzo, con un report ogni 15 minuti, e installa le licenze dei moduli. Niente assistenza, backup sul manager, inventario o comandi. Passando a solo presenza il consenso e gli accessi aperti finiscono subito; tornare a Gestita chiede la password.
+
+**Scollegare l'istanza.** **Scollega dal manager…** (password e 2FA) offre due scelte:
+
+- **Mantieni gli aggiornamenti di sicurezza**: l'istanza lascia il manager, che resta solo il repository da cui scaricare le release. Il manager non riceve più nulla dall'istanza. Dalla scheda si può poi **Rimuovere il repository**.
+- **Isola completamente**: nessun legame con il manager (istanza indipendente); gli aggiornamenti si installano a mano.
+
+Con licenze attive dal manager lo scollegamento è rifiutato: i moduli con licenza non si caricherebbero più; vanno revocate prima dal manager. Dalla shell di root: `python -m core.manager unenroll [--keep-repo] [--force]`, `python -m core.manager repo-forget`. Se una licenza non viene rinnovata dal manager, un avviso compare 7 giorni prima della scadenza.
+
 **Backup sul manager.** Il manager conserva i backup della configurazione ma non li ripristina: lo fai da Impostazioni → Backup → Backup sul manager con **Ripristina** (password e 2FA; la configurazione attuale viene sostituita e MADMIN si riavvia). Dalla shell di root: `python -m core.manager backups` e `python -m core.manager restore --latest` (dalla directory `backend` con il venv). Una reinstallazione con il token del manager può ripristinare subito l'ultimo backup: `setup-madmin.sh ... --manager-token-file <file> --manager-restore latest`.
 
 ## 10. Configurazioni Comuni
