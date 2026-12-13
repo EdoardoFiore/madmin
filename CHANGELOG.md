@@ -8,6 +8,13 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.50.2] - 2026-12-13
+
+### Changed
+- The custom release repository of a standalone instance is shown only in Settings → Manager, no longer in a banner on every page (the "security update available" banner of *Solo avviso* stays).
+
+2.50.1 is not used: it was the number of a test build on the test server only.
+
 ## [2.50.0] - 2026-12-13
 
 Release repository chosen by a standalone instance (Manager 1.20.0 can make its `/repo/` public).
