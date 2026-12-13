@@ -247,7 +247,7 @@ async def renew_repo_cert() -> bool:
         r = await client.post(f"{repo['url'].rstrip('/')}/repo/renew", json={"csr": csr_pem.decode()})
     if r.status_code != 200:
         raise RepositoryError(f"rinnovo del certificato del repository rifiutato (HTTP {r.status_code})")
-    cert_pem = str(r.json().get("certificate", "")).encode()
+    cert_pem = str(r.json().get("cert_pem", "")).encode()
     ident.check_issued_cert(cert_pem, key_pem, ca)
     ident.save_repo_cert(cert_pem, key_pem)
     logger.info("repository certificate renewed")
