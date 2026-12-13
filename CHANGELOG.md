@@ -8,6 +8,20 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.50.0] - 2026-12-13
+
+Release repository chosen by a standalone instance (Manager 1.20.0 can make its `/repo/` public).
+
+### Added
+- **Settings → Manager → Repository delle release** on a standalone instance (no manager, none kept after leaving): an `https://` URL with the layout of a manager's `/repo/` (`index.json`, `index.json.sig`, `releases/<id>.release`), the server's CA (optional; otherwise the system's CAs, always verified) and what to do: *Nessun controllo*, *Solo avviso* (banner when a security release is out), *Sicurezza automatica* (security releases installed in the night window). `PUT /api/manager/repository` and `POST /api/manager/repository/remove`, password and 2FA, event `manager.repository`. The index is downloaded and verified with the installed release keys before the repository is saved. Kept in `DATA_DIR/manager/repo.json` + `repo_ca.pem` (not in configuration backups); enrolling drops it.
+- Banners: the custom repository in use, always; a security release to install (*Solo avviso*); the end of support of a standalone instance (never forced).
+- `python -m core.manager status` shows the custom repository.
+
+### Changed
+- A standalone instance never gets the forced end-of-support update or its postponement, and follows no ring or hold of a manager it left.
+- 403 from a repository says it must be public for a standalone instance.
+- Docs: manual (standalone repository), `PUBBLICARE-RELEASE.md` (automatic suspension, standalone instances, public repository).
+
 ## [2.49.0] - 2026-12-13
 
 Automatic security and end-of-support updates. Rings and hold come from MADMIN Manager 1.19.0; with an older manager the ring is computed from the instance id.
