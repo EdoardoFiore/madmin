@@ -8,6 +8,22 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.53.0] - 2026-12-13
+
+Real tunnels in the e2e tests, and the IPsec start they found broken. Checked by hand between two MADMIN 2.52.0 VMs, this fix applied on one (IPsec classic and ML-KEM, WireGuard and OpenVPN road warrior and site to site, with and without NAT towards the LAN, reboot).
+
+### Fixed
+- strongSwan (module 1.11.1): starting a tunnel (button, watchdog reconnect, boot) negotiated the IKE_SA only. vici's `initiate` with the connection name alone does not create Child SAs: they came up with the first packet on a trap policy, or when the watchdog noticed them missing, up to a minute later. Each enabled Child SA is now initiated by name; the first brings the IKE_SA up.
+- strongSwan: NO_PROPOSAL_CHOSEN also says the tunnel may be disabled on the peer (what charon answers without that connection loaded), not only that the algorithms differ.
+
+### Tests
+- e2e: OpenVPN client in a namespace reaching the LAN with its own address, with MADMIN's when `nat_lan` is on (as the WireGuard test).
+- e2e: IPsec site to site with a real peer (a second charon in the wan namespace): LAN and peer site reach each other without NAT; then hybrid post-quantum `x25519-ke1_mlkem768` for IKE and, after a rekey, for the Child SA.
+- unit: `bring_tunnel_up` initiates every enabled Child SA.
+
+### Docs
+- `tests/README.md`: the two-VM VPN check by hand (topology, steps, expected results). User manual: IPsec start, NO_PROPOSAL_CHOSEN, ML-KEM. README: reopening SSH through the API (address objects, commit-confirm). Module READMEs: WireGuard `endpoint` after creation, DNS of imported client profiles (WireGuard and OpenVPN), OpenVPN reconnection after a server reboot and its post-quantum control channel.
+
 ## [2.52.0] - 2026-12-13
 
 Post-quantum readiness: hybrid release signatures (Ed25519 + ML-DSA), ML-KEM in IPsec proposals. Pairs with MADMIN Manager 1.22.0.
