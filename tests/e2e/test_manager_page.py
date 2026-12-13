@@ -73,3 +73,55 @@ def test_link_mode_and_leaving_need_a_manager(token):
     assert status == 409, out
     status, out = request("POST", "/api/manager/repo/forget", {"password": PASSWORD}, token=token)
     assert status == 409, out
+
+
+def _put_chunk(token, upload_id, offset, data: bytes):
+    """multipart/form-data by hand: offset + chunk."""
+    import urllib.error
+    import urllib.request
+    from madmin_client import BASE, _CTX
+    b = "----madmin-e2e"
+    body = (f"--{b}\r\nContent-Disposition: form-data; name=\"offset\"\r\n\r\n{offset}\r\n"
+            f"--{b}\r\nContent-Disposition: form-data; name=\"chunk\"; filename=\"chunk\"\r\n"
+            f"Content-Type: application/octet-stream\r\n\r\n").encode() + data + f"\r\n--{b}--\r\n".encode()
+    req = urllib.request.Request(f"{BASE}/api/manager/updates/upload/{upload_id}", data=body, method="PUT",
+                                 headers={"Authorization": f"Bearer {token}",
+                                          "Content-Type": f"multipart/form-data; boundary={b}"})
+    try:
+        with urllib.request.urlopen(req, context=_CTX, timeout=60) as resp:
+            return resp.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def test_updates_without_a_repository(token):
+    status, out = request("GET", "/api/manager", token=token)
+    assert status == 200 and out["autoupdate"] == {"planned": None, "eol": None}, out
+    status, out = request("GET", "/api/manager/updates", token=token)
+    assert status == 200, out
+    assert out["source"] is None and out["auto"]["enabled"] is False and out["local"] is None
+    assert out["auto"]["planned"] is None and out["auto"]["eol"] is None
+    status, out = request("POST", "/api/manager/updates/install",
+                          {"release_id": "2.99.0+abc", "password": PASSWORD}, token=token)
+    assert status == 409, out
+    status, _ = request("POST", "/api/manager/updates/install", {"release_id": "../x", "password": PASSWORD},
+                        token=token)
+    assert status == 422
+    status, out = request("POST", "/api/manager/updates/postpone", {"password": PASSWORD}, token=token)
+    assert status == 409, out
+
+
+def test_upload_of_something_else_is_refused(token):
+    status, _ = request("POST", "/api/manager/updates/upload", {"size": 0, "password": PASSWORD}, token=token)
+    assert status == 422
+    status, up = request("POST", "/api/manager/updates/upload", {"size": 10, "password": PASSWORD}, token=token)
+    assert status == 200 and up["chunk"] <= 4 * 1024 * 1024, up
+    base = f"/api/manager/updates/upload/{up['upload_id']}"
+    assert request("POST", f"{base}/install", {}, token=token)[0] == 409        # incomplete
+    assert _put_chunk(token, up["upload_id"], 3, b"0123456789") == 409           # out of sequence
+    assert _put_chunk(token, up["upload_id"], 0, b"0123456789") == 200
+    assert _put_chunk(token, up["upload_id"], 10, b"x") == 400                   # beyond the size
+    status, out = request("POST", f"{base}/install", {}, token=token)
+    assert status == 400 and "release" in out["detail"], out                     # not a .release
+    assert request("DELETE", base, token=token)[0] == 404                        # already dropped
+    assert _put_chunk(token, "nope", 0, b"x") == 404

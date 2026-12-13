@@ -515,6 +515,11 @@ class ManagerAgent:
         kernel = await kernel_state()
         if kernel is not None:
             state["kernel"] = kernel
+        try:
+            from .autoupdate import report_state
+            state["autoupdate"] = await asyncio.to_thread(report_state)
+        except Exception as e:
+            logger.warning("Manager: automatic update state not readable: %s", e)
         return state
 
     async def _apply(self, identity: ManagerIdentity, body: dict, answer: dict) -> float:
@@ -550,6 +555,9 @@ class ManagerAgent:
         self.support_request = request
         await self._set_connected(True)
 
+        if "updates" in answer:
+            from .autoupdate import set_rollout
+            await asyncio.to_thread(set_rollout, answer["updates"])
         if isinstance(answer.get("update_confirm"), str):
             from .update import confirm
             if await confirm(answer["update_confirm"]):

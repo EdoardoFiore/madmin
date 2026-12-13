@@ -50,8 +50,6 @@ SIG_MAX = 1024
 CHECK_INTERVAL = 6 * 3600
 RETRY_INTERVAL = 3600
 RENEW_BEFORE = timedelta(days=30)
-# The end of support is announced this long before
-EOL_WARN_DAYS = 30
 
 _status: dict = {"checked_at": None, "error": None}
 
@@ -215,7 +213,7 @@ def summary(index: Optional[dict] = None) -> dict:
     if entry is not None:
         out["current"] = {k: entry[k] for k in ("channel", "security", "supported_until", "withdrawn")}
         out["eol_days"] = int((protocol.iso_time(entry["supported_until"]) - now) // 86400)
-        out["eol_warn"] = out["eol_days"] <= EOL_WARN_DAYS
+        out["eol_warn"] = out["eol_days"] <= protocol.EOL_WARN_DAYS
     allowed = ("stable", "candidate") if out["channel"] == "candidate" else ("stable",)
     mine = _vkey(MADMIN_VERSION)
     newer = [e for e in index["releases"]

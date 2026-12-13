@@ -13,6 +13,8 @@ backups, so an archive restored elsewhere carries no consent):
     mode      {mode, by, at}: protocol.MODE_MANAGED (default) or MODE_PRESENCE
               (the manager sees only name, version and address, and installs
               licenses)
+    eol_postponed {<release id>: {until, by, at}}: the one postponement of the
+              forced end-of-support update of that release (autoupdate.py)
 
 Only the local API (router.py, superuser + password and 2FA) writes it. The
 manager learns it from report.state.support and cannot change it: the
@@ -178,3 +180,26 @@ def expire(now: Optional[float] = None) -> bool:
         data.pop("consent", None)
         _save(data)
     return True
+
+
+def eol_postponement(release_id: str) -> Optional[dict]:
+    """{until, by, at} when the end-of-support update of release_id was postponed."""
+    p = (_load().get("eol_postponed") or {}).get(release_id)
+    if isinstance(p, dict) and isinstance(p.get("until"), int) and not isinstance(p.get("until"), bool):
+        return p
+    return None
+
+
+def postpone_eol(release_id: str, until: int, by: str) -> dict:
+    """Once per release: raises ValueError when it was already postponed.
+    Only the postponement of the installed release is kept."""
+    with _lock:
+        data = _load()
+        rows = data.get("eol_postponed")
+        rows = rows if isinstance(rows, dict) else {}
+        if release_id in rows:
+            raise ValueError("l'aggiornamento di fine supporto è già stato rinviato una volta")
+        entry = {"until": int(until), "by": by[:100], "at": int(time.time())}
+        data["eol_postponed"] = {release_id: entry}
+        _save(data)
+    return entry

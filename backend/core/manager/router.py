@@ -13,9 +13,10 @@ modules and the security updates depend on it).
 """
 import asyncio
 import json
+import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +27,8 @@ from core.database import get_session
 from core.http import get_client_ip
 
 from . import identity as ident, policy, protocol
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/manager", tags=["Manager"])
 
@@ -59,7 +62,15 @@ async def _status() -> dict:
     support = await support_state()
     from .licenses import licensed_features
     features = await asyncio.to_thread(licensed_features)
+    from .autoupdate import banner
+    try:
+        autoupdate = await asyncio.to_thread(banner)
+    except Exception:      # the page must not break over it
+        logger.exception("automatic update state not readable")
+        autoupdate = None
     return {
+        # the automatic update planned soon, the end of support near
+        "autoupdate": autoupdate,
         "mode": await asyncio.to_thread(policy.mode),
         "repo": await asyncio.to_thread(ident.load_repo),
         # {feature: exp}: the banner warns LICENSE_WARN_DAYS before a token ends
@@ -287,29 +298,254 @@ async def forget_repo(data: Reauth, request: Request, user: User = Depends(_admi
     return await _status()
 
 
-# --- Release index (updates.py) ---
+# --- Release index (updates.py), automatic updates (autoupdate.py) and
+# updates started here: from the repository, or a .release uploaded in
+# chunks (nginx takes at most 4 MB a request) ---
 
 _CHECK_GAP = 30.0
 _last_check = [0.0]
+_RELEASE_ID = r"^[0-9A-Za-z.+_-]{1,80}$"
+UPLOAD_MAX = 1 << 30
+UPLOAD_CHUNK = 3 << 20
+UPLOAD_TTL = 3600
+_job: dict = {}         # the update started here: {release_id, step, pct, error, by, at}
+_upload: dict = {}      # the upload in progress: {id, size, received, by, at, path}
+
+
+def _updates_status() -> dict:
+    from . import autoupdate, updates
+    return {**updates.summary(), "auto": autoupdate.status(), "local": dict(_job) or None,
+            "upload": {k: _upload[k] for k in ("id", "size", "received")} if _upload else None}
 
 
 @router.get("/updates")
 async def updates_status(_user: User = Depends(_admin)) -> dict:
-    """The repository's signed index as it concerns this installation."""
-    from . import updates
-    return await asyncio.to_thread(updates.summary)
+    """The repository's signed index as it concerns this installation, the
+    automatic update planned, and an update started here."""
+    return await asyncio.to_thread(_updates_status)
 
 
 @router.post("/updates/check")
 async def updates_check(_user: User = Depends(_admin)) -> dict:
     """Fetch the repository's index now (at most every _CHECK_GAP seconds)."""
     import time
-    from . import updates
+    from . import autoupdate, updates
     now = time.monotonic()
     if now - _last_check[0] < _CHECK_GAP:
         raise HTTPException(429, "Controllo appena eseguito: riprovare tra qualche secondo")
     _last_check[0] = now
-    return await updates.refresh()
+    await updates.refresh()
+    await autoupdate.tick()
+    return await asyncio.to_thread(_updates_status)
+
+
+class PostponeIn(Reauth):
+    pass
+
+
+@router.post("/updates/postpone")
+async def updates_postpone(data: PostponeIn, request: Request, user: User = Depends(_admin),
+                           session: AsyncSession = Depends(get_session)) -> dict:
+    """Postpone the forced end-of-support update by protocol.EOL_POSTPONE_DAYS,
+    once per release."""
+    from . import autoupdate
+    await require_reauth(session, request, user, data)
+    try:
+        p = await asyncio.to_thread(autoupdate.postpone, user.username)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    _event("manager.eol_postponed", f"end-of-support update postponed by {user.username}", user, request,
+           {"until": p["until"]})
+    await autoupdate.tick()
+    return await asyncio.to_thread(_updates_status)
+
+
+def _busy() -> bool:
+    return bool(_job) and _job.get("step") not in ("started", "error")
+
+
+async def _run_install(release_id: str, sha256: str, src: Optional[dict], uploaded: bool) -> None:
+    import uuid
+    from .commands import CommandError
+    from .update import install
+
+    def report(step, pct=None, message=None):
+        _job.update(step=step, pct=pct)
+
+    try:
+        await install(release_id, sha256, uuid.uuid4().hex[:12], report=report, src=src, uploaded=uploaded)
+    except CommandError as e:
+        _job.update(step="error", error=str(e))
+    except Exception as e:     # shown, not lost in a background task
+        logger.exception("update to %s not started", release_id)
+        _job.update(step="error", error=f"errore interno: {e.__class__.__name__}")
+
+
+def _start(release_id: str, sha256: str, src: Optional[dict], uploaded: bool, user: User) -> None:
+    import time
+    from core.concurrency import spawn_background
+    _job.clear()
+    _job.update(release_id=release_id, step="queued", pct=None, error=None, by=user.username,
+                at=int(time.time()), uploaded=uploaded)
+    spawn_background(_run_install(release_id, sha256, src, uploaded), f"manager-update-{release_id}")
+
+
+class InstallIn(Reauth):
+    release_id: str = Field(pattern=_RELEASE_ID)
+
+
+@router.post("/updates/install")
+async def updates_install(data: InstallIn, request: Request, user: User = Depends(_admin),
+                          session: AsyncSession = Depends(get_session)) -> dict:
+    """Install now a newer release the repository's index lists (as the
+    automatic updates would, without waiting for the night)."""
+    from . import updates
+    if _busy():
+        raise HTTPException(409, "Un aggiornamento è già in corso")
+    src = updates.source()
+    if src is None:
+        raise HTTPException(409, "Nessun repository delle release: caricare un file .release")
+    summary = await asyncio.to_thread(updates.summary)
+    if summary["index"] is None or summary["index"]["expired"]:
+        raise HTTPException(409, "Indice delle release assente o scaduto: aggiornarlo prima")
+    if data.release_id not in {e["release_id"] for e in summary["newer"]}:
+        raise HTTPException(409, "Release non installabile: non è tra le più recenti dell'indice")
+    index = await asyncio.to_thread(updates.cached)
+    entry = protocol.index_entry(index, data.release_id) if index else None
+    if entry is None:
+        raise HTTPException(409, "Release non presente nell'indice")
+    await require_reauth(session, request, user, data)
+    _event("manager.update", f"update to {data.release_id} started by {user.username}", user, request,
+           {"release_id": data.release_id, "source": src["url"]})
+    _start(data.release_id, entry["file_sha256"], src, False, user)
+    return await asyncio.to_thread(_updates_status)
+
+
+class UploadIn(Reauth):
+    size: int = Field(ge=1, le=UPLOAD_MAX)
+
+
+def _upload_dir() -> str:
+    import os
+    from .update import downloads_dir
+    path = os.path.join(downloads_dir(), "upload")
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    return path
+
+
+def _drop_upload() -> None:
+    import os
+    if _upload.get("path"):
+        try:
+            os.unlink(_upload["path"])
+        except FileNotFoundError:
+            pass
+    _upload.clear()
+
+
+def _current_upload(upload_id: str, user: User) -> dict:
+    import time
+    if _upload and time.time() - _upload["at"] > UPLOAD_TTL:
+        _drop_upload()
+    if not _upload or _upload["id"] != upload_id or _upload["by"] != user.username:
+        raise HTTPException(404, "Caricamento non trovato o scaduto")
+    return _upload
+
+
+@router.post("/updates/upload")
+async def upload_start(data: UploadIn, request: Request, user: User = Depends(_admin),
+                       session: AsyncSession = Depends(get_session)) -> dict:
+    """Start uploading a signed .release (replaces an upload in progress)."""
+    import os
+    import secrets
+    import time
+    if _busy():
+        raise HTTPException(409, "Un aggiornamento è già in corso")
+    await require_reauth(session, request, user, data)
+    await asyncio.to_thread(_drop_upload)
+    upload_id = secrets.token_hex(12)
+    path = os.path.join(await asyncio.to_thread(_upload_dir), f"{upload_id}.part")
+    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    _upload.update(id=upload_id, size=data.size, received=0, by=user.username, at=time.time(), path=path)
+    return {"upload_id": upload_id, "chunk": UPLOAD_CHUNK}
+
+
+@router.put("/updates/upload/{upload_id}")
+async def upload_chunk(upload_id: str, offset: int = Form(..., ge=0), chunk: UploadFile = File(...),
+                       user: User = Depends(_admin)) -> dict:
+    """One chunk, at the offset where the previous one ended."""
+    up = _current_upload(upload_id, user)
+    if offset != up["received"]:
+        raise HTTPException(409, f"Blocco fuori sequenza: atteso l'offset {up['received']}")
+    body = await chunk.read(UPLOAD_CHUNK + 1)
+    if not body or len(body) > UPLOAD_CHUNK or up["received"] + len(body) > up["size"]:
+        raise HTTPException(400, "Blocco non valido")
+
+    def append():
+        with open(up["path"], "ab") as f:
+            f.write(body)
+    await asyncio.to_thread(append)
+    up["received"] += len(body)
+    return {"received": up["received"], "size": up["size"]}
+
+
+def _release_of(path: str) -> tuple[str, str]:
+    """(release_id, sha256) of an uploaded .release: the id from its manifest
+    (only read, never extracted: madmind and the updater check the file as
+    root, signature first)."""
+    import hashlib
+    import re
+    import tarfile
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    try:
+        with tarfile.open(path, "r:") as tar:
+            for _ in range(3):
+                member = tar.next()
+                if member is None:
+                    break
+                if member.name == "manifest.json" and member.isfile() and member.size <= 65536:
+                    manifest = json.loads(tar.extractfile(member).read())
+                    rid = manifest.get("release_id") if isinstance(manifest, dict) else None
+                    if isinstance(rid, str) and re.match(_RELEASE_ID, rid):
+                        return rid, h.hexdigest()
+                    break
+    except (tarfile.TarError, ValueError, OSError):
+        pass
+    raise ValueError("file non riconosciuto: non è una release di MADMIN")
+
+
+@router.post("/updates/upload/{upload_id}/install")
+async def upload_install(upload_id: str, request: Request, user: User = Depends(_admin)) -> dict:
+    """The upload is complete: madmind checks the release (signature,
+    downgrade, operating system) and starts the updater."""
+    import os
+    from .update import downloads_dir
+    up = _current_upload(upload_id, user)
+    if up["received"] != up["size"]:
+        raise HTTPException(409, "Caricamento incompleto")
+    if _busy():
+        raise HTTPException(409, "Un aggiornamento è già in corso")
+    try:
+        release_id, sha256 = await asyncio.to_thread(_release_of, up["path"])
+    except ValueError as e:
+        await asyncio.to_thread(_drop_upload)
+        raise HTTPException(400, str(e))
+    os.replace(up["path"], os.path.join(downloads_dir(), f"{release_id}.release"))
+    _upload.clear()
+    _event("manager.update", f"update to {release_id} (uploaded file) started by {user.username}", user, request,
+           {"release_id": release_id, "sha256": sha256, "uploaded": True})
+    _start(release_id, sha256, None, True, user)
+    return await asyncio.to_thread(_updates_status)
+
+
+@router.delete("/updates/upload/{upload_id}")
+async def upload_cancel(upload_id: str, user: User = Depends(_admin)) -> dict:
+    _current_upload(upload_id, user)
+    await asyncio.to_thread(_drop_upload)
+    return {"ok": True}
 
 
 # --- Backups kept by the manager ---
