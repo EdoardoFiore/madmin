@@ -8,6 +8,17 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.46.0] - 2026-12-13
+
+Link modes. Needs MADMIN Manager 1.16.0 (an older manager treats a presence-only report as managed, and does not issue the repository certificate).
+
+### Added
+- **Settings → Manager → Condivisione**: *Gestita* (as before) or *Solo presenza*: the manager sees only name, hostname, version, kernel and address, gets a report every 15 minutes (`presence_interval`) and can only install or revoke licenses and move to another address of itself; any other command is refused (`precondition`). No stats, history, support or session. Going presence only ends the support consent and the access open now; going back to managed asks for the password (and 2FA).
+- **Scollega dal manager…** (password and 2FA): *Mantieni gli aggiornamenti di sicurezza* leaves the manager keeping it as the release repository (`POST /agent/unenroll {keep_repo, csr}`: a certificate of scope `repo`, kept with the CA in `repo.json` / `repo_identity.pem`; used from 2.47.0 for the security updates), or *Isola completamente* (standalone, nothing of the manager left). The repository can be dropped later (**Rimuovi repository**). Refused (409) while a license from the manager is active.
+- CLI: `python -m core.manager unenroll [--keep-repo] [--force]` (refused with active licenses unless `--force`), `python -m core.manager repo-forget`; `status` shows a kept repository.
+- Banner on every page when a license token is within 7 days of its end (the manager renews them a third into their life: one this close means the manager has not been reached for weeks).
+- API: `PUT /api/manager/mode`, `POST /api/manager/disconnect`, `POST /api/manager/repo/forget`; `GET /api/manager` gives `mode`, `repo`, `licenses`.
+
 ## [2.45.0] - 2026-12-13
 
 ### Changed
