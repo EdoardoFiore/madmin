@@ -200,6 +200,10 @@ function drawUpdatesVisibility(s) {
     }
 }
 
+// A date (YYYY-MM-DD) as a day, without the time formatDate adds
+const day = v => (v ? new Date(/^\d{4}-\d\d-\d\d$/.test(v) ? `${v}T00:00:00Z` : v)
+    .toLocaleDateString([], { dateStyle: 'medium' }) : '-');
+
 const SECURITY_BADGE = { high: 'bg-orange-lt', critical: 'bg-red-lt' };
 
 function securityBadge(level) {
@@ -214,7 +218,7 @@ function updatesHtml(u) {
         let eol = '';
         if (u.eol_days < 0) eol = `<span class="badge bg-red-lt ms-1">${escapeHtml(t('manager.updates.eolPast'))}</span>`;
         else if (u.eol_warn) eol = `<span class="badge bg-orange-lt ms-1">${escapeHtml(t('manager.updates.eolSoon', { days: u.eol_days }))}</span>`;
-        rows.push([t('manager.updates.supportedUntil'), `${escapeHtml(formatDate(cur.supported_until))}${eol}`]);
+        rows.push([t('manager.updates.supportedUntil'), `${escapeHtml(day(cur.supported_until))}${eol}`]);
         if (cur.withdrawn) rows.push(['', `<span class="text-danger">${escapeHtml(t('manager.updates.withdrawn'))}</span>`]);
     } else if (u.index) {
         rows.push(['', `<span class="text-secondary">${escapeHtml(t('manager.updates.unlisted'))}</span>`]);
@@ -237,7 +241,7 @@ function updatesHtml(u) {
             ${u.newer.map(r => `<li><code>${escapeHtml(r.version)}</code>
                 ${r.channel === 'candidate' ? `<span class="badge bg-purple-lt ms-1">${escapeHtml(t('manager.updates.candidate'))}</span>` : ''}
                 ${securityBadge(r.security)}
-                <span class="text-secondary ms-1">${escapeHtml(formatDate(r.published_at))}</span>
+                <span class="text-secondary ms-1">${escapeHtml(day(r.published_at))}</span>
                 ${r.fixes.length ? `<span class="text-secondary ms-1" title="${escapeHtml(r.fixes.map(f => `${f.id} (${f.component})`).join(', '))}">· ${escapeHtml(t('manager.updates.fixes', { count: r.fixes.length }))}</span>` : ''}
             </li>`).join('')}
         </ul>` : `<div class="small text-secondary mt-2">${escapeHtml(t('manager.updates.upToDate'))}</div>`) : '';
