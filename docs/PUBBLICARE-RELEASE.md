@@ -212,6 +212,24 @@ Aggiornamenti) **Installa** su una release più recente dell'indice, oppure
 **Carica .release** con un file firmato (anche senza manager: la firma e
 la versione le controlla l'updater, l'indice non serve).
 
+**Sospensione automatica**: se almeno il 10 % (Impostazioni del manager →
+Sospensione automatica) delle istanze dei turni 0 e 1 che hanno provato una
+release la annulla o fallisce, il manager la sospende da solo per 7 giorni e
+manda un'e-mail. Si controllano i log, poi **Release → Riprendi** oppure si
+ritira la release con un nuovo indice. Lo stato di tutte le istanze è nella
+vista **Aggiornamenti** del manager.
+
+**Istanze indipendenti** (senza manager): non ricevono nulla da sole. Il
+cliente può scegliere un repository in Impostazioni → Manager → Repository
+delle release (solo avviso, oppure sicurezza automatica; mai la fine del
+supporto). Il `/repo/` di un manager serve anche loro solo se il manager lo
+rende pubblico (**Impostazioni → Aggiornamenti → Repository delle release →
+Pubblico**); l'indirizzo da dare è `https://<manager>:8443/repo` e la CA
+quella di `https://<manager>:8443/agent/ca.pem`. Un repository qualsiasi va
+bene se ha la stessa struttura (`index.json`, `index.json.sig`,
+`releases/<release_id>.release`): le release e l'indice restano verificati
+con le chiavi installate sull'istanza.
+
 ## Altre operazioni
 
 **Ritirare una release** (difetto scoperto dopo il rilascio): **Release →
