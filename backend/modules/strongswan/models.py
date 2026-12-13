@@ -198,8 +198,11 @@ class IpsecTunnelFirewallRule(SQLModel, table=True):
 # --- Pydantic Schemas for API ---
 
 _NAME_RE = re.compile(r'[a-zA-Z0-9._-]{1,64}')
-# One proposal is dash-joined algorithm keywords; several are comma-separated
-_PROPOSALS_RE = re.compile(r'[a-z0-9]+(-[a-z0-9]+)*(,[a-z0-9]+(-[a-z0-9]+)*)*')
+# One proposal is dash-joined algorithm keywords; several are comma-separated.
+# A keyword may have one underscore part: the additional key exchanges of
+# IKEv2 (RFC 9370, strongSwan 6), e.g. aes256-sha256-x25519-ke1_mlkem768
+_KW = r'[a-z0-9]+(?:_[a-z0-9]+)?'
+_PROPOSALS_RE = re.compile(rf'{_KW}(-{_KW})*(,{_KW}(-{_KW})*)*')
 # IKE identities: IP, FQDN, @fqdn, user@fqdn, keyid:…, or a DN ("C=IT, O=Acme")
 _IDENTITY_RE = re.compile(r'[A-Za-z0-9@._:=,+/*%\- ]{1,255}')
 
@@ -285,7 +288,7 @@ class _TunnelValidators(SQLModel):
     @classmethod
     def validate_ike_proposal(cls, v):
         if v is not None and not _PROPOSALS_RE.fullmatch(str(v)):
-            raise ValueError("Proposal IKE non valida (es. aes256-sha256-modp2048)")
+            raise ValueError("Proposal IKE non valida (es. aes256-sha256-modp2048, aes256-sha256-x25519-ke1_mlkem768)")
         return v
 
     @field_validator('psk', mode='before', check_fields=False)
@@ -393,7 +396,7 @@ class _ChildSaValidators(SQLModel):
     @classmethod
     def validate_esp_proposal(cls, v):
         if v is not None and not _PROPOSALS_RE.fullmatch(str(v)):
-            raise ValueError("Proposal ESP non valida (es. aes256-sha256-modp2048)")
+            raise ValueError("Proposal ESP non valida (es. aes256-sha256-modp2048, aes256-sha256-x25519-ke1_mlkem768)")
         return v
 
     @field_validator('pfs_group', mode='before', check_fields=False)

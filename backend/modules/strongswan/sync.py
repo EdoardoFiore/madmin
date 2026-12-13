@@ -34,7 +34,8 @@ logger = logging.getLogger(__name__)
 _lock = asyncio.Lock()
 
 _NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
-_PROPOSAL_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+# Dash-joined keywords; ke1_..ke7_ = additional key exchanges (RFC 9370)
+_PROPOSAL_RE = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)?(-[a-z0-9]+(?:_[a-z0-9]+)?)*")
 _IDENTITY_RE = re.compile(r"[A-Za-z0-9@._:=,+/*%\- ]{1,255}")
 _HOST_RE = re.compile(r"(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?)*\.?")
 _ACTIONS = {"none", "trap", "start", "clear", "restart", "hold"}

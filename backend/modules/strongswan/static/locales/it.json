@@ -179,5 +179,9 @@
   "startActionNone": "Manuale (none)",
   "closeActionRestart": "Restart",
   "closeActionTrap": "Hold (trap)",
-  "closeActionNone": "Nessuna"
+  "closeActionNone": "Nessuna",
+  "pqKeLabel": "Scambio di chiavi post-quantum aggiuntivo (solo IKEv2)",
+  "pqKeNone": "Nessuno (predefinito)",
+  "pqKeHint": "ML-KEM in aggiunta al gruppo Diffie-Hellman (RFC 9370, ke1_). Anche il peer deve supportarlo, altrimenti il tunnel non si stabilisce.",
+  "pqKeHintEsp": "Solo con un gruppo PFS e un tunnel IKEv2: ML-KEM in aggiunta al gruppo PFS (ke1_). Anche il peer deve supportarlo."
 }

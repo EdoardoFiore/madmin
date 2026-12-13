@@ -61,6 +61,8 @@ def test_conn_spec_variants():
     (dict(remote_address="peer\n}"), None),
     (dict(remote_address=""), None),
     (dict(ike_proposal="aes256 sha256"), None),
+    (dict(ike_proposal="aes256-sha256-x25519-ke1__mlkem768"), None),
+    (dict(ike_proposal="aes256-sha256-ke1-"), None),
     (dict(remote_id="x\ny"), None),
     (dict(ike_version="3"), None),
     (dict(dpd_action="explode"), None),
@@ -160,3 +162,17 @@ def test_initiate_reason():
     assert sync.initiate_reason("[IKE] received AUTHENTICATION_FAILED\n[IKE] establishing IKE_SA 'x' failed"
                                 ).startswith("Authentication failed")
     assert sync.initiate_reason("something else") == "something else"
+
+
+def test_additional_key_exchange_syntax():
+    """RFC 9370 additional key exchanges (strongSwan 6): ke1_<method> passes
+    validation and reaches swanctl as typed; the defaults stay as they were."""
+    pq = "aes256-sha256-x25519-ke1_mlkem768,aes256gcm16-ecp256-ke1_mlkem1024-ke2_mlkem768"
+    spec = sync.conn_spec(_tunnel(ike_proposal=pq), [_child(esp_proposal="aes256-sha256-x25519-ke1_mlkem768")],
+                          MOCK_KEY_ID)
+    assert spec["proposals"] == pq.split(",")
+    assert spec["children"][0]["esp_proposals"] == ["aes256-sha256-x25519-ke1_mlkem768"]
+    from modules.strongswan import models
+    assert models._PROPOSALS_RE.fullmatch(pq) and models._PROPOSALS_RE.fullmatch("aes256-sha256-modp2048")
+    assert not models._PROPOSALS_RE.fullmatch("aes256-sha256-ke1__mlkem768")
+    assert models.IpsecTunnel.model_fields["ike_proposal"].default == "aes256-sha256-modp2048"
