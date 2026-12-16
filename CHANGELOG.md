@@ -8,6 +8,14 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.55.0] - 2026-12-16
+
+### Fixed
+- Swagger UI and ReDoc now work with the panel's strict Content-Security-Policy: the installer scopes the required inline-script and CDN allowances to the documentation routes only.
+
+### Tests
+- e2e: verifies the docs CSP exception is limited to the documentation routes and does not loosen the panel's global script policy.
+
 ## [2.54.0] - 2026-12-13
 
 The WAN is the default-route interface everywhere in the UI, as in the backend (issue #11).

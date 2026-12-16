@@ -491,6 +491,19 @@ server {
         include snippets/madmin-proxy.conf;
     }
 
+    # FastAPI's docs pages use inline bootstrap scripts and load UI bundles
+    # from CDNs. Scope this exception to docs; keep the global CSP strict.
+    location ~ ^/api/(docs|redoc)$ {
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        include snippets/madmin-proxy.conf;
+
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdn.redoc.ly; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+    }
+
     # API reverse proxy. Some calls take minutes (certbot, easy-rsa, a backup
     # upload to the remote server): nginx's 60s default would cut them off
     location /api {

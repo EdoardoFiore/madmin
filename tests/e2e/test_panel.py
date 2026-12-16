@@ -22,6 +22,19 @@ def token():
     return login()
 
 
+def test_docs_csp_is_path_scoped():
+    context = ssl._create_unverified_context()
+    with urllib.request.urlopen(f"{BASE}/api/docs", context=context) as response:
+        docs_csp = response.headers["Content-Security-Policy"]
+    with urllib.request.urlopen(f"{BASE}/", context=context) as response:
+        app_csp = response.headers["Content-Security-Policy"]
+
+    assert "https://cdn.jsdelivr.net" in docs_csp
+    assert "'unsafe-inline'" in docs_csp
+    assert "https://cdn.jsdelivr.net" not in app_csp
+    assert "script-src 'self';" in app_csp
+
+
 def _served(port):
     """SHA-256 of the certificate on a local port, None when nobody answers."""
     ctx = ssl._create_unverified_context()

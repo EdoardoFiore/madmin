@@ -255,7 +255,7 @@ On Ubuntu 24.04 sshd is started by `ssh.socket`, whose ports are generated from
 
 ## Configuration
 
-File: `backend/.env` (production: `/opt/madmin/backend/.env`, chmod 600)
+File: `backend/.env` for development; on an installed VM: `/opt/madmin/etc/madmin.env`
 
 ```env
 DATABASE_URL=postgresql+asyncpg://madmin:<password>@localhost:5432/madmin
@@ -314,13 +314,13 @@ VPN in operation: [docs/vpn-note-operative.md](docs/vpn-note-operative.md),
 
 - [ ] Change default `admin` password
 - [ ] Enable TOTP 2FA for all admin accounts
-- [ ] Review and rotate `SECRET_KEY` in `.env`
-- [ ] Confirm `DEBUG=false` in `.env` (disables Swagger UI in production)
+- [ ] Review and rotate `SECRET_KEY` in `/opt/madmin/etc/madmin.env`
+- [ ] Confirm `DEBUG=false` in `/opt/madmin/etc/madmin.env` (disables Swagger UI in production)
 - [ ] Review default firewall rules (auto-applied on install via `POST /api/firewall/apply-defaults`)
 - [ ] If SSH is needed, open port `22123` in INPUT, limited to the admin networks
 - [ ] Restrict `ALLOWED_ORIGINS` if not using wildcard
 - [ ] Replace self-signed TLS certificate with a trusted CA cert in Nginx config
-- [ ] Ensure `/opt/madmin/backend/.env` is `chmod 600`
+- [ ] Ensure `/opt/madmin/etc/madmin.env` has restricted permissions
 - [ ] Set up remote backup destination in Settings → Backup
 
 ---
@@ -344,7 +344,15 @@ Generated at 2FA setup time. Each code is single-use. Codes can be regenerated f
 
 ## API Reference
 
-Swagger UI available at `/api/docs` when `DEBUG=true`.
+Swagger UI is available at `/api/docs` when `DEBUG=true`. The installer scopes the CSP exception needed by Swagger/ReDoc to their documentation routes; the global policy stays strict. On an installed VM, temporarily enable it with:
+
+```bash
+sudoedit /opt/madmin/etc/madmin.env
+# Set DEBUG=true, save, then restart MADMIN:
+sudo systemctl restart madmin
+```
+
+Open `https://<your-server-ip>:7443/api/docs`. Set `DEBUG=false` and restart MADMIN again when finished; Swagger and ReDoc are disabled by default.
 
 ### Core Endpoints
 
