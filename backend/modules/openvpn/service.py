@@ -62,6 +62,14 @@ def _check_directive_values(instance) -> None:
     for v in values:
         if v is not None and any(ord(c) < 32 or ord(c) == 127 or c == '"' for c in str(v)):
             raise ValueError(f"Invalid character in OpenVPN setting {v!r}")
+    # PEM fields are inlined between <ca>/<cert> tags in the .ovpn. A line like
+    # </ca> would close the block and let the rest become profile directives
+    # (script-security/up) run on the VPN user's client. A real PEM never has a
+    # line starting with '<'. madmind rejects it too (audit lead 9).
+    for field in ("ca_cert", "cert"):
+        v = getattr(instance, field, None)
+        if v and any(line.lstrip().startswith("<") for line in str(v).splitlines()):
+            raise ValueError(f"Invalid PEM in OpenVPN {field}: a line starts with '<'")
 
 
 class OpenVPNService:

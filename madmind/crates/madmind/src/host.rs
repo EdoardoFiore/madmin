@@ -33,6 +33,18 @@ const DOWNLOADS: &str = "opt/madmin/data/downloads";
 const INDEX_FILES: [(&str, u64); 2] = [("index.json", 1 << 20), ("index.json.sig", 16384)];
 /// Start of an error that only says to try later.
 const BUSY: &str = "busy: ";
+/// Upper bound on a release copy, so a huge file cannot fill root-reserved disk
+/// before the sha256 is even checked (audit lead 19).
+const MAX_RELEASE: u64 = 2 << 30;
+/// Upper bound on an SSH support grant's lifetime (audit lead 1).
+const MAX_GRANT_SECS: i64 = 24 * 3600;
+
+/// Open a file without following a final symlink (O_NOFOLLOW): the leaf must be
+/// a real file, not a link swapped in after a check (TOCTOU). Linux-only.
+fn open_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)
+}
 
 pub enum HostError {
     Busy(String),
@@ -392,6 +404,16 @@ impl Host {
                 if !self.path(SSH_DROPIN).exists() {
                     return Err("OpenSSH does not trust the manager's CA yet".into());
                 }
+                // A grant is root-equivalent SSH access: bound its lifetime so a
+                // caller cannot open an indefinite window (audit lead 1). The
+                // backend's support flow uses hours; 24h is the ceiling.
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                if *expires_at <= now || *expires_at > now + MAX_GRANT_SECS {
+                    return Err(format!("ssh grant expiry must be within {}h", MAX_GRANT_SECS / 3600));
+                }
                 let line = format!(
                     "expiry-time=\"{}\",from=\"127.0.0.1\" madmin-support-{instance_id}\n",
                     stamp(*expires_at)?
@@ -433,8 +455,14 @@ impl Host {
             if !std::fs::symlink_metadata(&from).map_err(err)?.is_file() {
                 return Err(format!("{name}: not a file"));
             }
+            // O_NOFOLLOW: a symlink swapped in after the check above must make
+            // the open fail, not resolve to another file (TOCTOU, audit lead 19).
+            let f = open_nofollow(&from).map_err(err)?;
+            if !f.metadata().map_err(err)?.file_type().is_file() {
+                return Err(format!("{name}: not a regular file"));
+            }
             let mut data = Vec::new();
-            std::fs::File::open(&from).map_err(err)?.take(max + 1).read_to_end(&mut data).map_err(err)?;
+            f.take(max + 1).read_to_end(&mut data).map_err(err)?;
             if data.len() as u64 > max {
                 return Err(format!("{name}: too large"));
             }
@@ -456,7 +484,13 @@ impl Host {
         if !std::fs::symlink_metadata(&from).map_err(err)?.is_file() {
             return Err(format!("{name}: not a file"));
         }
-        let mut input = std::fs::File::open(&from).map_err(err)?;
+        // O_NOFOLLOW closes the TOCTOU between that check and the open — a symlink
+        // swapped in by uid madmin must make the open fail, not resolve, and the
+        // opened descriptor must still be a regular file (audit lead 19).
+        let mut input = open_nofollow(&from).map_err(err)?;
+        if !input.metadata().map_err(err)?.file_type().is_file() {
+            return Err(format!("{name}: not a regular file"));
+        }
         let dir = self.path(STATE_DIR).join("downloads");
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(err)?;
         // one release at a time
@@ -467,10 +501,16 @@ impl Host {
         let mut output = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&to).map_err(err)?;
         let mut hash = sha2::Sha256::new();
         let mut buf = vec![0u8; 1 << 20];
+        let mut total: u64 = 0;
         loop {
             let n = input.read(&mut buf).map_err(err)?;
             if n == 0 {
                 break;
+            }
+            total += n as u64;
+            if total > MAX_RELEASE {
+                sysutil::remove(&to);
+                return Err(format!("{name}: too large (over {} MiB)", MAX_RELEASE >> 20));
             }
             hash.update(&buf[..n]);
             output.write_all(&buf[..n]).map_err(err)?;
@@ -744,8 +784,10 @@ mod tests {
         let t = must(tempfile::tempdir());
         let d = t.path();
         let h = machine(d);
+        let now =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|x| x.as_secs() as i64).unwrap_or(0);
         let trust = |k: &str| HostTask::SshTrust { ca: format!("ssh-ed25519 {k} manager") };
-        let grant = HostTask::SshGrant { instance_id: "0f8f".into(), expires_at: 1_800_000_000 };
+        let grant = HostTask::SshGrant { instance_id: "0f8f".into(), expires_at: now + 3600 };
         assert!(h.perform(&grant).is_err());
         assert!(must(h.perform(&trust("AAAA"))).changed);
         assert_eq!(calls(d), "sshd -t\nsystemctl try-reload-or-restart ssh.service\n");
@@ -754,11 +796,12 @@ mod tests {
         put(d, "sshd.sh", "echo 'bad key' >&2; exit 255");
         assert!(h.perform(&trust("BBBB")).is_err_and(|e| e.contains("bad key")));
         assert_eq!(must(std::fs::read_to_string(d.join(SSH_CA))), "ssh-ed25519 AAAA manager\n");
+        // a grant more than 24h out is refused (audit lead 1)
+        let too_long = HostTask::SshGrant { instance_id: "0f8f".into(), expires_at: now + 48 * 3600 };
+        assert!(h.perform(&too_long).is_err_and(|e| e.contains("within")));
         assert!(must(h.perform(&grant)).changed);
-        assert_eq!(
-            must(std::fs::read_to_string(d.join(SSH_PRINCIPALS).join("root"))),
-            "expiry-time=\"20270115080000Z\",from=\"127.0.0.1\" madmin-support-0f8f\n"
-        );
+        let principal = must(std::fs::read_to_string(d.join(SSH_PRINCIPALS).join("root")));
+        assert!(principal.contains("from=\"127.0.0.1\" madmin-support-0f8f"), "{principal}");
         assert!(must(h.perform(&HostTask::SshRevoke {})).changed && !must(h.perform(&HostTask::SshRevoke {})).changed);
         assert!(must(h.perform(&HostTask::SshForget {})).changed && !must(h.perform(&HostTask::SshForget {})).changed);
         for f in [SSH_DROPIN, SSH_CA, SSH_PRINCIPALS] {

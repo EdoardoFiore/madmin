@@ -243,6 +243,11 @@ pub fn profile(t: &Tools, req: &OvpnProfile) -> Result<String, String> {
         .map_err(e("tls-crypt-v2 server key"))?;
     openvpn(t, &["--tls-crypt-v2", path_str(&server)?, "--genkey", "tls-crypt-v2-client", path_str(&client)?])?;
     let tls_client = std::fs::read_to_string(&client).map_err(e("tls-crypt-v2 client key"))?;
+    // The opened client key is inlined between <key>..</key>: reject a `<`-led
+    // line that could close the tag and inject profile directives (audit lead 9).
+    if !madmind_api::pki::valid_pem(&req.key) {
+        return Err("client key: invalid PEM".into());
+    }
     Ok(req.render(&req.key, &tls_client))
 }
 

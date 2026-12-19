@@ -231,7 +231,14 @@ pub fn apply_blocking(p: &Paths, spec: &DhcpApply) -> DhcpApplyReply {
     let (v, missing) = config(spec, &present_in(&p.net));
     reply.missing_interfaces = missing;
     let text = render(&v);
-    let old = std::fs::read_to_string(&p.conf).ok();
+    // Read the previous config only when it is a real file. If a lower-privileged
+    // user (e.g. _kea in /etc/kea) planted a symlink there, reading through it
+    // and later putting it back would copy the link target (a root-readable
+    // secret) to the conf as a world-readable file. (audit lead 18)
+    let old = match std::fs::symlink_metadata(&p.conf) {
+        Ok(m) if m.file_type().is_file() => std::fs::read_to_string(&p.conf).ok(),
+        _ => None,
+    };
     let differs = old.as_deref() != Some(text.as_str());
     let active = unit_state(p, UNIT) == "active";
 

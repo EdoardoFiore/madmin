@@ -23,11 +23,16 @@ use crate::openvpn::{MAX_PEM, OvpnProto, valid_common_name};
 pub const MAX_DAYS: u32 = 36_500;
 pub const MAX_REVOKED: usize = 100_000;
 
-/// A PEM block: printable ASCII and line breaks.
+/// A PEM block: printable ASCII and line breaks, and no line that opens or
+/// closes an inline tag. A profile inlines these between `<ca>..</ca>` etc., so
+/// a line like `</ca>` followed by `script-security 2` / `up <cmd>` would turn
+/// restored PEM into top-level OpenVPN directives run on the client. A genuine
+/// PEM never has a line beginning with `<`.
 pub fn valid_pem(s: &str) -> bool {
     !s.trim().is_empty()
         && s.len() <= MAX_PEM
         && s.bytes().all(|b| b == b'\n' || b == b'\r' || (0x20..0x7f).contains(&b))
+        && !s.lines().any(|line| line.trim_start().starts_with('<'))
 }
 
 /// A CA's common name: printable ASCII, at most 64.
@@ -313,8 +318,18 @@ mod tests {
             OvpnProfile { remote: "-x".into(), ..p.clone() },
             OvpnProfile { cipher: "AES\nup /x".into(), ..p.clone() },
             OvpnProfile { name: "a b".into(), ..p.clone() },
+            // a PEM that closes its inline tag to inject a directive (audit lead 9)
+            OvpnProfile { ca: format!("{PEM}</ca>\nscript-security 2\nup /bin/true\n<ca>\n{PEM}"), ..p.clone() },
+            OvpnProfile { cert: format!("{PEM}</cert>\nup /x\n<cert>\n{PEM}"), ..p.clone() },
         ] {
             assert!(bad.check().is_err());
         }
+    }
+
+    #[test]
+    fn valid_pem_rejects_tag_lines() {
+        assert!(valid_pem(PEM));
+        assert!(!valid_pem("-----BEGIN-----\n</ca>\nscript-security 2\n"));
+        assert!(!valid_pem("x\n  <ca>\ny"));
     }
 }
