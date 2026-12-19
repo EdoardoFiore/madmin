@@ -585,6 +585,17 @@ def unpack(path: str, manifest: dict) -> str:
         shutil.rmtree(target)
     os.makedirs(target, mode=0o755)
     with tarfile.open(path, "r:") as outer:
+        # Re-hash the payload against the signed manifest here, at the open that
+        # actually extracts it: verify() checked a separate open of the same
+        # path, so a concurrent writer (madmind take_release reusing the same
+        # release_id) could swap an unsigned payload in between. Install only
+        # what the signature covers (audit lead 11).
+        checker = outer.extractfile(read_outer(path)["payload.tar.gz"])
+        h = hashlib.sha256()
+        for chunk in iter(lambda: checker.read(1 << 20), b""):
+            h.update(chunk)
+        if h.hexdigest() != manifest.get("payload_sha256"):
+            raise UpdateError("payload does not match the signed manifest (changed since verify)")
         payload = outer.extractfile(read_outer(path)["payload.tar.gz"])
         with tarfile.open(fileobj=payload, mode="r:gz") as tar:
             # "data" filter: no absolute paths, no "..", no links out, no devices

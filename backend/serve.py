@@ -59,7 +59,11 @@ def build():
 
 
 def listen(path: str, port: int) -> list:
-    """The two listening sockets, the unix one replacing a stale one."""
+    """The listening sockets. The unix socket (the real service) is bound first
+    and replaces a stale one. The 127.0.0.1:<port> health socket is only for a
+    pre-2.38.0 updater, so its bind is best-effort: if a local process already
+    holds the port, the backend must still start on its unix socket rather than
+    crash-loop (which would leave a stale socket and strand panel traffic)."""
     try:
         os.unlink(path)
     except FileNotFoundError:
@@ -67,10 +71,18 @@ def listen(path: str, port: int) -> list:
     unix = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     unix.bind(path)
     os.chmod(path, 0o660)
+    sockets = [unix]
     tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    tcp.bind(("127.0.0.1", port))
-    return [unix, tcp]
+    try:
+        tcp.bind(("127.0.0.1", port))
+        sockets.append(tcp)
+    except OSError as e:
+        import logging
+        logging.getLogger("madmin.serve").warning(
+            "legacy health port 127.0.0.1:%s not bound (%s); serving on the unix socket only", port, e)
+        tcp.close()
+    return sockets
 
 
 def main() -> None:

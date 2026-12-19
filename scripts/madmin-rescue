@@ -24,6 +24,7 @@ is no audit log to record them.
 import http.client
 import json
 import os
+import re
 import shutil
 import ssl
 import subprocess
@@ -38,6 +39,10 @@ STATE = f"{ROOT}/state"
 RESCUE_STATE = f"{STATE}/rescue.json"
 UPDATER = f"{ROOT}/updater/madmin-update"
 DOWNLOADS = f"{STATE}/downloads"
+# Same rule as core.manager.protocol.RELEASE_ID_PATTERN and madmind's id():
+# the release id comes from the (lower-trust) manager answer and is used by
+# root to build a file path, so it must never contain a path separator or '..'.
+RELEASE_ID_PATTERN = re.compile(r"^[0-9A-Za-z.+_-]{1,80}$")
 TIMEOUT = 30
 # The agent rewrites status.json at least every 5 minutes while its reports
 # are answered: older than this, the agent is stuck even if it says connected
@@ -112,6 +117,8 @@ def report() -> dict:
 
 def download(conn, release_id, sha256):
     import hashlib
+    if not RELEASE_ID_PATTERN.match(release_id):
+        raise RuntimeError(f"invalid release_id: {release_id!r}")
     os.makedirs(DOWNLOADS, mode=0o700, exist_ok=True)
     dest = f"{DOWNLOADS}/{release_id}.release"
     conn.request("GET", f"/agent/releases/{urllib.parse.quote(release_id, safe='')}")

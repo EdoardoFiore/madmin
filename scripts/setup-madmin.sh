@@ -364,7 +364,13 @@ log_info "Step 4/7: Frontend in the release (nothing to copy)."
 log_info "Step 5/7: Configuring Nginx..."
 
 # Detect public IP
-PUBLIC_IP=$(curl -s https://ifconfig.me 2>/dev/null || echo "localhost")
+# The response is interpolated into nginx config (server_name) loaded by root:
+# a body with ';' or '}' would inject directives. Accept only a bare IPv4,
+# fall back to localhost otherwise (mirrors core.network.utils.get_public_ip).
+PUBLIC_IP=$(curl -fsS --max-time 5 https://ifconfig.me 2>/dev/null || true)
+if ! [[ $PUBLIC_IP =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+    PUBLIC_IP=localhost
+fi
 
 # The panel's certificate: root's own directory, outside the data directory
 # (madmind replaces it when the panel asks: madmind/src/panel.rs)
@@ -422,7 +428,7 @@ limit_req_zone \$binary_remote_addr zone=madmin_login:1m rate=10r/m;
 
 server {
     listen 7443 ssl;
-    server_name $PUBLIC_IP _;
+    server_name _;
 
     ssl_certificate $SSL_DIR/server.crt;
     ssl_certificate_key $SSL_DIR/server.key;
