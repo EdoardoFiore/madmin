@@ -83,9 +83,13 @@ class SystemSettings(SQLModel, table=True):
     # Password policy
     password_max_age_days: int = Field(default=0)  # 0 = expiry disabled
 
-    # WAN edit protection: when True, the WAN interface (eth0) config is read-only
+    # WAN edit protection: when True, the WAN interface config is read-only
     # (set via installer flag --protect-wan). Default False = WAN freely editable.
     wan_protection_enabled: bool = Field(default=False)
+    # The interface name locked by the protection, captured when it was enabled.
+    # The lock must not follow the live default route: a network.manage user could
+    # otherwise move the default route to a LAN (static gateway) and unlock the WAN.
+    wan_protection_interface: Optional[str] = Field(default=None)
 
     updated_at: datetime = Field(default_factory=utcnow)
 

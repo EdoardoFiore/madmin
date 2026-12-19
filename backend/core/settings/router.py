@@ -103,6 +103,18 @@ async def update_system_settings(
     if update_data.get('wan_protection_enabled') is False:
         update_data.pop('wan_protection_enabled')
 
+    # When protection is turned on, record the WAN interface name now (the default
+    # route is still the real WAN). The lock then uses this stored name, so moving
+    # the default route to a LAN afterwards cannot unlock the WAN (audit lead 16).
+    if update_data.get('wan_protection_enabled') is True and not getattr(settings, 'wan_protection_interface', None):
+        try:
+            from core.network.utils import get_default_interface
+            wan = get_default_interface()
+        except Exception:
+            wan = None
+        if wan:
+            update_data.setdefault('wan_protection_interface', wan)
+
     nullable_fields = {'logo_url', 'favicon_url', 'support_url'}
     for key, value in update_data.items():
         # Convert empty strings to None for nullable fields only

@@ -59,7 +59,20 @@ async def _locked_interfaces(session: AsyncSession) -> Set[str]:
     result = await session.execute(select(SystemSettings).where(SystemSettings.id == 1))
     settings = result.scalar_one_or_none()
     if settings and getattr(settings, "wan_protection_enabled", False):
-        locked.add(get_default_interface() or WAN_INTERFACE_FALLBACK)
+        # The locked name is the one captured when protection was enabled, NOT the
+        # live default route (which a network.manage user can move to a LAN).
+        wan = getattr(settings, "wan_protection_interface", None)
+        if not wan:
+            # Back-compat safety net for a row enabled before the name was stored:
+            # capture it now, while the default route is still the real WAN.
+            wan = get_default_interface() or WAN_INTERFACE_FALLBACK
+            try:
+                settings.wan_protection_interface = wan
+                session.add(settings)
+                await session.commit()
+            except Exception:
+                await session.rollback()
+        locked.add(wan)
 
     from core.provisioning.service import provisioning_service, parse_locked
     prov = await provisioning_service.get_or_create_settings(session)
