@@ -34,6 +34,7 @@ from .models import (
 from core.validation import VpnInstanceValidators, iface_list
 import ipaddress
 from .service import wireguard_service, WireGuardService, get_public_ip, check_wg_interface
+from core.network.utils import get_public_ip_cached
 from . import sync as wgsync
 from core.network.service import NetworkService
 from core.timeutil import utcnow
@@ -723,6 +724,15 @@ async def create_client(
     psk = await _sealed(wgsync.generate_psk())
     allocated_ip = await wireguard_service.allocate_client_ip(db, instance)
 
+    # remote_lans becomes a forward ACCEPT ahead of the instance default policy,
+    # which only wireguard.manage may change. A .clients-only user must not widen
+    # the firewall through this API-only field (audit lead 8). The allowed_ips/dns
+    # overrides stay allowed for .clients (they are the client's own filter).
+    if data.remote_lans and not _user.has_permission("wireguard.manage"):
+        raise HTTPException(
+            403, "remote_lans ha effetto sul firewall: richiede il permesso wireguard.manage"
+        )
+
     # Validate remote_lans CIDRs
     remote_lans = []
     for cidr in (data.remote_lans or []):
@@ -944,7 +954,7 @@ async def get_client_config(
         raise HTTPException(404, "Client non trovato")
     
     # Get endpoint: instance-specific > auto-detect > fallback
-    endpoint = instance.endpoint or get_public_ip() or "YOUR_SERVER_IP"
+    endpoint = instance.endpoint or await get_public_ip_cached() or "YOUR_SERVER_IP"
     
     config = await _client_profile(instance, client, endpoint)
     
@@ -977,7 +987,7 @@ async def get_client_qr(
         raise HTTPException(404, "Client non trovato")
     
     # Get endpoint: instance-specific > auto-detect > fallback
-    endpoint = instance.endpoint or get_public_ip() or "YOUR_SERVER_IP"
+    endpoint = instance.endpoint or await get_public_ip_cached() or "YOUR_SERVER_IP"
     
     config = await _client_profile(instance, client, endpoint)
     qr_bytes = wireguard_service.generate_qr_code(config)
@@ -1207,7 +1217,7 @@ async def download_config_file(
         return HTMLResponse(content=html_content, status_code=410)
     
     # Generate config
-    endpoint = instance.endpoint or get_public_ip() or "YOUR_SERVER_IP"
+    endpoint = instance.endpoint or await get_public_ip_cached() or "YOUR_SERVER_IP"
     config = await _client_profile(instance, client, endpoint)
     
     return Response(
@@ -1234,7 +1244,7 @@ async def download_qr_code(
         raise HTTPException(410, error[1])
     
     # Generate config and QR
-    endpoint = instance.endpoint or get_public_ip() or "YOUR_SERVER_IP"
+    endpoint = instance.endpoint or await get_public_ip_cached() or "YOUR_SERVER_IP"
     config = await _client_profile(instance, client, endpoint)
     qr_bytes = wireguard_service.generate_qr_code(config)
     

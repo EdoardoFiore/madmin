@@ -36,7 +36,7 @@ from core.validation import VpnInstanceValidators, iface_list
 import ipaddress
 import json
 from fastapi import UploadFile, File, Form, Query
-from core.network.utils import get_public_ip
+from core.network.utils import get_public_ip, get_public_ip_cached
 from .service import openvpn_service
 from . import pki as ovpnpki
 from . import sync as ovpnsync
@@ -781,6 +781,14 @@ async def create_client(
 
     days = data.cert_duration_days if data.cert_duration_days else instance.cert_duration_days
 
+    # remote_lans becomes a forward ACCEPT ahead of the instance default policy,
+    # which only openvpn.manage may change. A .clients-only user must not widen
+    # the firewall through this API-only field (audit lead 8).
+    if data.remote_lans and not _user.has_permission("openvpn.manage"):
+        raise HTTPException(
+            403, "remote_lans ha effetto sul firewall: richiede il permesso openvpn.manage"
+        )
+
     # Validate remote_lans CIDRs
     remote_lans = []
     for cidr in (data.remote_lans or []):
@@ -993,7 +1001,7 @@ async def get_client_config(
         raise HTTPException(404, "Client not found or revoked")
     
     # Determine endpoint
-    endpoint = instance.endpoint or get_public_ip() or "YOUR_SERVER_IP"
+    endpoint = instance.endpoint or await get_public_ip_cached() or "YOUR_SERVER_IP"
     
     config = await _client_profile(instance, client, endpoint)
     
@@ -1346,7 +1354,7 @@ async def download_config_file(
         return HTMLResponse(content=html_content, status_code=410)
     
     # Generate config
-    endpoint = instance.endpoint or get_public_ip() or "YOUR_SERVER_IP"
+    endpoint = instance.endpoint or await get_public_ip_cached() or "YOUR_SERVER_IP"
     config = await _client_profile(instance, client, endpoint)
     
     return Response(

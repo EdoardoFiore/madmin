@@ -210,7 +210,7 @@ function renderGroupsList() {
                 <div class="d-flex justify-content-between align-items-center">
                     <div>
                         <strong>${escapeHtml(g.name)}</strong>
-                        <small class="d-block ${g.id === currentGroupId ? 'text-reset opacity-75' : 'text-muted'}">${g.description || t('wireguard.noDescription')}</small>
+                        <small class="d-block ${g.id === currentGroupId ? 'text-reset opacity-75' : 'text-muted'}">${g.description ? escapeHtml(g.description) : t('wireguard.noDescription')}</small>
                     </div>
                     <div class="d-flex gap-1">
                         <span class="badge ${g.id === currentGroupId ? 'bg-white text-primary' : 'bg-blue-lt text-blue'}">${escapeHtml(g.member_count)} <i class="ti ti-users"></i></span>

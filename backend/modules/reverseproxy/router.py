@@ -123,13 +123,25 @@ async def _check_forward_target(forward_host: str, forward_port: int) -> None:
         except (OSError, UnicodeError):
             ips = set()
         own = await asyncio.to_thread(_local_addresses)
+        # Normalise own addresses to ip_address objects, unwrapping IPv4-mapped
+        # IPv6 to IPv4, so a textual mismatch cannot hide a mapped literal.
+        own_addrs = set()
+        for a in own:
+            try:
+                oa = ipaddress.ip_address(a.split("%", 1)[0])
+            except ValueError:
+                continue
+            own_addrs.add(getattr(oa, "ipv4_mapped", None) or oa)
         local = False
         for ip in ips:
             try:
                 addr = ipaddress.ip_address(ip.split("%", 1)[0])
             except ValueError:
                 continue
-            if addr.is_loopback or addr.is_unspecified or ip in own:
+            # ::ffff:127.0.0.1 / ::ffff:<own IP> would slip past string and
+            # is_loopback checks on older CPython: unwrap before comparing.
+            addr = getattr(addr, "ipv4_mapped", None) or addr
+            if addr.is_loopback or addr.is_unspecified or addr in own_addrs:
                 local = True
     if local:
         raise HTTPException(

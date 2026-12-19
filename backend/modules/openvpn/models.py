@@ -320,9 +320,25 @@ class SendConfigRequest(SQLModel):
         return v
 
 
+def _validate_group_description(v):
+    """Reject control characters and over-long group descriptions. The
+    description is also HTML-escaped on render; this is defence in depth."""
+    v = v or ""
+    if len(v) > 500:
+        raise ValueError("Descrizione troppo lunga (massimo 500 caratteri)")
+    if any(ord(c) < 32 and c not in "\t" for c in v):
+        raise ValueError("La descrizione contiene caratteri di controllo non ammessi")
+    return v
+
+
 class OvpnGroupCreate(SQLModel):
     name: str
     description: str = ""
+
+    @field_validator("description")
+    @classmethod
+    def _v_description(cls, v):
+        return _validate_group_description(v)
 
 
 class OvpnGroupRead(SQLModel):
