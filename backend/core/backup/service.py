@@ -382,12 +382,44 @@ def _safe_tar_members(tar: tarfile.TarFile, restore_path: str):
         yield member
 
 
-async def import_config(session: AsyncSession, archive_path: str, passphrase: Optional[str] = None) -> dict:
-    """Restore an archive, decrypting it first when it is encrypted (see _import_plain_archive)."""
+async def _refuse_plaintext_downgrade(session: AsyncSession, archive_path: str) -> None:
+    """
+    Refuse an unencrypted archive when encryption is in force, so a forged plain
+    archive cannot be restored in place of an authenticated one (audit lead 10).
+    An encrypted archive is authenticated (Fernet); a plain gzip is not, so a
+    plain file is accepted ONLY when this instance has no passphrase configured
+    AND the file is not named .enc. The passphrase gates the integrity.
+    """
+    try:
+        fmt = archive_format(archive_path)
+    except UnknownArchiveFormat:
+        return  # handled later by _readable_archive
+    if fmt != "plain":
+        return
+    name = os.path.basename(archive_path)
+    if name.endswith(ENCRYPTED_SUFFIX):
+        raise WrongPassphrase(
+            "L'archivio è nominato cifrato (.enc) ma è in chiaro: rifiutato."
+        )
+    if await _archive_passphrase(session) is not None:
+        raise PassphraseRequired(
+            "La cifratura dei backup è attiva: un archivio in chiaro non è accettato."
+        )
+
+
+async def import_config(session: AsyncSession, archive_path: str, passphrase: Optional[str] = None,
+                        allow_unencrypted: bool = False) -> dict:
+    """Restore an archive, decrypting it first when it is encrypted (see _import_plain_archive).
+
+    allow_unencrypted lets a caller accept a plain archive on purpose (e.g. an
+    explicitly confirmed foreign archive); by default a plain archive is refused
+    when encryption is configured or the name ends in .enc."""
     if not os.path.exists(archive_path):
         return {"success": False, "errors": ["File non trovato"]}
     from core.events import service as events
     try:
+        if not allow_unencrypted:
+            await _refuse_plaintext_downgrade(session, archive_path)
         with _readable_archive(archive_path, passphrase) as plain_path:
             result = await _import_plain_archive(session, plain_path)
         name = os.path.basename(archive_path)
@@ -1583,6 +1615,16 @@ async def _import_firewall_rules(session: AsyncSession, firewall_file: Optional[
                 session, rule_dict.get(f"{direction}_refs"),
                 warnings, f"Regola #{idx + 1} ({direction})",
             )
+            # Fail closed: a rule exported scoped by address objects has its
+            # literal source/destination nulled. If every ref is unresolved on
+            # this system, keeping the rule enabled would widen it to "any".
+            # Disable it (it stays visible) instead of silently opening it.
+            if rule_dict.get(f"{direction}_refs") and not resolved and not getattr(rule, direction, None):
+                rule.enabled = False
+                warnings.append(
+                    f"Regola #{idx + 1}: tutti i riferimenti di {direction} non risolti; "
+                    f"regola disattivata per non allargare la policy a 'any'."
+                )
             for i, ref in enumerate(resolved):
                 if ref.get("object_id"):
                     session.add(FirewallRuleAddress(

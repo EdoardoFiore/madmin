@@ -2668,6 +2668,21 @@ async def import_rules(
                 clean_data["destination_refs"] = await _resolve_imported_refs(
                     session, rule_dict.get("destination_refs"), errors, f"Rule #{i+1} (destination)")
 
+                # Fail CLOSED, not open: a rule exported scoped by address objects
+                # has its literal source/destination nulled (literals.py). If every
+                # ref is unresolved on this system, creating the rule anyway would
+                # silently widen it to "any". Skip the whole rule instead.
+                if (rule_dict.get("source_refs") and not clean_data["source_refs"]
+                        and not clean_data.get("source")):
+                    errors.append(f"Rule #{i+1}: tutti i riferimenti di sorgente non risolti; "
+                                  f"regola saltata per non allargare la policy a 'any'")
+                    continue
+                if (rule_dict.get("destination_refs") and not clean_data["destination_refs"]
+                        and not clean_data.get("destination")):
+                    errors.append(f"Rule #{i+1}: tutti i riferimenti di destinazione non risolti; "
+                                  f"regola saltata per non allargare la policy a 'any'")
+                    continue
+
                 # to_destination_object_id is exported by name (see
                 # to_destination_object_name) — the raw id is meaningless
                 # across systems, so remap it the same way address refs are;
