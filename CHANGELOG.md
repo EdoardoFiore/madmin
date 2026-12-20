@@ -8,6 +8,14 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.56.2] - 2026-12-20
+
+### Fixed
+- madmind SSH grant: only the 24h upper bound is enforced now (lead 1); a past or
+  near expiry is allowed (it just yields an immediately-expired principal, which
+  sshd rejects). Rejecting a past expiry added no security and broke the
+  expired-grant e2e path.
+
 ## [2.56.1] - 2026-12-20
 
 ### Fixed

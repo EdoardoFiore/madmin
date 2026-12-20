@@ -411,12 +411,14 @@ impl Host {
                 }
                 // A grant is root-equivalent SSH access: bound its lifetime so a
                 // caller cannot open an indefinite window (audit lead 1). The
-                // backend's support flow uses hours; 24h is the ceiling.
+                // backend's support flow uses hours; 24h is the ceiling. Only the
+                // upper bound matters: a past/near expiry just yields an
+                // immediately-expired principal, which sshd rejects on its own.
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
-                if *expires_at <= now || *expires_at > now + MAX_GRANT_SECS {
+                if *expires_at > now + MAX_GRANT_SECS {
                     return Err(format!("ssh grant expiry must be within {}h", MAX_GRANT_SECS / 3600));
                 }
                 let line = format!(
