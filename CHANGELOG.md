@@ -10,10 +10,12 @@ Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backe
 
 ## [2.56.0] - 2026-12-20
 
-Hardening from the security audit run-1 (21 findings triaged; groups A + B + D).
-Firewall statefulness (group C, leads 6/7) is not included. All backend/script
-changes verified with `pytest tests/unit` (555 passed) and madmind with
-`cargo clippy -D warnings` + `cargo test` on the 26.04 test VM.
+Hardening from the security audit run-1. Groups A + B + D + C: 19 findings
+fixed, lead 1 closed (root-only SSH trust anchor), leads 4 and 14 accepted as-is
+by the owner (the manager is trusted for backup content; no reauth on user-admin
+writes for now). Verified with `pytest tests/unit` (558 passed) and madmind
+`cargo clippy -D warnings` + `cargo test` on the 26.04 test VM, plus a live
+deploy smoke test on a test instance.
 
 ### Security
 - **Auth**: a manager support account can no longer manage users (create/update/
@@ -44,18 +46,28 @@ changes verified with `pytest tests/unit` (555 passed) and madmind with
   manifest before unpack (TOCTOU, lead 11); `madmin-rescue` validates the
   manager-supplied `release_id` before using it in a root path (lead 2); the
   installer accepts only a bare IPv4 from ifconfig.me (lead 22).
-- **madmind (privileged daemon)**: an SSH support grant's lifetime is bounded to
-  24h (lead 1); `write_file`/DHCP never follow a planted symlink and
-  `take_release`/`take_index` open with `O_NOFOLLOW` + a size cap (leads 18/19);
-  `valid_pem` rejects inline-tag injection in OpenVPN profiles (lead 9).
+- **madmind (privileged daemon)**: `write_file`/DHCP never follow a planted
+  symlink and `take_release`/`take_index` open with `O_NOFOLLOW` + a size cap
+  (leads 18/19); `valid_pem` rejects inline-tag injection in OpenVPN profiles
+  (lead 9).
+
+- **Firewall statefulness (group C)**: a stopped/disabled IPsec tunnel no longer
+  emits a forward ACCEPT or NAT exemption (lead 6); the OpenVPN/WireGuard "replies
+  to the clients" accept is now ESTABLISHED,RELATED, so no forwarded segment can
+  open NEW connections to the clients and OpenVPN client-to-client goes through
+  the group rules (lead 7).
+- **madmind SSH trust anchor (lead 1)**: setting or forgetting the manager SSH CA
+  now needs a one-time, root-only authorization that the manager CLI drops before
+  giving up root; the running backend (uid madmin) cannot create it, so it cannot
+  make sshd trust a CA of its own. The CA is pinned at enrollment; `ssh_grant`
+  only opens the principal window and is capped at 24h. Rotating the SSH CA now
+  needs a root step (`python -m core.manager ssh-refresh` or re-enroll).
 
 ### Notes
-- Lead 1 is only partly closed: the `uid madmin → root` reach of
-  `ssh_trust`/`ssh_grant` itself is an architectural decision (root-pinned SSH CA
-  vs. the current manager-support flow) left for the owner. Leads 4 (manager
-  backup provenance) and 14 (reauth on user-admin writes) need an owner policy
-  decision and are not shipped here. Group C (firewall statefulness) was out of
-  the selected scope.
+- Leads 4 (manager-authored backup provenance) and 14 (reauth on user-admin
+  credential writes) are accepted as-is by the owner for now: the manager is
+  trusted for backup content, and user-admin writes stay without reauth. The
+  plaintext-archive downgrade (lead 10) is still fixed regardless.
 
 ## [2.55.0] - 2026-12-16
 
