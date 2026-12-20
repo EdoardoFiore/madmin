@@ -42,7 +42,10 @@ async def _task(action: str, **values) -> bool:
 
 
 async def ensure_configured() -> None:
-    """The manager's CA trusted by sshd."""
+    """Pin the manager's SSH CA in sshd. Setting the trust anchor needs the
+    root-only authorization that the manager CLI drops (audit lead 1), so this
+    is called from the root enroll flow, NOT from the running backend on a grant.
+    """
     ca = ident.read_file("ssh_ca.pub")
     if not ca:
         raise RuntimeError("CA SSH del manager assente: ripetere l'enrollment")
@@ -51,8 +54,11 @@ async def ensure_configured() -> None:
 
 
 async def grant(instance_id: str, expires_at: datetime) -> None:
-    """Accept the support principal for root until expires_at (UTC)."""
-    await ensure_configured()
+    """Accept the support principal for root until expires_at (UTC).
+
+    The CA is pinned once at enrollment (a root action); the running backend
+    cannot change it. ssh_grant only opens the principal window for the already
+    trusted CA, which is harmless on its own (no CA private key here)."""
     await _task("ssh_grant", instance_id=instance_id, expires_at=int(expires_at.timestamp()))
 
 

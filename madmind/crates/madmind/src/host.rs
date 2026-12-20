@@ -38,6 +38,10 @@ const BUSY: &str = "busy: ";
 const MAX_RELEASE: u64 = 2 << 30;
 /// Upper bound on an SSH support grant's lifetime (audit lead 1).
 const MAX_GRANT_SECS: i64 = 24 * 3600;
+/// Root-only one-time authorization for ssh_trust/ssh_forget, and how long it
+/// stays valid after the root CLI drops it (audit lead 1).
+const SSH_AUTHZ: &str = "opt/madmin/state/ssh_authz";
+const SSH_AUTHZ_MAX_AGE: u64 = 600;
 
 /// Open a file without following a final symlink (O_NOFOLLOW): the leaf must be
 /// a real file, not a link swapped in after a check (TOCTOU). Linux-only.
@@ -396,6 +400,7 @@ impl Host {
                 self.systemctl(&["restart", "apt-daily-upgrade.timer"])?;
             }
             HostTask::SshTrust { ca } => {
+                self.consume_ssh_authz()?;
                 if !self.ssh_trust(ca)? {
                     return Ok(reply);
                 }
@@ -432,6 +437,7 @@ impl Host {
                 if !files.iter().any(|f| self.path(f).exists()) {
                     return Ok(reply);
                 }
+                self.consume_ssh_authz()?;
                 for f in files {
                     sysutil::remove(&self.path(f));
                 }
@@ -548,6 +554,34 @@ impl Host {
         if let Err(e) = self.systemctl(&["try-reload-or-restart", "ssh.service"]) {
             eprintln!("{e}");
         }
+    }
+
+    /// Require and consume the root-only authorization for changing the SSH
+    /// trust anchor (audit lead 1). The root manager CLI drops it before giving
+    /// up root; the running backend (uid madmin) cannot create it, so it cannot
+    /// make sshd trust a CA of its own. One-time, fresh, root-owned, 0600.
+    fn consume_ssh_authz(&self) -> Result<(), String> {
+        use std::os::unix::fs::MetadataExt as _;
+        let path = self.path(SSH_AUTHZ);
+        let deny = "ssh trust change not authorized: run `python -m core.manager enroll` as root";
+        let meta = std::fs::symlink_metadata(&path).map_err(|_| deny.to_string())?;
+        // Owned by the same uid as its parent directory (root in production),
+        // 0600, and a regular file. /opt/madmin/state is root's and the backend
+        // (uid madmin) cannot create a file there, so a valid authz can only have
+        // been dropped by the root CLI. (safe, no euid syscall)
+        let dir_uid = path.parent().and_then(|p| std::fs::symlink_metadata(p).ok()).map(|m| m.uid());
+        if !meta.file_type().is_file() || Some(meta.uid()) != dir_uid || meta.mode() & 0o777 != 0o600 {
+            return Err(deny.into());
+        }
+        let age =
+            meta.modified().ok().and_then(|m| std::time::SystemTime::now().duration_since(m).ok()).map(|d| d.as_secs());
+        if age.is_none_or(|s| s > SSH_AUTHZ_MAX_AGE) {
+            let _ = std::fs::remove_file(&path);
+            return Err(deny.into());
+        }
+        // one-time: consume it whatever the outcome of the action that follows
+        std::fs::remove_file(&path).map_err(|e| format!("ssh authz: {e}"))?;
+        Ok(())
     }
 
     /// False when it was all in place.
@@ -786,14 +820,31 @@ mod tests {
         let h = machine(d);
         let now =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|x| x.as_secs() as i64).unwrap_or(0);
+        // the root-only authorization madmind requires for ssh_trust/ssh_forget
+        // (audit lead 1); in the test it is owned by the current user, which is
+        // madmind's euid here (root in production).
+        let arm = || {
+            use std::os::unix::fs::PermissionsExt as _;
+            let p = d.join(SSH_AUTHZ);
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).unwrap_or_else(|e| panic!("{e}"));
+            }
+            std::fs::write(&p, b"ok").unwrap_or_else(|e| panic!("{e}"));
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap_or_else(|e| panic!("{e}"));
+        };
         let trust = |k: &str| HostTask::SshTrust { ca: format!("ssh-ed25519 {k} manager") };
         let grant = HostTask::SshGrant { instance_id: "0f8f".into(), expires_at: now + 3600 };
         assert!(h.perform(&grant).is_err());
+        // without the authorization, ssh_trust is refused (audit lead 1)
+        assert!(h.perform(&trust("AAAA")).is_err_and(|e| e.contains("not authorized")));
+        arm();
         assert!(must(h.perform(&trust("AAAA"))).changed);
         assert_eq!(calls(d), "sshd -t\nsystemctl try-reload-or-restart ssh.service\n");
+        arm();
         assert!(!must(h.perform(&trust("AAAA"))).changed);
         // refused: the CA stays the one before
         put(d, "sshd.sh", "echo 'bad key' >&2; exit 255");
+        arm();
         assert!(h.perform(&trust("BBBB")).is_err_and(|e| e.contains("bad key")));
         assert_eq!(must(std::fs::read_to_string(d.join(SSH_CA))), "ssh-ed25519 AAAA manager\n");
         // a grant more than 24h out is refused (audit lead 1)
@@ -803,6 +854,7 @@ mod tests {
         let principal = must(std::fs::read_to_string(d.join(SSH_PRINCIPALS).join("root")));
         assert!(principal.contains("from=\"127.0.0.1\" madmin-support-0f8f"), "{principal}");
         assert!(must(h.perform(&HostTask::SshRevoke {})).changed && !must(h.perform(&HostTask::SshRevoke {})).changed);
+        arm();
         assert!(must(h.perform(&HostTask::SshForget {})).changed && !must(h.perform(&HostTask::SshForget {})).changed);
         for f in [SSH_DROPIN, SSH_CA, SSH_PRINCIPALS] {
             assert!(!d.join(f).exists(), "{f}");

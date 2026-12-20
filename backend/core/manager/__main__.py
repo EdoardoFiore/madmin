@@ -27,6 +27,23 @@ import sys
 SERVICE_USER = "madmin"
 
 
+SSH_AUTHZ = "/opt/madmin/state/ssh_authz"
+
+
+def _arm_ssh_authz() -> None:
+    """Create the root-only one-time authorization madmind checks before it
+    accepts ssh_trust/ssh_forget. Root-owned 0600 in a directory the backend
+    cannot write; madmind verifies owner/mode/freshness and consumes it."""
+    try:
+        os.makedirs(os.path.dirname(SSH_AUTHZ), mode=0o755, exist_ok=True)
+        fd = os.open(SSH_AUTHZ, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.write(fd, b"ssh-trust-authorized\n")
+        os.close(fd)
+        os.chmod(SSH_AUTHZ, 0o600)  # in case it pre-existed with another mode
+    except OSError as e:
+        sys.exit(f"Impossibile autorizzare la configurazione SSH: {e}")
+
+
 def _become_madmin() -> None:
     """From root to the service's user, for good (a development machine
     without it stays root)."""
@@ -159,6 +176,23 @@ async def _repo_forget(args) -> int:
     return 0
 
 
+async def _ssh_refresh(args) -> int:
+    """Re-pin the manager's SSH CA in sshd (audit lead 1): for an instance
+    enrolled via register/approve, or enrolled before this change. Uses the
+    root authorization armed above."""
+    from . import identity as ident
+    from .enroll import pin_ssh_ca
+    if not ident.load_identity():
+        print("ERRORE: istanza non iscritta a un manager", file=sys.stderr)
+        return 1
+    if not ident.read_file("ssh_ca.pub"):
+        print("ERRORE: CA SSH del manager assente", file=sys.stderr)
+        return 1
+    await pin_ssh_ca()
+    print("CA SSH del manager ri-pinnata in sshd")
+    return 0
+
+
 async def _backups(args) -> int:
     from .backups import remote_backups
     from .commands import CommandError
@@ -224,6 +258,7 @@ def main() -> None:
     p.add_argument("--force", action="store_true", help="anche con licenze attive (i moduli con licenza si fermano)")
     p.add_argument("--no-notify", action="store_true", help="non avvisare il manager")
     sub.add_parser("repo-forget")
+    sub.add_parser("ssh-refresh")
     sub.add_parser("backups")
     p = sub.add_parser("restore")
     which = p.add_mutually_exclusive_group(required=True)
@@ -238,11 +273,17 @@ def main() -> None:
                 args.token = f.read().strip()
         except OSError as e:
             sys.exit(f"Token non leggibile: {e}")
+    # Setting/forgetting the SSH trust anchor is a root action: drop a one-time,
+    # root-only authorization that madmind requires for ssh_trust/ssh_forget, so
+    # the running backend (uid madmin) cannot make sshd trust a CA of its own
+    # choosing (audit lead 1). Written while still root, consumed within minutes.
+    if args.cmd in ("enroll", "unenroll", "ssh-refresh"):
+        _arm_ssh_authz()
     _become_madmin()
 
     handler = {"enroll": _enroll, "register": _register, "status": _status,
-               "unenroll": _unenroll, "repo-forget": _repo_forget, "backups": _backups,
-               "restore": _restore}[args.cmd]
+               "unenroll": _unenroll, "repo-forget": _repo_forget, "ssh-refresh": _ssh_refresh,
+               "backups": _backups, "restore": _restore}[args.cmd]
 
     async def run() -> int:
         try:

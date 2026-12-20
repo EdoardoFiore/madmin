@@ -198,12 +198,13 @@ def test_upgrades_cached(mock, monkeypatch):
 
 
 def test_support_ssh(mock, monkeypatch, tmp_path):
-    with pytest.raises(RuntimeError):
-        asyncio.run(sshd.grant("inst", datetime.now(timezone.utc)))
     identity.write_private("ssh_ca.pub", b"ssh-ed25519 AAAA manager\n")
+    # The CA is pinned at enrollment (a root action), not on each grant (audit lead 1).
+    asyncio.run(sshd.ensure_configured())
+    assert mock.host_tasks[-1] == {"action": "ssh_trust", "ca": "ssh-ed25519 AAAA manager"}
     end = asyncio.run(support._grant("inst", datetime.now(timezone.utc) + timedelta(minutes=30)))
-    assert mock.host_tasks == [{"action": "ssh_trust", "ca": "ssh-ed25519 AAAA manager"},
-                               {"action": "ssh_grant", "instance_id": "inst", "expires_at": int(end.timestamp())}]
+    # A grant only opens the principal window; it does not re-trust the CA.
+    assert mock.host_tasks[-1] == {"action": "ssh_grant", "instance_id": "inst", "expires_at": int(end.timestamp())}
     assert support.ssh_grant_active() and end - datetime.now(timezone.utc) < timedelta(minutes=31)
     asyncio.run(support._revoke_grant())
     assert mock.host_tasks[-1] == {"action": "ssh_revoke"} and not support.ssh_grant_active()

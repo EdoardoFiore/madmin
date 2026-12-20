@@ -126,7 +126,25 @@ async def enroll(raw_token: str, force: bool = False) -> ManagerIdentity:
         })
     if r.status_code != 200:
         raise ManagerIdentityError(f"Enrollment rifiutato dal manager: {_detail(r)}")
-    return _save_identity(r.json(), token.manager_url, key_pem, ca_pem)
+    identity = _save_identity(r.json(), token.manager_url, key_pem, ca_pem)
+    await pin_ssh_ca()
+    return identity
+
+
+async def pin_ssh_ca() -> None:
+    """Pin the manager's SSH CA in sshd now, using the root-only authorization
+    the manager CLI dropped before giving up root (audit lead 1). The running
+    backend cannot do this later, so support SSH needs the CA pinned here (token
+    enroll) or via `python -m core.manager ssh-refresh` (register/approve, or an
+    instance enrolled before this change). A failure does not fail enrollment."""
+    from . import sshd
+    if not ident.read_file("ssh_ca.pub"):
+        return
+    try:
+        await sshd.ensure_configured()
+    except Exception as e:
+        logger.warning("CA SSH del manager non pinnata in sshd (%s): "
+                       "eseguire 'python -m core.manager ssh-refresh' come root", e)
 
 
 async def register(manager_url: str, ca_sha256: Optional[str] = None, force: bool = False) -> dict:
