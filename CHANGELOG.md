@@ -8,6 +8,14 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.56.1] - 2026-12-20
+
+### Fixed
+- e2e test `test_host.py::test_support_ssh` updated for the lead-1 change: it now
+  arms the root-only authorization before `ssh_trust`/`ssh_forget` and asserts the
+  refusal without it. The 2.56.0 code was correct; the test still encoded the old
+  "backend may set the SSH CA" behaviour.
+
 ## [2.56.0] - 2026-12-20
 
 Hardening from the security audit run-1. Groups A + B + D + C: 19 findings

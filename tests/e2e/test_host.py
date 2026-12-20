@@ -66,10 +66,23 @@ def test_support_ssh(tmp_path):
              "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=5", "root@127.0.0.1", "echo", "in"],
             capture_output=True, text=True).stdout.strip() == "in"
     sh("mkdir", "-p", "/run/sshd")
+
+    def arm():
+        # Setting/forgetting the SSH trust anchor needs a one-time, root-owned
+        # authorization (audit lead 1); the root manager CLI drops it, here the
+        # test does (it runs as root). madmind consumes it on the next call.
+        sh("sh", "-c", "mkdir -p /opt/madmin/state && printf ok > /opt/madmin/state/ssh_authz "
+                       "&& chmod 600 /opt/madmin/state/ssh_authz")
+
     try:
         assert not login()
         pub = " ".join(open(ca + ".pub").read().split()[:2]) + " e2e ca"
-        assert task("ssh_trust", ca=pub)["changed"] and not task("ssh_trust", ca=pub)["changed"]
+        # ssh_trust without the authorization is refused (audit lead 1)
+        assert call("host_task", action="ssh_trust", ca=pub).get("error") is not None
+        arm()
+        assert task("ssh_trust", ca=pub)["changed"]
+        arm()
+        assert not task("ssh_trust", ca=pub)["changed"]
         assert not login()
         task("ssh_grant", instance_id="e2e", expires_at=int(time.time()) + 600)
         assert "madmin-support-e2e" in sh("cat", "/etc/ssh/madmin_principals/root").stdout
@@ -78,10 +91,12 @@ def test_support_ssh(tmp_path):
         task("ssh_grant", instance_id="e2e", expires_at=int(time.time()) - 60)
         assert not login()
         # sshd refuses the key: the CA stays the one before
+        arm()
         bad = call("host_task", action="ssh_trust", ca="ssh-ed25519 AAAA")
         kept = sh("cat", "/etc/ssh/madmin_manager_ca.pub").stdout.strip()
         assert kept == pub or bad.get("error") is None, (bad, kept)
     finally:
+        arm()
         task("ssh_forget")
     for f in ("/etc/ssh/madmin_manager_ca.pub", "/etc/ssh/madmin_principals",
               "/etc/ssh/sshd_config.d/20-madmin-manager.conf"):
