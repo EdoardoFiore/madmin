@@ -42,7 +42,9 @@ DOWNLOADS = f"{STATE}/downloads"
 # Same rule as core.manager.protocol.RELEASE_ID_PATTERN and madmind's id():
 # the release id comes from the (lower-trust) manager answer and is used by
 # root to build a file path, so it must never contain a path separator or '..'.
-RELEASE_ID_PATTERN = re.compile(r"^[0-9A-Za-z.+_-]{1,80}$")
+# Mirrors madmind id(): [A-Za-z0-9._+-], no leading '.' or '-' (so no '..'),
+# and \A..\Z (not ^..$, which would accept a trailing newline).
+RELEASE_ID_PATTERN = re.compile(r"\A[0-9A-Za-z_+][0-9A-Za-z._+-]{0,79}\Z")
 TIMEOUT = 30
 # The agent rewrites status.json at least every 5 minutes while its reports
 # are answered: older than this, the agent is stuck even if it says connected
