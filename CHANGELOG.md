@@ -8,6 +8,55 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.56.0] - 2026-12-20
+
+Hardening from the security audit run-1 (21 findings triaged; groups A + B + D).
+Firewall statefulness (group C, leads 6/7) is not included. All backend/script
+changes verified with `pytest tests/unit` (555 passed) and madmind with
+`cargo clippy -D warnings` + `cargo test` on the 26.04 test VM.
+
+### Security
+- **Auth**: a manager support account can no longer manage users (create/update/
+  delete, 2FA reset, permissions), so it cannot mint a permanent superuser and
+  grant itself standing consent (lead 3). The self-service `/me` password and
+  TOTP checks are rate limited per user (lead 15). Password-change and 2FA
+  pending tokens are bound to the signed `user_id`, not the mutable username
+  (lead 21).
+- **Backup**: a plain (unauthenticated) archive is refused on restore when a
+  passphrase is configured or the file is named `.enc` (lead 10).
+- **Firewall**: a rule imported with address-object refs that do not resolve is
+  skipped (API) or disabled (backup) instead of widening to "any" (lead 17).
+- **VPN**: a client's `remote_lans` (a forward ACCEPT) now requires `<vpn>.manage`,
+  not just `<vpn>.clients` (lead 8). The WireGuard/OpenVPN firewall group
+  description is HTML-escaped and validated (stored XSS, lead 13).
+- **Reverse proxy**: the forward-target guard unwraps IPv4-mapped IPv6, so the
+  panel cannot be republished on 80/443 via `::ffff:<ip>` (lead 12).
+- **Network**: WAN edit protection locks the stored interface name (migration
+  0006), not the live default route (lead 16).
+- **Audit log**: 422 validation errors no longer store the echoed input, which
+  leaked a rejected PSK/passphrase to `logs.view` (lead 20).
+- **Public VPN downloads**: the public-IP lookup is cached and off the event
+  loop, so a magic-link holder cannot stall the single-worker backend (lead 23).
+- **nginx/serve**: the backend upstream dropped the legacy `127.0.0.1:8000`
+  backup peer, and the legacy health-port bind is non-fatal, so a local uid
+  squatting that port cannot intercept panel traffic (lead 5).
+- **Updater/rescue**: `madmin-update` re-hashes the payload against the signed
+  manifest before unpack (TOCTOU, lead 11); `madmin-rescue` validates the
+  manager-supplied `release_id` before using it in a root path (lead 2); the
+  installer accepts only a bare IPv4 from ifconfig.me (lead 22).
+- **madmind (privileged daemon)**: an SSH support grant's lifetime is bounded to
+  24h (lead 1); `write_file`/DHCP never follow a planted symlink and
+  `take_release`/`take_index` open with `O_NOFOLLOW` + a size cap (leads 18/19);
+  `valid_pem` rejects inline-tag injection in OpenVPN profiles (lead 9).
+
+### Notes
+- Lead 1 is only partly closed: the `uid madmin → root` reach of
+  `ssh_trust`/`ssh_grant` itself is an architectural decision (root-pinned SSH CA
+  vs. the current manager-support flow) left for the owner. Leads 4 (manager
+  backup provenance) and 14 (reauth on user-admin writes) need an owner policy
+  decision and are not shipped here. Group C (firewall statefulness) was out of
+  the selected scope.
+
 ## [2.55.0] - 2026-12-16
 
 ### Fixed
