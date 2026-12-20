@@ -12,10 +12,10 @@ from sqlalchemy import text
 
 async def upgrade(conn):
     await conn.execute(text(
-        "ALTER TABLE systemsettings ADD COLUMN IF NOT EXISTS wan_protection_interface VARCHAR"
+        "ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS wan_protection_interface VARCHAR"
     ))
     row = (await conn.execute(text(
-        "SELECT wan_protection_enabled, wan_protection_interface FROM systemsettings WHERE id = 1"
+        "SELECT wan_protection_enabled, wan_protection_interface FROM system_settings WHERE id = 1"
     ))).first()
     if row and row[0] and not row[1]:
         try:
@@ -25,6 +25,6 @@ async def upgrade(conn):
             wan = None
         if wan:
             await conn.execute(
-                text("UPDATE systemsettings SET wan_protection_interface = :w WHERE id = 1"),
+                text("UPDATE system_settings SET wan_protection_interface = :w WHERE id = 1"),
                 {"w": wan},
             )
