@@ -35,8 +35,12 @@ async def run(session: AsyncSession) -> dict:
         out.chain(name)
 
     split = StrongSwanService._split_ts
+    # Only enabled tunnels, as sync.desired loads into charon. A stopped or
+    # disabled tunnel has no XFRM policy, so its forward ACCEPT and NAT exemption
+    # would let cleartext matching the traffic selectors bypass FORWARD. (audit lead 6)
     tunnels = (await session.execute(
-        select(IpsecTunnel).order_by(IpsecTunnel.created_at, IpsecTunnel.id)
+        select(IpsecTunnel).where(IpsecTunnel.enabled == True)  # noqa: E712
+        .order_by(IpsecTunnel.created_at, IpsecTunnel.id)
     )).scalars().all()
     # IKE, NAT-T and ESP open while there is a tunnel
     if tunnels:
@@ -44,6 +48,8 @@ async def run(session: AsyncSession) -> dict:
         out.add(INPUT_CHAIN, lambda: ir.rule(action=ir.verdict("ACCEPT"), protocol="udp", port="4500"), "NAT-T")
         out.add(INPUT_CHAIN, lambda: ir.rule(action=ir.verdict("ACCEPT"), protocol="esp"), "ESP")
     for tunnel in tunnels:
+        if not tunnel.enabled:  # belt and suspenders beside the query filter
+            continue
         children = (await session.execute(
             select(IpsecChildSa).where(IpsecChildSa.tunnel_id == tunnel.id, IpsecChildSa.enabled == True)  # noqa: E712
             .order_by(IpsecChildSa.name, IpsecChildSa.id)

@@ -114,7 +114,11 @@ async def run(session: AsyncSession) -> dict:
 
         out.add(mod_in, lambda: ir.jump(in_chain), in_chain)
         out.add(mod_fwd, lambda: ir.jump(fwd_chain, in_interface=iface), fwd_chain)
-        out.add(mod_fwd, lambda: ir.rule(action=ir.verdict("ACCEPT"), out_interface=iface), f"replies to {iface}")
+        # Replies to the clients only (ESTABLISHED,RELATED): a stateless accept
+        # would let any forwarded segment open NEW connections to the clients,
+        # past the core FORWARD rules. (audit lead 7)
+        out.add(mod_fwd, lambda: ir.rule(action=ir.verdict("ACCEPT"), out_interface=iface,
+                                         state="ESTABLISHED,RELATED"), f"replies to {iface}")
         out.add(mod_nat, lambda: ir.jump(nat_chain), nat_chain)
 
     return {"chains": out.chains}
