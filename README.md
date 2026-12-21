@@ -6,7 +6,7 @@
 
 > **MADMIN** turns an Ubuntu 26.04 server into a gateway managed from the browser: firewall, NAT, VPN, DNS, DHCP and reverse proxy, with users, permissions, backups and signed updates.
 
-![License](https://img.shields.io/badge/license-MIT-blue.svg)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![OS](https://img.shields.io/badge/ubuntu-26.04-E95420)
 ![Backend](https://img.shields.io/badge/backend-Python%203.14%20%2B%20FastAPI-blue)
 ![Daemon](https://img.shields.io/badge/privileged%20daemon-Rust-orange)
@@ -233,7 +233,7 @@ From a root shell, `status`, `enroll`, `unenroll`, `backups`, `restore`, `ssh-re
 cd /opt/madmin/current/backend && sudo ../venv/bin/python -m core.manager status
 ```
 
-Support over SSH needs the manager's SSH CA, which only root can install or remove:
+Support over SSH needs the manager's SSH CA, which only root can install:
 [docs/assistenza-ssh-manager.md](docs/assistenza-ssh-manager.md).
 
 ---
@@ -374,4 +374,5 @@ Everything is listed in [docs/README.md](docs/README.md). The documents are in I
 
 ## License
 
-MIT.
+[Apache License 2.0](LICENSE), the modules and `madmind` included. Third-party software in
+`frontend/assets/vendor/` keeps its own license: see [NOTICE](NOTICE).

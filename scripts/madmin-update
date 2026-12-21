@@ -1385,6 +1385,9 @@ def cmd_bootstrap(args) -> None:
     for d in ("backend", "frontend", "scripts"):
         shutil.copytree(f"{src}/{d}", f"{target}/{d}", symlinks=False,
                         ignore=shutil.ignore_patterns("__pycache__", ".env", "*.pyc"))
+    for f in ("LICENSE", "NOTICE"):
+        if os.path.exists(f"{src}/{f}"):
+            shutil.copy2(f"{src}/{f}", f"{target}/{f}")
     reqs = [l.strip() for l in open(f"{src}/backend/requirements.txt") if l.strip() and not l.startswith("#")]
     for path in sorted(glob.glob(f"{src}/backend/modules/*/manifest.json")):
         reqs += (read_json(path) or {}).get("system_dependencies", {}).get("pip", [])

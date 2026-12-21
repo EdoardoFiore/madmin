@@ -6,7 +6,7 @@
 #
 #   dist/madmin-<version>+<build>.unsigned.tar
 #       manifest.json     what the release is (version, build, schema, OS...)
-#       payload.tar.gz    backend/ frontend/ scripts/ wheels/<os>/
+#       payload.tar.gz    backend/ frontend/ scripts/ wheels/<os>/ LICENSE NOTICE
 #
 # Sign it on the offline machine with scripts/sign-release.sh, which adds
 # manifest.json.sig and writes madmin-<version>+<build>.release: the file
@@ -64,7 +64,7 @@ mkdir -p "$STAGE" "$OUT"
 echo "Building MADMIN $RELEASE_ID for $OS_ID"
 
 # Code: committed files only
-git -c safe.directory="$PROJECT_DIR" archive HEAD backend frontend scripts | tar -x -C "$STAGE"
+git -c safe.directory="$PROJECT_DIR" archive HEAD backend frontend scripts LICENSE NOTICE | tar -x -C "$STAGE"
 
 # madmind, built here for this OS (the distribution's cargo, crates pinned by
 # Cargo.lock): the instance never compiles a signed release

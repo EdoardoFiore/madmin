@@ -8,6 +8,22 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.56.4] - 2026-12-21
+
+### Changed
+
+- **License: Apache License 2.0** for all of MADMIN, the modules and `madmind` included (`LICENSE`, `NOTICE`; the README said MIT, `madmind` proprietary). Releases and installations carry both files.
+- `.gitignore`: private release keys (`*.key.pem`) and `dist/`.
+- Release guide: the first signed release on an instance installed before the keys existed, all the public keys in the manager's settings.
+
+### Fixed
+
+- Manager's SSH CA: leaving the manager from the panel, or being revoked by it, takes the CA away from sshd again. Since 2.56.0 this needed the root-only authorization, which the backend cannot create, so the CA stayed trusted (nobody could log in with it: no grant was open). madmind now asks for the authorization only to set the CA (`ssh_trust`), not to remove it (`ssh_forget`).
+- Instances that left a manager with 2.56.0-2.56.3: the CA still trusted is removed at the first start of MADMIN. A removal that fails is tried again at the next start.
+- `python -m core.manager ssh-refresh` says so and exits with 1 when the CA could not be installed, and refuses on a revoked instance. It always reported success.
+- `python -m core.manager unenroll` no longer leaves an unused SSH authorization behind for up to 10 minutes.
+- Documentation: the manager has no rotation of its SSH CA. It changes only when the manager's whole PKI is made again, which needs a new enrolment of every instance anyway.
+
 ## [2.56.3] - 2026-12-21
 
 Documentation and cleanup; no change in behaviour.

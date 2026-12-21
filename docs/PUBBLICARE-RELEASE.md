@@ -77,10 +77,13 @@ passato dalla macchina offline.
    Un'istanza installata da un checkout che le contiene
    (`setup-madmin.sh`) si fida di loro (`/opt/madmin/updater/keys/`). Le
    istanze già installate le ricevono con la prima release firmata da una
-   chiave di cui si fidano già.
+   chiave di cui si fidano già. Un'istanza installata **prima** che le chiavi
+   esistessero non si fida di nessuna: vedi
+   [sotto](#istanza-installata-prima-delle-chiavi).
 
 3. Nel manager: **Impostazioni → Aggiornamenti → Firma delle release**,
-   incolla le due chiavi pubbliche in *Chiavi pubbliche di firma*.
+   incolla tutte le chiavi pubbliche (primarie e riserve, dei due algoritmi) in
+   *Chiavi pubbliche di firma*.
    Da quel momento il manager rifiuta release e indici non firmati da una di
    loro.
 
@@ -91,6 +94,34 @@ passato dalla macchina offline.
 
 5. Solo per una chiave di prova su un'istanza di test: la pubblica in
    `/etc/madmin/release-keys.d/<nome>.pem` (da root).
+
+### Istanza installata prima delle chiavi
+
+Risponde `no trusted release key` a qualsiasi release. Se si può rifare, basta
+reinstallarla da un checkout che contiene le chiavi. Attenzione: da un checkout
+dello **stesso commit** della release l'id è identico e l'aggiornamento risponde
+`this release is already the current one`. Per provare l'aggiornamento, installare
+la versione precedente (che contiene già le chiavi).
+
+Se non si può rifare, le chiavi pubbliche si installano una volta, da root, copiando i `.pub.pem` sull'istanza:
+
+```bash
+install -d -m 755 /etc/madmin/release-keys.d
+for k in primary reserve pq-primary pq-reserve; do
+    install -m 644 $k.pub.pem /etc/madmin/release-keys.d/$k.pem
+done
+/opt/madmin/updater/madmin-update status        # "keys": le quattro chiavi
+```
+
+La prima release installata porta le stesse chiavi in
+`/opt/madmin/updater/keys/`. Da quel momento vanno tolte da
+`/etc/madmin/release-keys.d/`, altrimenti l'istanza continuerebbe a fidarsi di
+loro anche dopo una sostituzione delle chiavi:
+
+```bash
+ls /opt/madmin/updater/keys/                    # devono esserci tutte e quattro
+rm /etc/madmin/release-keys.d/{primary,reserve,pq-primary,pq-reserve}.pem
+```
 
 ## 1. Preparare la versione
 

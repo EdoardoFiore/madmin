@@ -161,4 +161,4 @@ opens nothing, so its networks' traffic does not cross the machine in clear.
 
 ## License
 
-MIT License - MADMIN Team
+Apache License 2.0, as the rest of MADMIN.
