@@ -10,6 +10,10 @@ Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backe
 
 ## [2.56.4] - 2026-12-21
 
+### Added
+
+- Release signing keys (`scripts/release-keys/`): two Ed25519 and two ML-DSA-65, primary and reserve. An instance installed from this version on trusts them and accepts only updates signed with both algorithms.
+
 ### Changed
 
 - **License: Apache License 2.0** for all of MADMIN, the modules and `madmind` included (`LICENSE`, `NOTICE`; the README said MIT, `madmind` proprietary). Releases and installations carry both files.

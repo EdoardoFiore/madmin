@@ -46,11 +46,15 @@ passato dalla macchina offline.
    OpenSSL 3.5 o successivo):
 
    ```bash
-   bash scripts/release-key.sh primary                     # Ed25519, passphrase chiesta due volte
+   bash scripts/release-key.sh primary                     # Ed25519
    bash scripts/release-key.sh reserve                     # passphrase diversa
    bash scripts/release-key.sh --alg ml-dsa-65 pq-primary  # post-quantum (ML-DSA-65)
    bash scripts/release-key.sh --alg ml-dsa-65 pq-reserve
    ```
+
+   La passphrase è chiesta tre volte, sempre la stessa: scelta, conferma,
+   apertura della chiave per ricavarne la pubblica. Una diversa per ogni
+   chiave.
 
    Ognuno crea `<nome>.key.pem` (privata, cifrata) e `<nome>.pub.pem`
    (pubblica) e stampa l'id della chiave (16 caratteri). Le primarie vanno
