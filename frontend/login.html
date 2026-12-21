@@ -8,9 +8,9 @@
     <title>MADMIN - Login</title>
 
     <!-- Tabler CSS (vendored: scripts/update-frontend-vendor.sh) -->
-    <link rel="stylesheet" href="/static/vendor/tabler-1.6.1/tabler.min.css">
-    <link rel="stylesheet" href="/static/vendor/tabler-1.6.1/tabler-themes.min.css">
-    <link rel="stylesheet" href="/static/vendor/tabler-icons-3.48.0/tabler-icons.min.css">
+    <link rel="stylesheet" href="/static/vendor/tabler-1.8.1/tabler.min.css">
+    <link rel="stylesheet" href="/static/vendor/tabler-1.8.1/tabler-themes.min.css">
+    <link rel="stylesheet" href="/static/vendor/tabler-icons-3.55.0/tabler-icons.min.css">
 
     <style>
         :root {
@@ -30,18 +30,30 @@
             margin: 0 auto;
         }
 
-        .login-logo {
-            font-size: 2.5rem;
-            font-weight: 700;
-            color: var(--tblr-primary);
+        /* Brand above the card, on the dark background: the logo is the white
+           one of the sidebar (/static/img/logo.png) */
+        .login-brand {
             text-align: center;
-            margin-bottom: 1rem;
+            margin-bottom: 1.75rem;
         }
 
-        .login-subtitle {
-            text-align: center;
-            color: #6c757d;
-            margin-bottom: 2rem;
+        .login-brand-logo {
+            height: 72px;
+            width: auto;
+            margin-bottom: 0.75rem;
+        }
+
+        .login-brand-name {
+            font-size: 2rem;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            color: #fff;
+            line-height: 1.2;
+        }
+
+        .login-brand-subtitle {
+            color: rgba(255, 255, 255, 0.55);
+            margin-top: 0.25rem;
         }
 
         .form-control:focus {
@@ -71,12 +83,13 @@
 
 <body class="login-page">
     <div class="container">
-        <div class="login-card card">
+        <div class="login-brand">
+            <img src="/static/img/logo.png" alt="" class="login-brand-logo">
+            <div class="login-brand-name">MADMIN</div>
+            <div class="login-brand-subtitle">Modular Admin System</div>
+        </div>
+        <div class="login-card card card-md">
             <div class="card-body p-4">
-                <div class="login-logo">
-                    <i class="ti ti-server-cog"></i> MADMIN
-                </div>
-                <p class="login-subtitle">Modular Admin System</p>
 
                 <div id="login-alert" class="alert alert-danger">
                     <span id="login-error"></span>
@@ -161,7 +174,7 @@
                             data-i18n-placeholder="auth.confirmPassword" placeholder="Confirm new password" autocomplete="new-password">
                     </div>
                     <small class="form-hint d-block mb-3" data-i18n="auth.passwordHint">
-                        Min 8 chars, with an uppercase letter, a digit and a special character.
+                        Min 12 chars, with an uppercase letter, a digit and a special character.
                     </small>
                     <button type="button" class="btn btn-primary w-100" id="set-password-btn">
                         <span class="btn-text" data-i18n="auth.setPassword">Set password</span>
@@ -229,7 +242,7 @@
     </div>
 
     <!-- Tabler JS (bundles Bootstrap) -->
-    <script src="/static/vendor/tabler-1.6.1/tabler.min.js"></script>
+    <script src="/static/vendor/tabler-1.8.1/tabler.min.js"></script>
     <script src="/static/js/login.js"></script>
 </body>
 

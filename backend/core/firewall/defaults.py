@@ -27,7 +27,8 @@ def build_default_protection_rules(wan: str, lan_ifaces: List[str]) -> List[Dict
       iface -> WAN policy (provisioning) sits in a more specific group that is
       evaluated first. No catch-all DROP: apply_rules always appends the
       implicit deny (MADMIN_IMPLICIT_DENY) as the last FORWARD rule.
-    - INPUT: allow the UI port on the WAN and loopback, drop everything else.
+    - INPUT: allow the UI port on the WAN. Loopback is always accepted and
+      the rest dropped by the engine itself (surface.py): not DB rules.
 
     The navigation NAT is no longer standalone POSTROUTING rules: the single
     LAN->WAN egress policy carries policy_nat=True, which masquerades all forwarded
@@ -41,8 +42,6 @@ def build_default_protection_rules(wan: str, lan_ifaces: List[str]) -> List[Dict
          "table_name": "filter", "policy_nat": True, "comment": "Navigazione Internet LAN"},
         {"chain": "INPUT", "action": "ACCEPT", "protocol": "tcp", "port": UI_PORT,
          "in_interface": wan, "table_name": "filter"},
-        {"chain": "INPUT", "action": "ACCEPT", "in_interface": "lo", "table_name": "filter"},
-        {"chain": "INPUT", "action": "DROP", "table_name": "filter"},
     ]
     return rules
 

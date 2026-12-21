@@ -28,6 +28,7 @@ from .service import (
     RemoteNotConfigured,
 )
 from .remote import HostKeyMismatch
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -277,7 +278,7 @@ async def update_backup_status(session: AsyncSession, success: bool, errors: Lis
     bk_settings = result.scalar_one_or_none()
     
     if bk_settings:
-        bk_settings.last_run_time = datetime.utcnow()
+        bk_settings.last_run_time = utcnow()
         bk_settings.last_run_status = "success" if success else f"failed: {', '.join(errors)}"
         session.add(bk_settings)
         await session.commit()
@@ -301,6 +302,12 @@ async def trigger_backup(
     backup_result = await run_backup(session=session, retention_days=bk_settings.retention_days or 30)
 
     await update_backup_status(session, backup_result["success"], backup_result["errors"])
+    from core.events import service as events
+    if backup_result["success"]:
+        events.user("backup.done", "backup completed", data={"archive": backup_result.get("archive")})
+    else:
+        events.user("backup.failed", "backup failed", level="error",
+                    data={"errors": "; ".join(map(str, backup_result.get("errors") or []))})
 
     return BackupResult(**backup_result)
 

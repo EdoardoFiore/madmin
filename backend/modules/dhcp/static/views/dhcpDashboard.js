@@ -68,7 +68,7 @@ export async function renderDhcpDashboard(container, canManage) {
                             <div class="h1 mb-0 mt-1">${escapeHtml(status.total_leases)}</div>
                             ${status.config_valid !== null ? `
                             <div class="mt-1">
-                                <span class="badge ${status.config_valid ? 'bg-success' : 'bg-danger'}-lt">
+                                <span class="badge ${status.config_valid ? 'bg-success' : 'bg-danger'}-lt" title="${escapeHtml(status.error || '')}">
                                     <i class="ti ti-${status.config_valid ? 'check' : 'alert-triangle'} me-1"></i>
                                     ${status.config_valid ? t('dhcp.configValid') : t('dhcp.configInvalid')}
                                 </span>
@@ -378,14 +378,14 @@ async function loadInterfaces() {
         networkInterfaces = data.interfaces || [];
     } catch (err) {
         console.warn('Could not load interfaces:', err);
-        networkInterfaces = [{ name: 'eth0', state: 'unknown', addresses: [] }];
+        networkInterfaces = [];
     }
 }
 
 function populateInterfaceSelect(selectId) {
     const select = document.getElementById(selectId);
     if (!select) return;
-    const lanIfaces = networkInterfaces.filter(iface => iface.name !== 'eth0');
+    const lanIfaces = networkInterfaces.filter(iface => !iface.default_route);
     select.innerHTML = `<option value="">${t('dhcp.selectInterface')}</option>` +
         lanIfaces.map(iface =>
             `<option value="${escapeHtml(iface.name)}" ${iface.state === 'up' ? 'class="fw-bold"' : ''}>

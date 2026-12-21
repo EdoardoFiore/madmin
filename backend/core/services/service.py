@@ -1,138 +1,55 @@
 """
 MADMIN Systemd Service Manager
 
-Provides systemd service control (start, stop, restart, status).
-Limited to whitelisted services for security.
+The state of MADMIN's own unit and its restart. The state is read with
+systemctl (no privilege needed), the restart is asked to madmind
+(`madmin_restart`, 2.33.0), which knows that one unit only.
 """
-import subprocess
+import asyncio
 import logging
-from typing import Optional, List
+
+from core.madmind.client import MadmindError, get_client
 
 logger = logging.getLogger(__name__)
 
-
-class SystemdService:
-    """Service class for systemd operations."""
-    
-    # Whitelist of allowed services for security
-    ALLOWED_SERVICES = [
-        "madmin.service",
-    ]
-    
-    @staticmethod
-    def is_allowed(service_name: str) -> bool:
-        """Check if service is in the whitelist."""
-        # Normalize service name
-        if not service_name.endswith('.service'):
-            service_name = f"{service_name}.service"
-        return service_name in SystemdService.ALLOWED_SERVICES
-    
-    @staticmethod
-    def _run_systemctl(action: str, service: str) -> tuple[bool, str]:
-        """
-        Execute a systemctl command.
-        
-        Args:
-            action: The action (start, stop, restart, status)
-            service: The service name
-            
-        Returns:
-            Tuple of (success, message)
-        """
-        # Normalize service name
-        if not service.endswith('.service'):
-            service = f"{service}.service"
-        
-        try:
-            result = subprocess.run(
-                ['systemctl', action, service],
-                capture_output=True,
-                text=True,
-                timeout=30
-            )
-            
-            if result.returncode == 0:
-                return True, f"Service {service} {action} successful"
-            else:
-                error_msg = result.stderr.strip() or result.stdout.strip()
-                return False, f"Failed to {action} {service}: {error_msg}"
-                
-        except subprocess.TimeoutExpired:
-            return False, f"Timeout while executing {action} on {service}"
-        except FileNotFoundError:
-            return False, "systemctl not found. This feature requires Linux with systemd."
-        except Exception as e:
-            logger.error(f"Error executing systemctl {action} {service}: {e}")
-            return False, str(e)
-    
-    @staticmethod
-    def get_status(service: str) -> dict:
-        """
-        Get the status of a systemd service.
-        
-        Returns:
-            Dict with status info
-        """
-        if not service.endswith('.service'):
-            service = f"{service}.service"
-        
-        try:
-            # Check if active
-            active_result = subprocess.run(
-                ['systemctl', 'is-active', service],
-                capture_output=True,
-                text=True,
-                timeout=10
-            )
-            is_active = active_result.stdout.strip() == 'active'
-            
-            # Check if enabled
-            enabled_result = subprocess.run(
-                ['systemctl', 'is-enabled', service],
-                capture_output=True,
-                text=True,
-                timeout=10
-            )
-            is_enabled = enabled_result.stdout.strip() == 'enabled'
-            
-            return {
-                "service": service,
-                "active": is_active,
-                "status": active_result.stdout.strip(),
-                "enabled": is_enabled
-            }
-            
-        except FileNotFoundError:
-            return {
-                "service": service,
-                "active": False,
-                "status": "unknown",
-                "enabled": False,
-                "error": "systemctl not found"
-            }
-        except Exception as e:
-            return {
-                "service": service,
-                "active": False,
-                "status": "error",
-                "enabled": False,
-                "error": str(e)
-            }
-    
-    @staticmethod
-    def restart(service: str) -> tuple[bool, str]:
-        """Restart a systemd service."""
-        return SystemdService._run_systemctl('restart', service)
-    
-    @staticmethod
-    def start(service: str) -> tuple[bool, str]:
-        """Start a systemd service."""
-        return SystemdService._run_systemctl('start', service)
-    
-    @staticmethod
-    def stop(service: str) -> tuple[bool, str]:
-        """Stop a systemd service."""
-        return SystemdService._run_systemctl('stop', service)
+ALLOWED_SERVICES = ("madmin.service",)
 
 
-systemd_service = SystemdService()
+def normalize(service_name: str) -> str:
+    return service_name if service_name.endswith(".service") else f"{service_name}.service"
+
+
+def is_allowed(service_name: str) -> bool:
+    return normalize(service_name) in ALLOWED_SERVICES
+
+
+async def _systemctl(*args: str) -> str:
+    proc = await asyncio.create_subprocess_exec(
+        "systemctl", *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), 10)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return "unknown"
+    return out.decode(errors="replace").strip()
+
+
+async def get_status(service_name: str) -> dict:
+    service = normalize(service_name)
+    try:
+        status, enabled = await asyncio.gather(_systemctl("is-active", service), _systemctl("is-enabled", service))
+    except OSError as e:
+        return {"service": service, "active": False, "status": "unknown", "enabled": False, "error": str(e)}
+    return {"service": service, "active": status == "active", "status": status, "enabled": enabled == "enabled"}
+
+
+async def restart_madmin(delay: float = 0.0) -> None:
+    """Queue the restart of MADMIN (madmind restarts with it). `delay`: time
+    for the HTTP response to leave first."""
+    await asyncio.sleep(delay)
+    try:
+        await get_client().call("madmin_restart")
+    except MadmindError as e:
+        logger.error(f"MADMIN not restarted: {e}")
+        raise

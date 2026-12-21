@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.database import get_session
 from core.auth.dependencies import require_permission
 from core.auth.models import User
+from core.timeutil import as_utc
 
 from .service import query_audit_logs, get_distinct_users, get_system_logs
 
@@ -90,12 +91,12 @@ async def list_audit_logs(
     parsed_to = None
     if from_date:
         try:
-            parsed_from = datetime.fromisoformat(from_date)
+            parsed_from = as_utc(datetime.fromisoformat(from_date))
         except ValueError:
             pass
     if to_date:
         try:
-            parsed_to = datetime.fromisoformat(to_date)
+            parsed_to = as_utc(datetime.fromisoformat(to_date))
         except ValueError:
             pass
     
@@ -172,12 +173,12 @@ async def export_audit_csv(
     parsed_to = None
     if from_date:
         try:
-            parsed_from = datetime.fromisoformat(from_date)
+            parsed_from = as_utc(datetime.fromisoformat(from_date))
         except ValueError:
             pass
     if to_date:
         try:
-            parsed_to = datetime.fromisoformat(to_date)
+            parsed_to = as_utc(datetime.fromisoformat(to_date))
         except ValueError:
             pass
     

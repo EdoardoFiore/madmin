@@ -7,7 +7,7 @@ create_task() can be garbage-collected mid-run, and its exception is reported
 it finishes and a failure is logged with its traceback.
 
 resource_lock: one asyncio.Lock per name, for read-modify-write sequences
-that span an await (an iptables rebuild, a config file shared by several
+that span an await (a firewall rebuild, a config file shared by several
 requests).
 """
 import asyncio
@@ -36,6 +36,12 @@ def spawn_background(coro: Awaitable, name: str) -> asyncio.Task:
     _tasks.add(task)
     task.add_done_callback(_task_done)
     return task
+
+
+def is_locked(name: str) -> bool:
+    """Whether resource_lock(name) is held right now."""
+    lock = _locks.get(name)
+    return lock is not None and lock.locked()
 
 
 @asynccontextmanager

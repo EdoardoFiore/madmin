@@ -1,0 +1,99 @@
+[Unit]
+Description=MADMIN privileged reconciler (madmind)
+Documentation=file:///opt/madmin/current/docs/madmin2/architettura.md
+# Started and stopped with MADMIN (an update restarts both on the new
+# release). From phase 2 it starts on its own, before the network.
+PartOf=madmin.service
+Before=madmin.service
+# Creates the user the backend runs as
+Wants=madmin-prepare.service
+After=madmin-prepare.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+# Traffic log (2.30.0): conntrack counts bytes and stamps start/stop only
+# when asked; turned on outside the sandbox ("+") before madmind starts, the
+# module loaded first so the keys exist. A failure is not fatal ("-"):
+# madmind reports both settings in traffic_read.
+ExecStartPre=+-/usr/sbin/modprobe -q nf_conntrack
+ExecStartPre=+-/usr/sbin/sysctl -qw net.netfilter.nf_conntrack_acct=1 net.netfilter.nf_conntrack_timestamp=1
+ExecStart=/opt/madmin/current/native/madmind serve --socket /run/madmind/madmind.sock --allow-user madmin
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+# The socket lives here, root:madmin (Group= below) 0660 in a 0750 directory.
+# Besides root, only the user `madmin` is answered (peer credentials)
+RuntimeDirectory=madmind
+RuntimeDirectoryMode=0750
+# Boot copy of the firewall (firewall.nft), loaded by madmin-firewall-boot;
+# the WireGuard set (wireguard.json), the IPsec set (ipsec.json), the
+# OpenVPN set (openvpn.json), the DNS (dns.json), DHCP (dhcp.json) and
+# reverse proxy (revproxy.json) configurations, 0600: they hold private and
+# pre-shared keys, password hashes
+StateDirectory=madmind
+StateDirectoryMode=0700
+# Packet captures (2.34.0), emptied at every start
+CacheDirectory=madmind
+CacheDirectoryMode=0700
+Environment=RUST_LOG=info
+
+# Root, with only what its subsystems need: the socket, and since 2.10.0 the
+# firewall (nft over netlink, CAP_NET_ADMIN). Each phase opens only what it
+# needs. WireGuard (2.20.0): links, keys and routes over netlink (the kernel
+# loads the module itself), DNS through resolvectl (D-Bus, AF_UNIX), and the
+# one sysctl wg-quick sets for a tunnel taking the default route. IPsec
+# (2.21.0): charon's VICI socket (/run/charon.vici, AF_UNIX, owned by root).
+# OpenVPN (2.22.0): the server and client configurations under /etc/openvpn,
+# the openvpn-server@/openvpn-client@ units through systemctl (D-Bus to PID 1)
+# and each instance's management socket (/run/openvpn/mgmt_<id>.sock). DNS
+# (2.23.0): named.conf.options, named.conf.local and the zone files under
+# /etc/bind, checked with named-checkconf/named-checkzone, named.service
+# through systemctl (reload = rndc over the unit's ExecReload). DHCP
+# (2.24.0): /etc/kea/kea-dhcp4.conf, Kea's control socket
+# (/run/kea/kea4-ctrl-socket) and kea-dhcp4-server.service through
+# systemctl. /etc/kea and /run/kea belong to _kea (0750): root needs
+# CAP_DAC_OVERRIDE to write the one and connect to the other (what it may
+# write is still bounded by ProtectSystem and ReadWritePaths). Reverse proxy
+# (2.25.0): the nginx-revproxy configuration under /etc/nginx-revproxy, the
+# unit through systemctl; `nginx -t` runs in a transient unit (systemd-run,
+# D-Bus to PID 1) with the network nginx needs to resolve upstream names,
+# which madmind does not have. Network (2.33.0): MADMIN's netplan files under
+# /etc/netplan (`netplan generate`/`apply` in a transient unit as well) and
+# the /32 addresses of the firewall's IP pools. The panel's nginx, root's
+# crontab and tcpdump (2.34.0), certbot and the reverse proxy's unit (2.35.0)
+# each run in a transient unit of their own with what they need: this sandbox
+# gets nothing more.
+User=root
+Group=madmin
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ReadWritePaths=-/proc/sys/net/ipv4/conf/all/src_valid_mark
+ReadWritePaths=-/etc/openvpn
+ReadWritePaths=-/etc/bind
+ReadWritePaths=-/etc/kea
+ReadWritePaths=-/etc/nginx-revproxy
+ReadWritePaths=-/etc/netplan
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_OVERRIDE
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

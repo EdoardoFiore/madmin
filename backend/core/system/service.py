@@ -5,11 +5,11 @@ Provides system statistics using psutil.
 """
 import logging
 import subprocess
-import shutil
 import os
 from typing import Optional, List
 from datetime import datetime, timedelta
 from core.network.service import VIRTUAL_IFACE_PREFIXES
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -24,25 +24,6 @@ except ImportError:
 
 class SystemService:
     """Service class for system statistics."""
-    
-    @staticmethod
-    def restart_madmin(delay_seconds: int = 1) -> None:
-        """
-        Restart the MADMIN backend safely.
-        
-        Uses a detached background shell command to avoid the restart command
-        being killed (SIGTERM) when the MADMIN service itself stops.
-        
-        Args:
-            delay_seconds: Seconds to wait before restarting, to allow API responses
-        """
-        logger.info(f"Scheduling MADMIN restart in {delay_seconds}s...")
-        subprocess.Popen(
-            ['bash', '-c', f'sleep {int(delay_seconds)} && systemctl restart madmin'],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True
-        )
     
     @staticmethod
     def get_stats() -> dict:
@@ -111,7 +92,7 @@ class SystemService:
         services = {}
         
         # Check systemd services
-        service_names = ['postgresql', 'nginx', 'madmin']
+        service_names = ['postgresql', 'nginx', 'madmin', 'madmind']
         for svc in service_names:
             try:
                 result = subprocess.run(
@@ -130,12 +111,6 @@ class SystemService:
                     "status": "unknown",
                     "error": str(e)
                 }
-        
-        # Check iptables availability
-        services['iptables'] = {
-            "active": shutil.which('iptables') is not None,
-            "status": "available" if shutil.which('iptables') else "not found"
-        }
         
         return services
     
@@ -237,7 +212,7 @@ async def cleanup_old_stats(session):
     from sqlalchemy import delete
     from core.settings.models import SystemStatsHistory
     
-    cutoff = datetime.utcnow() - timedelta(hours=24)
+    cutoff = utcnow() - timedelta(hours=24)
     await session.execute(
         delete(SystemStatsHistory).where(SystemStatsHistory.timestamp < cutoff)
     )
@@ -258,7 +233,7 @@ async def get_stats_history(session, hours: int = 1) -> List[dict]:
     from sqlalchemy import select
     from core.settings.models import SystemStatsHistory
     
-    cutoff = datetime.utcnow() - timedelta(hours=hours)
+    cutoff = utcnow() - timedelta(hours=hours)
     
     result = await session.execute(
         select(SystemStatsHistory)
@@ -291,7 +266,7 @@ async def save_network_traffic(session):
     
     try:
         counters = psutil.net_io_counters(pernic=True)
-        now = datetime.utcnow()
+        now = utcnow()
         
         for iface, stats in counters.items():
             if iface.startswith(VIRTUAL_IFACE_PREFIXES):
@@ -318,7 +293,7 @@ async def cleanup_old_network_traffic(session):
     from sqlalchemy import delete
     from core.settings.models import NetworkTrafficHistory
     
-    cutoff = datetime.utcnow() - timedelta(hours=24)
+    cutoff = utcnow() - timedelta(hours=24)
     await session.execute(
         delete(NetworkTrafficHistory).where(NetworkTrafficHistory.timestamp < cutoff)
     )
@@ -338,7 +313,7 @@ async def get_network_traffic_history(session, hours: int = 1, interface: str = 
     from sqlalchemy import select
     from core.settings.models import NetworkTrafficHistory
     
-    cutoff = datetime.utcnow() - timedelta(hours=hours)
+    cutoff = utcnow() - timedelta(hours=hours)
     
     query = (
         select(NetworkTrafficHistory)
@@ -382,7 +357,7 @@ async def get_system_alerts(session) -> List[dict]:
     
     # --- CPU check: average of last 5 minutes ---
     try:
-        cutoff_5m = datetime.utcnow() - timedelta(minutes=5)
+        cutoff_5m = utcnow() - timedelta(minutes=5)
         result = await session.execute(
             select(SystemStatsHistory)
             .where(SystemStatsHistory.timestamp >= cutoff_5m)
@@ -433,7 +408,7 @@ async def get_system_alerts(session) -> List[dict]:
                 })
             
             if bk.last_run_time:
-                days_ago = (datetime.utcnow() - bk.last_run_time).days
+                days_ago = (utcnow() - bk.last_run_time).days
                 if days_ago > 7:
                     alerts.append({
                         "type": "backup_stale",
@@ -471,3 +446,49 @@ async def get_system_alerts(session) -> List[dict]:
 system_service = SystemService()
 
 
+
+
+# --- Firewall activity (dashboard) ---------------------------------------------
+
+CONNTRACK_COUNT = "/proc/sys/net/netfilter/nf_conntrack_count"
+CONNTRACK_MAX = "/proc/sys/net/netfilter/nf_conntrack_max"
+
+
+def _read_int(path: str) -> Optional[int]:
+    try:
+        with open(path) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+async def save_firewall_stats(session) -> None:
+    """One row of firewall activity: tracked connections now, rows the traffic
+    and blocked logs stored since the previous call."""
+    from sqlalchemy import delete
+    from core.blocked import service as blocked
+    from core.settings.models import FirewallStatsHistory
+    from core.traffic import service as traffic
+    try:
+        session.add(FirewallStatsHistory(
+            sessions=_read_int(CONNTRACK_COUNT) or 0, sessions_max=_read_int(CONNTRACK_MAX) or 0,
+            logged=traffic.take_stored(), blocked=blocked.take_stored(),
+        ))
+        await session.execute(delete(FirewallStatsHistory).where(
+            FirewallStatsHistory.timestamp < utcnow() - timedelta(hours=24)))
+        await session.commit()
+    except Exception as e:
+        await session.rollback()
+        logger.error(f"Error saving firewall stats: {e}")
+
+
+async def get_firewall_stats_history(session, hours: int = 1) -> List[dict]:
+    from sqlalchemy import select
+    from core.settings.models import FirewallStatsHistory
+    rows = (await session.execute(
+        select(FirewallStatsHistory)
+        .where(FirewallStatsHistory.timestamp >= utcnow() - timedelta(hours=hours))
+        .order_by(FirewallStatsHistory.timestamp.asc())
+    )).scalars().all()
+    return [{"timestamp": r.timestamp.isoformat(), "sessions": r.sessions, "sessions_max": r.sessions_max,
+             "logged": r.logged, "blocked": r.blocked} for r in rows]

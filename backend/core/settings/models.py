@@ -10,7 +10,10 @@ from pydantic import BaseModel, field_validator
 from sqlalchemy import Column, BigInteger, Text
 from typing import List, Optional
 from datetime import datetime
+
+from config import MADMIN_VERSION
 import re
+from core.timeutil import utcnow
 
 
 class SystemStatsHistory(SQLModel, table=True):
@@ -21,7 +24,7 @@ class SystemStatsHistory(SQLModel, table=True):
     __tablename__ = "system_stats_history"
     
     id: Optional[int] = Field(default=None, primary_key=True)
-    timestamp: datetime = Field(default_factory=datetime.utcnow, index=True)
+    timestamp: datetime = Field(default_factory=utcnow, index=True)
     cpu_percent: float = Field(default=0.0)
     ram_percent: float = Field(default=0.0)
     ram_used: int = Field(default=0, sa_column=Column(BigInteger))
@@ -29,6 +32,22 @@ class SystemStatsHistory(SQLModel, table=True):
     disk_percent: float = Field(default=0.0)
     disk_used: int = Field(default=0, sa_column=Column(BigInteger))
     disk_total: int = Field(default=0, sa_column=Column(BigInteger))
+
+
+class FirewallStatsHistory(SQLModel, table=True):
+    """
+    Firewall activity for the dashboard, one row every 60 s (kept 24 h):
+    connections tracked by the kernel, connections the traffic log stored
+    and packets the blocked log stored since the previous row.
+    """
+    __tablename__ = "firewall_stats_history"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    timestamp: datetime = Field(default_factory=utcnow, index=True)
+    sessions: int = Field(default=0)
+    sessions_max: int = Field(default=0)
+    logged: int = Field(default=0)
+    blocked: int = Field(default=0)
 
 
 class NetworkTrafficHistory(SQLModel, table=True):
@@ -39,7 +58,7 @@ class NetworkTrafficHistory(SQLModel, table=True):
     __tablename__ = "network_traffic_history"
     
     id: Optional[int] = Field(default=None, primary_key=True)
-    timestamp: datetime = Field(default_factory=datetime.utcnow, index=True)
+    timestamp: datetime = Field(default_factory=utcnow, index=True)
     interface: str = Field(max_length=50, index=True)
     bytes_sent: int = Field(default=0, sa_column=Column(BigInteger))
     bytes_recv: int = Field(default=0, sa_column=Column(BigInteger))
@@ -64,11 +83,15 @@ class SystemSettings(SQLModel, table=True):
     # Password policy
     password_max_age_days: int = Field(default=0)  # 0 = expiry disabled
 
-    # WAN edit protection: when True, the WAN interface (eth0) config is read-only
+    # WAN edit protection: when True, the WAN interface config is read-only
     # (set via installer flag --protect-wan). Default False = WAN freely editable.
     wan_protection_enabled: bool = Field(default=False)
+    # The interface name locked by the protection, captured when it was enabled.
+    # The lock must not follow the live default route: a network.manage user could
+    # otherwise move the default route to a LAN (static gateway) and unlock the WAN.
+    wan_protection_interface: Optional[str] = Field(default=None)
 
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 class SMTPSettings(SQLModel, table=True):
@@ -88,7 +111,7 @@ class SMTPSettings(SQLModel, table=True):
     sender_name: str = Field(default="MADMIN", max_length=100)
     public_download_url: Optional[str] = Field(default=None, max_length=255)
 
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 class BackupSettings(SQLModel, table=True):
@@ -123,7 +146,7 @@ class BackupSettings(SQLModel, table=True):
     # Retention policy
     retention_days: int = Field(default=30)  # 0 = keep forever
 
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 class SyslogSettings(SQLModel, table=True):
@@ -153,7 +176,7 @@ class SyslogSettings(SQLModel, table=True):
     last_error: Optional[str] = Field(default=None, max_length=500)
     last_sent_at: Optional[datetime] = Field(default=None)
 
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 # --- Pydantic Schemas ---
@@ -211,6 +234,8 @@ class SystemSettingsResponse(SQLModel):
     password_max_age_days: int = 0
     wan_protection_enabled: bool = False
     updated_at: datetime
+    # The running MADMIN version, shown in the footer (not a stored setting).
+    version: str = MADMIN_VERSION
 
 
 class SMTPSettingsUpdate(SQLModel):

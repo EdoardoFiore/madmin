@@ -2,65 +2,37 @@
 DHCP Module - on_disable Hook
 
 Executed when the module is deactivated:
-1. Stop and disable isc-dhcp-server service
-2. Reset dhcpd.conf to empty header
-3. Reset /etc/default/isc-dhcp-server to empty interfaces
+1. An empty configuration to madmind, Kea stopped: no subnet left in
+   kea-dhcp4.conf, and madmind no longer starts Kea at boot
+2. madmind (module_task) stops and disables Kea (and isc-dhcp-server, from
+   before 2.24.0)
 
 Does NOT remove:
-- /etc/dhcp/ directory
+- /etc/kea/ directory
 - Lease files
 - apt packages
 """
-import subprocess
 import logging
-from pathlib import Path
-from core.fsutil import atomic_write
 
 logger = logging.getLogger(__name__)
 
+_EMPTY = {"running": False, "subnets": [], "options": []}
 
-def run():
+
+async def run():
     """on_disable hook for DHCP module."""
+    from core.madmind.client import MadmindError, get_client
+    from core.madmind.modules import module_task
+
     logger.info("Running DHCP on_disable hook")
-    
-    # 1. Stop and disable isc-dhcp-server
     try:
-        subprocess.run(
-            ["systemctl", "stop", "isc-dhcp-server"],
-            capture_output=True, text=True, timeout=15
-        )
-        logger.info("isc-dhcp-server stopped")
-    except Exception as e:
-        logger.warning(f"Failed to stop service: {e}")
-    
-    try:
-        subprocess.run(
-            ["systemctl", "disable", "isc-dhcp-server"],
-            capture_output=True, text=True, timeout=60
-        )
-        logger.info("isc-dhcp-server disabled")
-    except Exception as e:
-        logger.warning(f"Could not disable service: {e}")
-    
-    # 2. Reset dhcpd.conf to initial empty state
-    conf_path = Path("/etc/dhcp/dhcpd.conf")
-    try:
-        atomic_write(conf_path, "# DHCP Server Configuration\n"
-            "# Managed by MADMIN DHCP Module\n"
-            "# Configuration will be generated when subnets are created.\n"
-            "\n"
-            "# No subnets configured yet.\n")
-        logger.info(f"Reset {conf_path} to initial state")
-    except Exception as e:
-        logger.warning(f"Failed to reset config: {e}")
-    
-    # 3. Reset defaults file to empty interfaces
-    defaults_path = Path("/etc/default/isc-dhcp-server")
-    try:
-        atomic_write(defaults_path, 'INTERFACESv4=""\nINTERFACESv6=""\n')
-        logger.info(f"Reset {defaults_path} to empty interfaces")
-    except Exception as e:
-        logger.warning(f"Failed to reset defaults: {e}")
-    
+        reply = await get_client().call("dhcp_apply", _EMPTY, timeout=300.0)
+        if reply.get("error"):
+            logger.warning(f"DHCP: empty configuration: {reply['error']}")
+        else:
+            logger.info("DHCP: empty configuration written, Kea stopped by madmind")
+    except MadmindError as e:
+        logger.warning(f"DHCP: empty configuration not sent to madmind: {e}")
+    done = await module_task("dhcp", "purge")
     logger.info("DHCP on_disable complete")
-    return True
+    return done

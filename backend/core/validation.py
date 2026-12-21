@@ -3,7 +3,7 @@ MADMIN shared input validators.
 
 Values typed in the UI end up in config files read by root daemons
 (swanctl.conf, named.conf, zone files, dhcpd.conf, .ovpn profiles) or in
-iptables arguments. In those formats a newline, a quote, a brace or a ';'
+the nft ruleset. In those formats a newline, a quote, a brace or a ';'
 starts a directive of the caller's choosing, so each value is checked against
 the grammar of what it is (an IP, a hostname, a port…) rather than escaped
 after the fact. Every helper returns the normalised value or raises
@@ -130,9 +130,9 @@ RULE_PROTOCOLS = ("tcp", "udp", "icmp", "all")
 class ModuleRuleValidators(SQLModel):
     """
     Validators for the rule schemas of the VPN modules (OpenVPN/WireGuard group
-    rules, strongSwan child-SA rules). Their fields go straight into iptables
-    argv: a bad value was not an injection, but iptables rejected the rule,
-    run_safe swallowed the error, and a rule shown as saved was never applied.
+    rules, strongSwan child-SA rules). Their fields go into the module's
+    firewall IR: a bad value is refused here, at save time, instead of
+    leaving the rule out of the ruleset (or the module's chain empty) later.
     """
 
     @field_validator('action', mode='before', check_fields=False)
@@ -204,10 +204,43 @@ def ip_csv(v, field: str = "dns") -> str:
     return ", ".join(ip_address(i, field) for i in items)
 
 
+# Linux interface name: at most 15 bytes, no "/" or whitespace. "+" is refused
+# because iptables reads a trailing "+" as a wildcard (eth+ = every eth*).
+_IFACE_RE = re.compile(r'[A-Za-z0-9_.-]{1,15}')
+
+
+def iface_name(value, field: str = "interface") -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field}: nome interfaccia non valido")
+    v = _clean(value, field)
+    if not _IFACE_RE.fullmatch(v) or v in (".", ".."):
+        raise ValueError(f"{field}: nome interfaccia non valido: {v[:20]}")
+    return v
+
+
+def iface_list(values, field: str = "interfaces") -> list:
+    if not isinstance(values, list):
+        raise ValueError(f"{field}: deve essere una lista")
+    return [iface_name(v, field) for v in values if v]
+
+
+def valid_ifaces(values) -> list:
+    """The valid names of a stored list (rows written before validation): skip the rest."""
+    out = []
+    for v in values or []:
+        try:
+            out.append(iface_name(v))
+        except (ValueError, TypeError):
+            continue
+    return out
+
+
 def _check_routes(routes):
     for r in routes or []:
         net = r.get("network") if isinstance(r, dict) else r
         ip_network(net, "route", version=4)
+        if isinstance(r, dict) and r.get("interface"):
+            iface_name(r["interface"], "route interface")
     return routes
 
 

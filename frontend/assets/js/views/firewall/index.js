@@ -3,16 +3,17 @@
  *
  * Entry point for the #firewall route. Renders a view toggle (Standard /
  * Advanced) plus an Objects shortcut, and mounts the selected sub-view. The
- * default landing view is remembered per-user. The iptables preview is an
- * Advanced-only tool: Standard never shows raw iptables lines.
+ * default landing view is remembered per-user. The ruleset preview is an
+ * Advanced-only tool: Standard never shows raw nft lines.
  *
  *   #firewall            -> remembered default (standard|advanced)
  *   #firewall/standard   -> Standard (FortiGate-style) view
  *   #firewall/advanced   -> Advanced (power-user) view
  *   #firewall/objects    -> Address objects & groups
  *
- * The traffic capture (tcpdump) opens from the toolbar in every mode, for
- * firewall.manage.
+ * The tools (packet tracer, traffic capture for firewall.manage, ruleset
+ * preview in Advanced, configuration versions) are in the ⋮ menu of the
+ * toolbar.
  */
 import { apiPatch } from '../../api.js';
 import { getUser, checkPermission } from '../../app.js';
@@ -59,20 +60,36 @@ function toolbar(mode) {
                 ${seg('advanced', 'adjustments-alt', t('firewall.hub.advanced'))}
             </div>
             <div class="btn-list">
-                <button type="button" class="btn btn-outline-secondary" id="fw-open-trace">
-                    <i class="ti ti-route me-1"></i>${t('firewall.trace.title')}
-                </button>
-                ${checkPermission('firewall.manage') ? `
-                <button type="button" class="btn btn-outline-secondary" id="fw-open-capture">
-                    <i class="ti ti-radar me-1"></i>${t('firewall.capture.button')}
-                </button>` : ''}
-                ${mode === 'advanced' ? `
-                <button type="button" class="btn btn-outline-secondary" id="fw-open-preview">
-                    <i class="ti ti-terminal-2 me-1"></i>${t('firewall.preview.button')}
-                </button>` : ''}
                 <a href="#firewall/objects" class="btn ${mode === 'objects' ? 'btn-primary' : 'btn-outline-secondary'}">
                     <i class="ti ti-address-book me-1"></i>${t('firewall.hub.objects')}
                 </a>
+                <div class="dropdown">
+                    <button type="button" class="btn btn-outline-secondary btn-icon" id="fw-tools-menu"
+                            data-bs-toggle="dropdown" aria-expanded="false"
+                            title="${t('firewall.hub.tools')}" aria-label="${t('firewall.hub.tools')}">
+                        <i class="ti ti-dots-vertical"></i>
+                    </button>
+                    <div class="dropdown-menu dropdown-menu-end">
+                        <button type="button" class="dropdown-item" id="fw-open-trace">
+                            <i class="ti ti-route me-2"></i>${t('firewall.trace.title')}
+                        </button>
+                        <button type="button" class="dropdown-item" id="fw-open-sessions">
+                            <i class="ti ti-plug-connected me-2"></i>${t('firewall.sessions.menu')}
+                        </button>
+                        ${checkPermission('firewall.manage') ? `
+                        <button type="button" class="dropdown-item" id="fw-open-capture">
+                            <i class="ti ti-radar me-2"></i>${t('firewall.capture.button')}
+                        </button>` : ''}
+                        ${mode === 'advanced' ? `
+                        <button type="button" class="dropdown-item" id="fw-open-preview">
+                            <i class="ti ti-terminal-2 me-2"></i>${t('firewall.preview.button')}
+                        </button>` : ''}
+                        <div class="dropdown-divider"></div>
+                        <button type="button" class="dropdown-item" id="fw-open-versions">
+                            <i class="ti ti-history me-2"></i>${t('firewall.commit.history')}
+                        </button>
+                    </div>
+                </div>
             </div>
         </div>`;
 }
@@ -101,6 +118,10 @@ export async function render(container, params = []) {
         (await import('./tools.js')).openTracer({ advanced: mode === 'advanced' }));
     container.querySelector('#fw-open-capture')?.addEventListener('click', async () =>
         (await import('./capture.js')).openCapture());
+    container.querySelector('#fw-open-sessions')?.addEventListener('click', async () =>
+        (await import('./sessions.js')).openSessions());
+    container.querySelector('#fw-open-versions')?.addEventListener('click', async () =>
+        (await import('./versions.js')).openVersions());
     container.querySelector('#fw-open-preview')?.addEventListener('click', async () => (await import('./tools.js')).openPreview());
 
     const viewEl = container.querySelector('#fw-view');

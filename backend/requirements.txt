@@ -3,17 +3,21 @@ fastapi>=0.109.0
 uvicorn[standard]>=0.27.0
 
 # Database
-# <0.0.45: 0.0.45 maps every datetime field to a timezone-aware type that rejects
-# naive values, and MADMIN stores naive UTC (datetime.utcnow()) everywhere. Lifting
-# the cap needs aware datetimes in the code plus a timestamptz column migration.
-sqlmodel>=0.0.14,<0.0.45
+# >=0.0.45: datetime fields are timestamptz and take aware values only. MADMIN
+# produces aware UTC (core.timeutil.utcnow); core migration 0001 converted the
+# naive columns of 1.x.
+sqlmodel>=0.0.45
 asyncpg>=0.29.0
 sqlalchemy[asyncio]>=2.0.25
 
 # Authentication
-bcrypt==4.0.1
+# bcrypt 5 refuses passwords over 72 bytes: core.auth.service.bcrypt_input cuts them
+bcrypt>=4.0.1
 PyJWT>=2.8.0
 cryptography>=42.0.0
+# MADMIN Manager agent (core/manager): control WebSocket and HTTPS with mTLS
+websockets>=13.0
+httpx>=0.27.0
 python-multipart>=0.0.6
 pyotp>=2.9.0
 qrcode>=7.4

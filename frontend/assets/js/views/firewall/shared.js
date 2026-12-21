@@ -17,15 +17,15 @@ export const MANAGED_NAT_SENTINEL = 'MADMIN_MANAGED_LAN_NAT';
 // Netfilter hook (chain) validity, mirrors the backend denylist
 // (router.py _IN_IFACE_VALID / _OUT_IFACE_VALID). Used to validate the editor
 // before submit. The denylist is permissive by design: it blocks only
-// known-incompatible combos and lets everything else through to iptables,
+// known-incompatible combos and lets everything else through to the engine,
 // which rejects any truly-invalid combination at apply time. Keep in exact
 // sync with the backend — a mismatch either blocks a rule the engine accepts
 // or lets through one it will reject on apply.
 export const IN_IFACE_VALID_CHAINS = ['PREROUTING', 'INPUT', 'FORWARD'];
-export const OUT_IFACE_VALID_CHAINS = ['POSTROUTING', 'OUTPUT', 'FORWARD'];
+export const OUT_IFACE_VALID_CHAINS = ['POSTROUTING', 'FORWARD'];
 export const NAT_ACTION_VALID_CHAINS = {
-    DNAT: ['PREROUTING', 'OUTPUT'],
-    REDIRECT: ['PREROUTING', 'OUTPUT'],
+    DNAT: ['PREROUTING'],
+    REDIRECT: ['PREROUTING'],
     SNAT: ['POSTROUTING'],
     MASQUERADE: ['POSTROUTING'],
 };
@@ -33,10 +33,8 @@ export const NAT_ACTION_VALID_CHAINS = {
 // Valid chains per table, mirrors the backend _TABLE_CHAINS
 // (GW_EXCEPTIONS is the virtual filter chain).
 export const TABLE_CHAINS = {
-    filter: ['INPUT', 'OUTPUT', 'FORWARD', 'GW_EXCEPTIONS'],
-    nat: ['PREROUTING', 'POSTROUTING', 'OUTPUT'],
-    mangle: ['PREROUTING', 'INPUT', 'FORWARD', 'OUTPUT', 'POSTROUTING'],
-    raw: ['PREROUTING', 'OUTPUT'],
+    filter: ['INPUT', 'FORWARD', 'GW_EXCEPTIONS'],
+    nat: ['PREROUTING', 'POSTROUTING'],
 };
 
 // Common service presets for the editor's quick service picker.
@@ -49,8 +47,8 @@ export const SERVICE_PRESETS = [
     { label: 'SMTP', protocol: 'tcp', port: '25' },
 ];
 
-/** Human label for a rule's service (protocol + port). The engine only emits
- * --dport for tcp/udp (iptables.py build_rule_args), so a port set on any
+/** Human label for a rule's service (protocol + port). The engine only matches
+ * a port for tcp/udp (ir.py), so a port set on any
  * other protocol is dead data and must not be shown as if it mattered. */
 /** HTML-safe "TCP/443" label (the result goes straight into markup). */
 export function serviceLabel(rule) {
@@ -76,7 +74,7 @@ export function isManagedNat(rule) {
 // — see router.py _auto_*_response). GET /firewall/counters keys its rows by
 // the owning DB rule's uuid (every kernel line a rule expands to — the rule
 // itself plus any auto-generated companion — shares one comment-tag uuid and
-// is summed together, see iptables.read_rule_counters), so resolving a
+// is summed together, see nft_engine.read_counters), so resolving a
 // companion row back to that same uuid lets its counter icon show the
 // policy's combined total instead of nothing. Returns null for the one
 // synthetic row with no uuid at all (auto-implicit-deny).
@@ -190,7 +188,7 @@ export function pairKey(inIf, outIf) {
     return `${inIf || '*'}|${outIf || '*'}`;
 }
 
-/** Can two interface matches see the same packet? (iptables "eth+" = prefix) */
+/** Can two interface matches see the same packet? ("eth+" = prefix) */
 function ifaceOverlap(a, b) {
     if (a === '*' || b === '*') return true;
     const pa = a.endsWith('+') ? a.slice(0, -1) : null;
@@ -231,10 +229,10 @@ export function groupBySections(policies, sections) {
 
 /**
  * After a DROP/REJECT is enabled, or a policy's NAT changed. Preview,
- * confirm, close. The backend simulates the chain for every tracked
- * connection and only closes those this rule is the first to decide: anything
- * an earlier rule accepts, anything uncertain and the admin's own connections
- * stay up. Nothing is closed without the confirm showing what will be.
+ * confirm, close. madmind judges every open connection against the loaded
+ * rules and picks those this rule is the one to decide: anything an earlier
+ * rule accepts, anything uncertain and the admin's own connections stay up.
+ * Nothing is closed without the confirm showing what will be.
  */
 export async function terminateSessions(rule, { reason = 'block' } = {}) {
     const nat = reason === 'nat';   // a policy whose NAT changed: reopen its connections
@@ -250,31 +248,27 @@ export async function terminateSessions(rule, { reason = 'block' } = {}) {
 
 /**
  * After an enabled ACCEPT rule was disabled, deleted or narrowed: offer to
- * close the connections its former match let through that the rules as they
- * are now would no longer accept (they keep flowing through ESTABLISHED).
- * `former` = the rule as it was before the change (GET /rules shape). Silent
- * when there is nothing to close.
+ * close the open connections the loaded rules no longer allow (they keep
+ * flowing through the established accept). madmind judges each one, module
+ * chains included. `former` = the rule as it was before the change (GET
+ * /rules shape). Silent when there is nothing to close.
  */
 export async function closeRevokedSessions(former) {
     if (!former?.enabled || former.action !== 'ACCEPT' || former.table_name !== 'filter'
             || !['INPUT', 'FORWARD'].includes(former.chain)) return;
-    const refs = (list) => (list || []).map(r => (r.object_id ? { object_id: r.object_id } : { group_id: r.group_id }));
+    await closeDeniedSessions();
+}
+
+/**
+ * Every open connection the loaded rules no longer allow (after a confirm,
+ * a restore, a rule change). Silent when there is nothing to close.
+ */
+export async function closeDeniedSessions({ title } = {}) {
     await sessionsDialog({
         url: '/firewall/sessions/revoked',
-        body: {
-            chain: former.chain,
-            protocol: former.protocol || null,
-            port: former.port || null,
-            in_interface: former.in_interface || null,
-            out_interface: former.out_interface || null,
-            source: former.source || null,
-            destination: former.destination || null,
-            source_refs: refs(former.source_refs),
-            destination_refs: refs(former.destination_refs),
-            state: former.state || null,
-        },
+        body: {},
         quiet: true,
-        title: t('firewall.sessions.revokedTitle'),
+        title: title || t('firewall.sessions.revokedTitle'),
         message: (n) => t('firewall.sessions.revokedWillClose', { n }),
     });
 }
@@ -361,4 +355,45 @@ export function portForwardWarnings(r) {
             <i class="ti ti-alert-triangle me-1"></i>${escapeHtml(t('firewall.std.pfUnscoped'))}</span>`;
     }
     return html;
+}
+
+// --- Traffic log end (2.30.0) ---------------------------------------------------
+
+const TRAFFIC_LOG_HOURS = [1, 4, 8, 24];
+
+/**
+ * When the traffic log turns itself off. Shown with the log switch on; a
+ * rule that logs everything (no port, no destination) gets 24 h proposed.
+ * 'keep' = the end already set.
+ */
+export function trafficEndHtml(id, rule) {
+    const until = rule?.log_traffic_until ? new Date(rule.log_traffic_until) : null;
+    const keep = until && until > new Date()
+        ? `<option value="keep" selected>${t('firewall.editor.logTrafficUntil', { time: escapeHtml(until.toLocaleString()) })}</option>`
+        : '';
+    return `
+        <div class="d-flex align-items-center gap-2 mt-2 d-none" id="${id}-wrap">
+            <span class="small text-muted text-nowrap">${t('firewall.editor.logTrafficOff')}</span>
+            <select class="form-select form-select-sm w-auto" id="${id}" data-keep="${keep ? '1' : ''}">
+                ${keep}
+                <option value="" ${keep ? '' : 'selected'}>${t('firewall.editor.logTrafficNever')}</option>
+                ${TRAFFIC_LOG_HOURS.map(h => `<option value="${h}">${t('firewall.editor.logTrafficHours', { hours: h })}</option>`).join('')}
+            </select>
+        </div>`;
+}
+
+/** Show the end select with the log on; propose 24 h once for a broad rule. */
+export function syncTrafficEnd(select, on, broad) {
+    if (!select) return;
+    select.closest(`#${select.id}-wrap`)?.classList.toggle('d-none', !on);
+    if (on && broad && !select.dataset.keep && !select.dataset.touched && !select.dataset.proposed) {
+        select.value = '24';
+        select.dataset.proposed = '1';
+    }
+}
+
+/** The payload part: nothing (keep), null (no end) or the hours. */
+export function trafficEndPayload(select, on) {
+    if (!on || !select || select.value === 'keep') return {};
+    return { log_traffic_hours: select.value ? parseInt(select.value, 10) : null };
 }

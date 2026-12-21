@@ -1,16 +1,16 @@
 /**
- * MADMIN - Firewall tools: packet tracer, iptables preview, traffic sparklines.
+ * MADMIN - Firewall tools: packet tracer, ruleset preview, traffic sparklines.
  *
  * Both tools open in a right-hand side panel over the current view; they hold
  * no unsaved state, so clicking outside or Esc simply closes them.
  */
 import { apiGet, apiPost } from '../../api.js';
-import { showToast, escapeHtml, actionBadge, copyButton } from '../../utils.js';
+import { showToast, escapeHtml, actionBadge, codeBlock } from '../../utils.js';
 import { t } from '../../i18n.js';
 import { loadInterfaces, interfaceSelect } from './interfaces.js';
 
 /** A side panel appended to <body>, removed once hidden. */
-function openSidePanel({ title, icon, body, width = 'min(760px, 96vw)', onShown }) {
+export function openSidePanel({ title, icon, body, width = 'min(760px, 96vw)', onShown }) {
     const el = document.createElement('div');
     el.className = 'offcanvas offcanvas-end';
     el.tabIndex = -1;
@@ -30,16 +30,52 @@ function openSidePanel({ title, icon, body, width = 'min(760px, 96vw)', onShown 
     return { el, oc };
 }
 
-/** Scroll to a rule's row in the current view and flash it. */
-function highlightRule(ruleId, seq) {
-    const row = document.querySelector(`tr[data-id="${CSS.escape(ruleId)}"]`);
-    if (!row) {
-        showToast(t('firewall.trace.ruleNotInView', { seq: seq ?? '?' }), 'info');
-        return;
+/** Show a row's chain tab (Advanced), scroll to the row and flash it. */
+function flashRow(row) {
+    const pane = row.closest('.tab-pane');
+    if (pane && !pane.classList.contains('active')) {
+        const btn = document.querySelector(`[data-bs-target="#${CSS.escape(pane.id)}"]`);
+        if (btn) bootstrap.Tab.getOrCreateInstance(btn).show();
     }
     row.scrollIntoView({ behavior: 'smooth', block: 'center' });
     row.classList.add('fw-row-flash');
     setTimeout(() => row.classList.remove('fw-row-flash'), 2500);
+}
+
+function findRow(ids) {
+    for (const id of ids) {
+        const row = document.querySelector(`tr[data-id="${CSS.escape(id)}"]`);
+        if (row) return row;
+    }
+    return null;
+}
+
+/** Scroll to a rule's row in the current view and flash it. */
+function highlightRule(ruleId, seq) {
+    const row = findRow([ruleId]);
+    if (!row) {
+        showToast(t('firewall.trace.ruleNotInView', { seq: seq ?? '?' }), 'info');
+        return;
+    }
+    flashRow(row);
+}
+
+/**
+ * The first of `ids` (row ids, best first) shown in the firewall page: in
+ * the current view, else in Advanced (switched to). False when none is.
+ */
+export async function gotoRule(ids) {
+    let row = findRow(ids);
+    if (!row && !location.hash.startsWith('#firewall/advanced')) {
+        location.hash = '#firewall/advanced';
+        for (let i = 0; i < 25 && !row; i++) {
+            await new Promise(r => setTimeout(r, 200));
+            row = findRow(ids);
+        }
+    }
+    if (!row) return false;
+    flashRow(row);
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -129,15 +165,19 @@ function traceResultHtml(res, advanced) {
     const d = res.decision;
     const ruleLink = (id, seq) => `<a href="#" data-goto-rule="${escapeHtml(id)}" data-seq="${escapeHtml(seq ?? '')}">#${escapeHtml(seq ?? '?')}</a>`;
     let verdict;
+    const moduleRef = (chain, comment) => `<span class="text-muted">${escapeHtml(t('firewall.trace.moduleChain'))}</span> <code>${escapeHtml(chain)}</code>${comment ? ` <span class="text-muted small">${escapeHtml(comment)}</span>` : ''}`;
     if (d.rule_id) {
         verdict = t('firewall.trace.decidedBy', { rule: '§', action: escapeHtml(d.action) }).replace('§', ruleLink(d.rule_id, d.seq));
+    } else if (d.module) {
+        verdict = escapeHtml(t('firewall.trace.decidedByModule', { chain: '§' })).replace('§', `<code>${escapeHtml(d.module)}</code>`);
     } else {
         verdict = escapeHtml(t(`firewall.trace.auto_${d.auto}`));
     }
     const ok = d.action === 'ACCEPT';
+    const tone = ok ? 'alert-success' : d.action === 'DROP' ? 'alert-danger' : 'alert-warning';
     const steps = res.steps.map(s => `
         <tr class="${s.result === 'match' ? 'table-active' : ''}">
-            <td>${ruleLink(s.rule_id, s.seq)}</td>
+            <td>${s.module ? moduleRef(s.module, s.comment) : ruleLink(s.rule_id, s.seq)}</td>
             <td>${actionBadge(s.action)}</td>
             <td>${s.result === 'match'
                 ? `<span class="badge bg-green-lt">${t('firewall.trace.match')}</span>`
@@ -147,9 +187,9 @@ function traceResultHtml(res, advanced) {
         </tr>`).join('');
     const notes = (res.notes || []).map(n => `<div class="text-muted small"><i class="ti ti-info-circle me-1"></i>${escapeHtml(t(`firewall.trace.note_${n}`))}</div>`).join('');
     return `
-        <div class="alert ${ok ? 'alert-success' : 'alert-danger'}">
+        <div class="alert ${tone}">
             <div class="d-flex align-items-center gap-2">
-                <i class="ti ${ok ? 'ti-circle-check' : 'ti-ban'} fs-2"></i>
+                <i class="ti ${ok ? 'ti-circle-check' : d.action === 'DROP' ? 'ti-ban' : 'ti-help-circle'} fs-2"></i>
                 <div><strong>${escapeHtml(d.action)}</strong> — ${verdict}</div>
             </div>
         </div>
@@ -158,7 +198,7 @@ function traceResultHtml(res, advanced) {
             <dt class="col-4">${t('firewall.trace.interfaces')}</dt>
             <dd class="col-8"><code>${escapeHtml(res.in_interface || '?')}</code>${res.out_interface ? ` → <code>${escapeHtml(res.out_interface)}</code>` : ''}</dd>
             ${res.dnat ? `<dt class="col-4">${t('firewall.trace.portForward')}</dt>
-                <dd class="col-8">${ruleLink(res.dnat.rule_id, '')} ${escapeHtml(res.dnat.action)} ${res.dnat.to ? `→ <code>${escapeHtml(res.dnat.to)}</code>` : ''}</dd>` : ''}
+                <dd class="col-8">${res.dnat.rule_id ? ruleLink(res.dnat.rule_id, '') : res.dnat.module ? moduleRef(res.dnat.module) : ''} ${escapeHtml(res.dnat.action)} ${res.dnat.to ? `→ <code>${escapeHtml(res.dnat.to)}</code>` : ''}</dd>` : ''}
             ${res.nat_exception ? `<dt class="col-4">${t('firewall.trace.portForward')}</dt>
                 <dd class="col-8">${escapeHtml(t('firewall.trace.natException', { rule: '§' })).replace('§', ruleLink(res.nat_exception.rule_id, res.nat_exception.seq))}</dd>` : ''}
             ${res.snat ? `<dt class="col-4">${t('firewall.trace.leavesAs')}</dt>
@@ -175,7 +215,7 @@ function traceResultHtml(res, advanced) {
 }
 
 /**
- * The address a forwarded connection leaves with (backend _trace_snat): the
+ * The address a forwarded connection leaves with (backend _snat_view): the
  * first Advanced nat/POSTROUTING rule that matches, else the NAT of the
  * policy that accepted it.
  */
@@ -201,7 +241,7 @@ function snatHtml(s, ruleLink) {
 }
 
 // ---------------------------------------------------------------------------
-// iptables preview
+// Ruleset preview (nftables)
 // ---------------------------------------------------------------------------
 
 export async function openPreview() {
@@ -212,19 +252,16 @@ export async function openPreview() {
         title: t('firewall.preview.title'), icon: 'ti-terminal-2', body, width: 'min(1000px, 96vw)',
         onShown: async (el) => {
             const content = el.querySelector('#pv-content');
-            let tables;
+            let nft;
             try {
-                tables = (await apiGet('/firewall/preview')).tables || [];
-            } catch (err) {
-                content.innerHTML = `<div class="alert alert-danger">${escapeHtml(err.message)}</div>`;
+                nft = await apiGet('/firewall/preview/nft');
+            } catch (e) {
+                content.innerHTML = `<div class="alert alert-danger">${escapeHtml(e?.message || '')}</div>`;
                 return;
             }
-            if (!tables.length) {
-                content.innerHTML = `<div class="text-muted">${t('firewall.preview.noLines')}</div>`;
-                return;
-            }
-            // One tab per iptables table (filter, nat, mangle, raw), each with
-            // its own copy button; the text filter applies to the active tab.
+            // The script madmind loads (table inet madmin), compiled from the
+            // current rules; the text filter narrows the lines shown
+            const tables = [{ table: 'nftables', rules: nft.rules, text: nft.script || '', title: t('firewall.preview.nftTitle'), lang: 'nft' }];
             content.innerHTML = `
                 <ul class="nav nav-tabs mb-2" role="tablist">
                     ${tables.map((tb, i) => `
@@ -238,9 +275,8 @@ export async function openPreview() {
                 <input type="search" class="form-control mb-2" id="pv-filter" placeholder="${escapeHtml(t('firewall.preview.filter'))}">
                 <div class="tab-content">
                     ${tables.map((tb, i) => `
-                    <div class="tab-pane position-relative ${i === 0 ? 'active show' : ''}" id="pv-tab-${escapeHtml(tb.table)}" role="tabpanel">
-                        <div class="position-absolute top-0 end-0 m-2">${copyButton(`#pv-text-${tb.table}`, 'btn btn-icon btn-sm btn-dark')}</div>
-                        <pre class="small pe-5" id="pv-text-${escapeHtml(tb.table)}" style="white-space:pre-wrap;word-break:break-all"></pre>
+                    <div class="tab-pane ${i === 0 ? 'active show' : ''}" id="pv-tab-${escapeHtml(tb.table)}" role="tabpanel">
+                        ${codeBlock({ id: `pv-text-${tb.table}`, title: tb.title, lang: tb.lang, scroll: '65vh', wrap: true })}
                     </div>`).join('')}
                 </div>`;
             const filterInput = content.querySelector('#pv-filter');

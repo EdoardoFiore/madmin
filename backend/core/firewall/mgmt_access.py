@@ -1,7 +1,7 @@
 """
 Firewall side of a management-port change.
 
-INPUT ends with an ordinary DROP rule (defaults.py), so moving nginx to a new
+INPUT ends with the engine's implicit DROP (surface.py), so moving nginx to a new
 port without a rule that accepts it locks the admin out. The Settings page
 lists the INPUT rules that open the current port; the chosen ones are cloned
 for the new port at the top of INPUT before nginx moves, and the old ones are
@@ -135,6 +135,8 @@ async def retire_old(session: AsyncSession, rules: List[MachineFirewallRule], ol
 async def delete_rules(session: AsyncSession, rule_ids: List[uuid.UUID]) -> None:
     from sqlalchemy import delete
     from .models import RuleCounter
+    from .orchestrator import firewall_orchestrator
+    await firewall_orchestrator.lock_rules(session, rule_ids)
     await session.execute(delete(FirewallRuleAddress).where(FirewallRuleAddress.rule_id.in_(rule_ids)))
     await session.execute(delete(RuleCounter).where(RuleCounter.rule_id.in_(rule_ids)))
     await session.execute(delete(MachineFirewallRule).where(MachineFirewallRule.id.in_(rule_ids)))

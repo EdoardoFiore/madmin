@@ -4,7 +4,7 @@ MADMIN Firewall Models
 Database models for machine firewall rules and module chain registration.
 """
 from sqlmodel import SQLModel, Field
-from sqlalchemy import Column, BigInteger, UniqueConstraint
+from sqlalchemy import Column, BigInteger, DateTime, UniqueConstraint
 from pydantic import field_validator
 from typing import Optional, List
 from datetime import datetime
@@ -13,6 +13,7 @@ import uuid
 import re
 
 from .ports import parse_port_spec
+from core.timeutil import utcnow
 
 
 class MachineFirewallRule(SQLModel, table=True):
@@ -95,19 +96,34 @@ class MachineFirewallRule(SQLModel, table=True):
     # WAN in_interface and won't match hairpin traffic).
     hairpin: bool = Field(default=False)
 
+    # Blocked packets log (2.29.0, DROP/REJECT in filter only): a rate-limited
+    # `log group` copy of the rule's match goes before it (core.firewall.blocked)
+    log_blocked: bool = Field(default=False)
+
+    # Traffic log (2.30.0, filter ACCEPT and nat DNAT): the connections this
+    # rule lets in carry `traffic_id` in ct mark bits 0x0000ffff and are
+    # recorded when they end (core.traffic). The id is given once, at apply.
+    log_traffic: bool = Field(default=False)
+    traffic_id: Optional[int] = Field(default=None)
+    # The log turns itself off at this time (set from `log_traffic_hours`,
+    # at most a day: a broad rule logs a lot); None = no end
+    log_traffic_until: Optional[datetime] = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+
     # Metadata
     comment: Optional[str] = Field(default=None, max_length=255)
     table_name: str = Field(default="filter", max_length=20)  # filter, nat, mangle, raw
     order: int = Field(default=0, index=True)  # Lower = applied first
     enabled: bool = Field(default=True)
     
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 class ModuleChain(SQLModel, table=True):
     """
-    Tracks iptables chains registered by modules.
+    Tracks the firewall chains registered by modules (their rules come from
+    the module's hooks/firewall_ir.py).
     
     Modules can create their own chains (e.g., MOD_WIREGUARD_FWD)
     that are jumped to from the main chains based on priority.
@@ -123,7 +139,7 @@ class ModuleChain(SQLModel, table=True):
     priority: int = Field(default=50)  # Lower = processed first
     table_name: str = Field(default="filter", max_length=20)
     
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
 
 
 class RuleTrafficSample(SQLModel, table=True):
@@ -137,7 +153,7 @@ class RuleTrafficSample(SQLModel, table=True):
 
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
     rule_id: uuid.UUID = Field(index=True)
-    ts: datetime = Field(default_factory=datetime.utcnow, index=True)
+    ts: datetime = Field(default_factory=utcnow, index=True)
     packets: int = Field(default=0, sa_column=Column(BigInteger, nullable=False, default=0))
     bytes: int = Field(default=0, sa_column=Column(BigInteger, nullable=False, default=0))
 
@@ -170,9 +186,9 @@ class RuleCounter(SQLModel, table=True):
     """
     Durable hit/traffic accumulator for a firewall rule.
 
-    Kernel iptables counters are ephemeral: apply_rules() flushes and rebuilds
-    every MADMIN chain on any rule create/edit/delete/reorder (iptables-restore
-    `:chain - [0:0]` + `-F`), zeroing per-rule packet/byte counters. This table
+    Kernel counters are ephemeral: every load replaces table inet madmin
+    (rule create/edit/delete/reorder, module changes), zeroing per-rule
+    packet/byte counters. This table
     accumulates deltas across those resets so totals — and window_start, the
     "counting since" timestamp — survive rule edits and reboots.
 
@@ -197,8 +213,8 @@ class RuleCounter(SQLModel, table=True):
     last_packets: int = Field(default=0, sa_column=Column(BigInteger, nullable=False))
     last_bytes: int = Field(default=0, sa_column=Column(BigInteger, nullable=False))
 
-    window_start: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    window_start: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 # --- Pydantic Schemas ---
@@ -247,9 +263,9 @@ class _FirewallRuleValidators(SQLModel):
     """
     Mixin with shared validators for firewall rule create/update schemas.
 
-    Every field ends up as an iptables argument and, through
-    rule_to_restore_line, in the text fed to iptables-restore: a newline or a
-    space there adds lines or arguments of the caller's choosing. So each
+    Every field ends up in the nft script madmind loads (madmind checks the
+    values again): a newline or a space there would add statements of the
+    caller's choosing. So each
     field is checked against its own grammar with fullmatch ('$' alone lets a
     trailing newline through).
     """
@@ -468,6 +484,10 @@ class MachineFirewallRuleCreate(_FirewallRuleValidators):
     enabled: bool = True
     policy_nat: bool = False
     hairpin: bool = False
+    log_blocked: bool = False
+    log_traffic: bool = False
+    # 1-24: the traffic log turns itself off after that many hours
+    log_traffic_hours: Optional[int] = Field(default=None, ge=1, le=24)
     # Object/group references (multi-select, OR semantics). When non-empty for a
     # direction they take precedence over the literal source/destination field.
     source_refs: Optional[List[RuleAddressRef]] = None
@@ -501,6 +521,10 @@ class MachineFirewallRuleUpdate(_FirewallRuleValidators):
     enabled: Optional[bool] = None
     policy_nat: Optional[bool] = None
     hairpin: Optional[bool] = None
+    log_blocked: Optional[bool] = None
+    log_traffic: Optional[bool] = None
+    # 1-24 hours from now; null = no end (only read when sent)
+    log_traffic_hours: Optional[int] = Field(default=None, ge=1, le=24)
     source_refs: Optional[List[RuleAddressRef]] = None
     destination_refs: Optional[List[RuleAddressRef]] = None
 
@@ -549,10 +573,13 @@ class MachineFirewallRuleResponse(SQLModel):
     enabled: bool
     policy_nat: bool = False  # forward policy owns an outbound MASQUERADE companion
     hairpin: bool = False  # DNAT is reachable from the LAN via the WAN IP (NAT reflection)
+    log_blocked: bool = False  # DROP/REJECT: packets logged (Logs > Bloccati)
+    log_traffic: bool = False  # ACCEPT/DNAT: connections logged when they end (Logs > Traffico)
+    log_traffic_until: Optional[datetime] = None  # the log turns itself off then
     auto_generated: bool = False  # synthetic read-only row (e.g. DNAT/NAT companion)
     # filter, nat/POSTROUTING and nat/PREROUTING rules: 1-based position in
     # evaluation order within the chain (FORWARD: groups in section order),
-    # and an earlier rule that makes this one useless (see shadow.py)
+    # and an earlier rule that makes this one useless (madmind firewall_shadow, router._annotate_shadow)
     seq: Optional[int] = None
     shadowed_by: Optional[str] = None
     shadowed_by_seq: Optional[int] = None
@@ -631,8 +658,8 @@ class AddressObject(SQLModel, table=True):
     - fqdn : "example.com" (resolved to A records, refreshed daily)
     - geo  : ISO 3166-1 alpha-2 country code (CIDR list from geoip data)
 
-    Every object — geo included — is materialized as a hash:net ipset named
-    MADMIN_AO_<ref_key> (uniform naming). resolved_ips caches the last good
+    Every object — geo included — is an nft set of table inet madmin named
+    after MADMIN_AO_<ref_key> (uniform naming). resolved_ips caches the last good
     resolution for the dynamic types (fqdn, geo) so a transient failure never
     empties a live set.
     """
@@ -647,13 +674,13 @@ class AddressObject(SQLModel, table=True):
     enabled: bool = Field(default=True)
     resolved_ips: Optional[str] = Field(default=None)   # JSON list (fqdn/geo cache)
     resolved_at: Optional[datetime] = Field(default=None)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 class AddressGroup(SQLModel, table=True):
-    """Named aggregation of address objects, materialized as a list:set ipset
-    (MADMIN_AG_<ref_key>) whose members are the leaf object hash:net sets."""
+    """Named aggregation of address objects, an nft set (after
+    MADMIN_AG_<ref_key>) holding the entries of its member objects."""
     __tablename__ = "firewall_address_group"
 
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
@@ -661,8 +688,8 @@ class AddressGroup(SQLModel, table=True):
     name: str = Field(max_length=64, unique=True, index=True)
     description: Optional[str] = Field(default=None, max_length=255)
     enabled: bool = Field(default=True)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 class AddressGroupMember(SQLModel, table=True):
@@ -802,8 +829,8 @@ class NatPool(SQLModel, table=True):
     value: str = Field(max_length=40)
     arp_reply: bool = Field(default=True)
     description: Optional[str] = Field(default=None, max_length=255)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 class _NatPoolValidators(SQLModel):

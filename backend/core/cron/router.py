@@ -8,15 +8,30 @@ can safely grant — so writes require superuser and the command must be a scrip
 that already exists in the configured scripts directory. `cron.view` covers the
 read-only side.
 """
+from contextlib import contextmanager
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from core.auth.dependencies import require_permission, require_superuser
 from core.auth.models import User
+from core.madmind.client import MadmindError, MadmindUnavailable
 
 from .service import cron_service
 
 router = APIRouter(prefix="/api/cron", tags=["Cron"])
+
+
+@contextmanager
+def _errors():
+    """A value refused here or by madmind is a 400, madmind not answering a 503."""
+    try:
+        yield
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except MadmindUnavailable as e:
+        raise HTTPException(status_code=503, detail=e.message)
+    except MadmindError as e:
+        raise HTTPException(status_code=400, detail=e.message)
 
 
 # ── Request/Response Models ────────────────────────────────────────────
@@ -33,9 +48,12 @@ class CronEntryToggle(BaseModel):
 
 class CronEntryItem(BaseModel):
     id: int
-    schedule: str
-    command: str
+    # None for a line that is not a job (a variable, a comment)
+    schedule: Optional[str] = None
+    command: Optional[str] = None
     enabled: bool
+    raw: str = ""
+    comment: Optional[str] = None
     description: Optional[str] = None
 
 
@@ -71,6 +89,9 @@ class CronValidateResponse(BaseModel):
     schedule: str
     valid: bool
     description: Optional[str] = None
+
+
+_DONE = {"success": True, "message": "Crontab updated successfully"}
 
 
 # ── Scripts ────────────────────────────────────────────────────────────
@@ -111,9 +132,8 @@ async def list_cron_entries(
     """
     List root's crontab entries.
     """
-    success, entries = cron_service.get_crontab()
-    if not success:
-        raise HTTPException(status_code=500, detail="Failed to read crontab")
+    with _errors():
+        entries = await cron_service.get_crontab()
 
     # Add human-readable descriptions
     for entry in entries:
@@ -138,15 +158,9 @@ async def add_cron_entry(
     if not cron_service.validate_schedule(data.schedule):
         raise HTTPException(status_code=400, detail="Invalid cron schedule")
 
-    try:
-        success, message = cron_service.add_entry(data.schedule, data.script, data.args)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    if not success:
-        raise HTTPException(status_code=500, detail=message)
-
-    return {"success": True, "message": message}
+    with _errors():
+        await cron_service.add_entry(data.schedule, data.script, data.args)
+    return _DONE
 
 
 @router.put("/entries/{entry_id}", response_model=CronActionResponse)
@@ -161,17 +175,9 @@ async def update_cron_entry(
     if not cron_service.validate_schedule(data.schedule):
         raise HTTPException(status_code=400, detail="Invalid cron schedule")
 
-    try:
-        success, message = cron_service.update_entry(
-            entry_id, data.schedule, data.script, data.args
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    if not success:
-        raise HTTPException(status_code=400, detail=message)
-
-    return {"success": True, "message": message}
+    with _errors():
+        await cron_service.update_entry(entry_id, data.schedule, data.script, data.args)
+    return _DONE
 
 
 @router.delete("/entries/{entry_id}", response_model=CronActionResponse)
@@ -182,11 +188,9 @@ async def delete_cron_entry(
     """
     Delete a crontab entry. Superuser only.
     """
-    success, message = cron_service.delete_entry(entry_id)
-    if not success:
-        raise HTTPException(status_code=400, detail=message)
-
-    return {"success": True, "message": message}
+    with _errors():
+        await cron_service.delete_entry(entry_id)
+    return _DONE
 
 
 @router.patch("/entries/{entry_id}/toggle", response_model=CronActionResponse)
@@ -197,11 +201,9 @@ async def toggle_cron_entry(
     """
     Enable or disable a crontab entry. Superuser only.
     """
-    success, message = cron_service.toggle_entry(entry_id)
-    if not success:
-        raise HTTPException(status_code=400, detail=message)
-
-    return {"success": True, "message": message}
+    with _errors():
+        await cron_service.toggle_entry(entry_id)
+    return _DONE
 
 
 @router.get("/validate", response_model=CronValidateResponse)

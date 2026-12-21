@@ -1,18 +1,14 @@
 {
     "id": "reverseproxy",
     "name": "Reverse Proxy",
-    "version": "1.2.0",
+    "version": "1.9.0",
     "description": "Reverse proxy manager (istanza nginx dedicata) con access list HTTP basic + IP allow/deny e certificati Let's Encrypt",
     "author": "MADMIN Team",
     "openapi_tag_description": "Reverse Proxy — gestione proxy host nginx, access list (auth + IP) e certificati Let's Encrypt.",
     "system_dependencies": {
         "apt": [
             "nginx",
-            "certbot",
-            "apache2-utils"
-        ],
-        "pip": [
-            "jinja2>=3.0"
+            "certbot"
         ]
     },
     "database_migrations": [
@@ -62,6 +58,7 @@
             "priority": 40
         }
     ],
+    "firewall_ir_hook": "hooks/firewall_ir.py",
     "service_ports": [
         {"proto": "tcp", "port": 80, "name": "Reverse Proxy (HTTP)"},
         {"proto": "tcp", "port": 443, "name": "Reverse Proxy (HTTPS)"}
@@ -75,11 +72,7 @@
             "revproxy_access_list_rule",
             "revproxy_certificate"
         ],
-        "irrecoverable_files": [
-            "/etc/letsencrypt/live/madmin-*",
-            "/etc/letsencrypt/archive/madmin-*",
-            "/etc/nginx-revproxy/htpasswd/*"
-        ],
+        "files": true,
         "post_restore": "hooks/post_restore.py"
     },
     "dashboard_widgets": [

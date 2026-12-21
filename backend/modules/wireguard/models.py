@@ -12,6 +12,7 @@ from core.validation import ModuleRuleValidators, VpnInstanceValidators, check_c
 from sqlalchemy import Text
 from pydantic import field_validator
 import uuid
+from core.timeutil import utcnow
 
 
 def validate_allowed_ips(value: Optional[str]) -> Optional[str]:
@@ -23,8 +24,7 @@ def validate_allowed_ips(value: Optional[str]) -> Optional[str]:
     the routers read it as "remove the override / keep the default".
 
     These strings drive both the generated .conf and the per-client NAT chain
-    (WireGuardService.apply_client_nat_rules), where an unparsable entry used
-    to translate into an iptables call that failed silently.
+    (hooks/firewall_ir.py), where an unparsable entry used to fail silently.
     """
     if value is None:
         return None
@@ -74,6 +74,9 @@ class WgInstance(SQLModel, table=True):
     # Server-only: enable bidirectional LAN<->VPN routing without MASQUERADE
     site_to_site: bool = Field(default=False)
     site_to_site_lans: List[str] = Field(default=[], sa_column=Column(JSON))
+    # Server-only: NAT of the VPN traffic towards the internal networks too, not
+    # just the WAN. None = row from before 2.32.0, settled at startup/restore
+    nat_lan: Optional[bool] = Field(default=None)
     status: str = Field(default="stopped")
     # Desired runtime state (persisted). True = should be UP; restored on app startup.
     enabled: bool = Field(default=False)
@@ -94,8 +97,8 @@ class WgInstance(SQLModel, table=True):
     upstream_last_handshake: Optional[datetime] = None
     auto_restart: bool = Field(default=True)
 
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
     
     clients: List["WgClient"] = Relationship(
         back_populates="instance",
@@ -127,7 +130,7 @@ class WgClient(SQLModel, table=True):
     # Site-to-site: LANs reachable behind this specific client
     remote_lans: List[str] = Field(default=[], sa_column=Column(JSON))
 
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
     last_handshake: Optional[datetime] = None
 
     instance: "WgInstance" = Relationship(back_populates="clients")
@@ -145,7 +148,7 @@ class WgGroup(SQLModel, table=True):
     instance_id: str = Field(foreign_key="wg_instance.id", index=True)
     name: str = Field(max_length=100)
     description: str = Field(default="", max_length=500)
-    order: int = Field(default=0)  # Lower = higher priority in iptables
+    order: int = Field(default=0)  # Lower = evaluated first
     
     instance: "WgInstance" = Relationship(back_populates="groups")
     client_links: List["WgGroupMember"] = Relationship(
@@ -199,7 +202,7 @@ class WgMagicToken(SQLModel, table=True):
     
     token: str = Field(primary_key=True)
     client_id: uuid.UUID = Field(foreign_key="wg_client.id", index=True)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
     expires_at: datetime
 
 
@@ -214,6 +217,7 @@ class WgInstanceCreate(VpnInstanceValidators):
     dns_servers: List[str] = ["8.8.8.8", "1.1.1.1"]
     default_allowed_ips: str = "0.0.0.0/0, ::/0"  # Default routes for clients
     endpoint: Optional[str] = None  # Public IP/domain for client configs
+    nat_lan: bool = False
 
     @field_validator('default_allowed_ips')
     @classmethod
@@ -236,6 +240,7 @@ class WgInstanceRead(SQLModel):
     firewall_default_policy: str
     site_to_site: bool = False
     site_to_site_lans: List[str] = []
+    nat_lan: Optional[bool] = None
     status: str
     endpoint: Optional[str] = None
     client_count: int = 0
@@ -333,9 +338,25 @@ class SendConfigRequest(SQLModel):
         return v
 
 
+def _validate_group_description(v):
+    """Reject control characters and over-long group descriptions. The
+    description is also HTML-escaped on render; this is defence in depth."""
+    v = v or ""
+    if len(v) > 500:
+        raise ValueError("Descrizione troppo lunga (massimo 500 caratteri)")
+    if any(ord(c) < 32 and c not in "\t" for c in v):
+        raise ValueError("La descrizione contiene caratteri di controllo non ammessi")
+    return v
+
+
 class WgGroupCreate(SQLModel):
     name: str
     description: str = ""
+
+    @field_validator("description")
+    @classmethod
+    def _v_description(cls, v):
+        return _validate_group_description(v)
 
 
 class WgGroupRead(SQLModel):

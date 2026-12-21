@@ -438,34 +438,42 @@ class ProvisioningService:
         await session.flush()
 
     async def _apply_dhcp(self, session: AsyncSession) -> None:
-        """Re-generate and apply DHCP config (restarts the service)."""
+        """The DHCP configuration to madmind (Kea reloads when it runs)."""
         try:
-            from modules.dhcp.service import dhcp_service
+            from modules.dhcp import sync
         except Exception as e:
-            logger.error(f"Managed LAN: DHCP service unavailable: {e}")
+            logger.error(f"Managed LAN: DHCP module unavailable: {e}")
             return
-        ok, msg = await dhcp_service.apply_config(session)
-        if ok:
-            logger.info("Managed LAN: DHCP config re-applied")
+        try:
+            reply = await sync.apply(session)
+        except sync.DhcpSyncError as e:
+            logger.error(f"Managed LAN: DHCP apply failed: {e}")
+            return
+        if reply.get("error"):
+            logger.error(f"Managed LAN: DHCP apply failed: {reply['error']}")
         else:
-            logger.error(f"Managed LAN: DHCP apply failed: {msg}")
+            logger.info("Managed LAN: DHCP config re-applied")
 
     async def _start_dhcp_with_retry(self, session: AsyncSession, attempts: int = 3, delay: float = 2.0) -> None:
         """
-        Apply DHCP config (which starts/restarts the service), retrying a few
-        times to absorb the brief window where the freshly-applied interface IP
-        is not yet visible to the config pre-flight at early boot.
+        Start Kea on the managed subnet through madmind, retrying a few times
+        (madmind may still be starting at early boot). Kea itself waits for
+        the interface's address; madmind starts it again if it stops.
         """
         import asyncio
         try:
-            from modules.dhcp.service import dhcp_service
+            from modules.dhcp import sync
         except Exception as e:
-            logger.error(f"Managed LAN: DHCP service unavailable: {e}")
+            logger.error(f"Managed LAN: DHCP module unavailable: {e}")
             return
 
         for attempt in range(1, attempts + 1):
-            ok, msg = await dhcp_service.apply_config(session)
-            if ok:
+            try:
+                reply = await sync.apply(session, running=True)
+                msg = reply.get("error")
+            except sync.DhcpSyncError as e:
+                msg = str(e)
+            if not msg:
                 logger.info(f"Managed LAN: DHCP service started (attempt {attempt})")
                 return
             logger.warning(f"Managed LAN: DHCP start attempt {attempt}/{attempts} failed: {msg}")

@@ -33,7 +33,7 @@ Il portale è raggiungibile via browser all'indirizzo del server su porta **7443
 
 Inserire username e password nella schermata di accesso e premere **Accedi**.
 
-**Credenziali impostate in fare di configurazione del servizio** 
+**Credenziali impostate in fase di configurazione del servizio** 
 
 ### Autenticazione a due fattori (2FA)
 
@@ -71,7 +71,7 @@ Accessibile dal menu laterale. La sezione è divisa in due parti: il proprio pro
 Ogni utente può modificare le proprie impostazioni di sicurezza indipendentemente dai permessi:
 
 **Cambio password**
-- Inserire la password attuale, la nuova password e confermarla. La password deve avere almeno 8 caratteri, una lettera maiuscola, una cifra e un carattere speciale.
+- Inserire la password attuale, la nuova password e confermarla. La password deve avere almeno 12 caratteri, una lettera maiuscola, una cifra e un carattere speciale.
 - Premere **Salva Password**.
 
 **Configurazione 2FA**
@@ -92,7 +92,7 @@ La tabella mostra tutti gli utenti del sistema con stato, data di creazione e pe
 2. Compilare i campi:
    - **Username**: solo lettere, numeri, trattini e underscore (3–50 caratteri)
    - **Email**: indirizzo di posta opzionale
-   - **Password**: almeno 8 caratteri, con una maiuscola, una cifra e un carattere speciale
+   - **Password**: almeno 12 caratteri, con una maiuscola, una cifra e un carattere speciale
    - **Attivo**: se disattivato, l'utente non può accedere
    - **Superuser**: accesso completo a tutte le funzioni senza restrizioni
    - **Forza 2FA**: obbliga questo utente ad attivare il 2FA al prossimo accesso
@@ -115,8 +115,8 @@ La tabella mostra tutti gli utenti del sistema con stato, data di creazione e pe
 | `smtp.view` | Visualizzare la configurazione SMTP |
 | `smtp.manage` | Modificare la configurazione SMTP e inviare email di test |
 | `backup.view` | Visualizzare impostazioni, storico e archivi di backup |
-| `backup.manage` | Configurare i backup, esportare, scaricare ed eliminare archivi |
-| `backup.restore` | Importare/ripristinare un archivio (contiene utenti e hash delle password: equivale ad accesso da superuser) |
+| `backup.manage` | Pianificare ed eseguire i backup, eliminare archivi |
+| `backup.restore` | Ripristinare e scaricare archivi, impostare server remoto e passphrase (un archivio contiene utenti, hash delle password e chiavi VPN: equivale ad accesso da superuser) |
 | `cron.view` | Visualizzare le attività pianificate (modificarle è riservato ai superuser) |
 | `services.manage` | Avviare/fermare/riavviare i servizi |
 | `modules.view` | Visualizzare i moduli installati |
@@ -134,15 +134,15 @@ Ogni modulo aggiunge i propri permessi (es. `wireguard.view`, `dhcp.manage`, ecc
 
 ## 4. Firewall
 
-Il firewall gestisce le regole **iptables** della macchina. La pagina offre tre viste, selezionabili in alto:
+Il firewall gestisce le regole della macchina (**nftables**, caricate da madmind in una sola transazione; al riavvio la macchina riparte con l'ultimo ruleset applicato). La pagina offre tre viste, selezionabili in alto:
 
 | Vista | Per cosa |
 |-------|----------|
 | **Standard** | Uso quotidiano: regole di forward (come navigano e comunicano le reti collegate) e port forwarding, in stile FortiGate |
-| **Avanzata** | Tutte le tabelle e catene iptables, comprese le regole verso la macchina stessa (INPUT) e le regole NAT personalizzate |
+| **Avanzata** | Tutte le tabelle e catene gestite, comprese le regole verso la macchina stessa (INPUT) e le regole NAT personalizzate |
 | **Oggetti** | Indirizzi, gruppi di indirizzi e IP Pool riutilizzabili nelle regole |
 
-La vista scelta tra Standard e Avanzata viene ricordata per l'utente. In entrambe sono disponibili **Simula pacchetto** e **Cattura traffico**; in Avanzata anche **Anteprima iptables**.
+La vista scelta tra Standard e Avanzata viene ricordata per l'utente. Gli strumenti sono nel menu **⋮** accanto a **Oggetti**: **Simula pacchetto**, **Sessioni attive**, **Cattura traffico**, **Versioni** e, in Avanzata, **Anteprima ruleset**. In Avanzata il menu **⋮** accanto a **Nuova regola** contiene **Accesso gateway**, **Esporta** e **Importa**; su ogni regola restano visibili **Modifica** e il menu **⋮** con termina sessioni (DROP/REJECT), cattura, duplica ed elimina.
 
 ### Come viene valutato il traffico
 
@@ -188,6 +188,8 @@ Se una regola con NAT non indica l'interfaccia di uscita, il NAT si applica solo
 | *IP assente* | L'IP di uscita del NAT non è più configurato sull'interfaccia: le risposte non tornano |
 | *NAT sostituito (#n Advanced)* | Una regola NAT personalizzata di Avanzata, valutata prima, natta diversamente questo traffico |
 
+L'analisi è fatta da madmind sul ruleset completo, come lo valuta il kernel: anche tra gruppi diversi di Forward (es. una regola di *eth1 → qualsiasi* che copre una di *eth1 → eth0* più in basso) e tra le eccezioni gateway e le regole di Input. È prudente: gli oggetti si confrontano per nome (il contenuto di un FQDN o di una lista geo cambia da solo) e una regola con rate limit non copre mai le altre, quindi un badge mancante non garantisce che la regola sia raggiunta.
+
 Accanto a ogni regola sono mostrati il traffico totale e un grafico delle ultime 24 ore; passando sopra l'icona compaiono pacchetti e date di primo e ultimo utilizzo.
 
 In fondo all'elenco:
@@ -222,27 +224,30 @@ Le connessioni stabilite continuano anche dopo una modifica delle regole. Dopo i
 - si disattiva, elimina o restringe una regola *Consenti*: le connessioni che consentiva e che nessuna regola accetta più;
 - cambia il NAT di una regola: le sue connessioni, che altrimenti mantengono il vecchio indirizzo di uscita.
 
-Prima di chiudere viene mostrata un'anteprima. Restano sempre aperte le connessioni del proprio browser, quelle accettate da un'altra regola e quelle che dipendono da oggetti non risolti. Le catene dei moduli non sono simulate: controllare l'anteprima se la regola copre anche traffico VPN.
+Prima di chiudere viene mostrata un'anteprima. Ogni connessione aperta è giudicata dalle regole caricate come se iniziasse ora, comprese quelle dei moduli (VPN, DNS). Restano sempre aperte le connessioni del proprio browser, quelle accettate da un'altra regola e quelle dal verdetto incerto (regola con limite di frequenza, interfaccia non determinabile). La stessa proposta compare dopo **Conferma** di una modifica in prova.
+
+**Sessioni attive** (menu **⋮** accanto a **Oggetti**) elenca le connessioni aperte (IPv4) con protocollo, origine, destinazione (e indirizzo reale se c'è un port forward), stato, traffico e verdetto: *Consentita* (con la regola che la consente: un clic porta alla regola nella pagina del firewall, passando ad Avanzata se serve), *Non consentita* (prosegue solo perché già stabilita), *Incerta*, *In uscita* (aperta dalla macchina stessa). Si filtrano per indirizzo o porta e per verdetto. Le connessioni con il badge **fast path** viaggiano sul percorso veloce (vedi sotto). Il traffico locale (127.0.0.1 → 127.0.0.1: nginx verso il backend, una connessione per richiesta, PostgreSQL) è nascosto di default: **Mostra traffico locale** lo include. Con `firewall.manage` si chiude una connessione o, con anteprima, tutte quelle non consentite; le connessioni del proprio browser non si chiudono.
+
+#### Percorso veloce (fast path)
+
+Le connessioni TCP e UDP che attraversano la macchina (forward, NAT compreso), una volta stabilite, passano su un percorso veloce del kernel (flowtable nftables): i loro pacchetti non attraversano più le regole, che hanno già deciso sui primi pacchetti. Aumenta il traffico che la macchina riesce a instradare e riduce il carico della CPU. Riguarda le interfacce fisiche, le VLAN e i bond; restano sul percorso normale le VPN (WireGuard, OpenVPN), il traffico cifrato da IPsec, i bridge e il traffico verso la macchina stessa.
+
+Effetti da sapere:
+- i contatori delle regole forward contano solo i primi pacchetti di ogni connessione (i byte totali di una connessione si vedono in **Sessioni attive**);
+- chiudere una sessione la toglie anche dal percorso veloce;
+- una nuova interfaccia entra nel percorso veloce entro un minuto;
+- si disattiva con `FIREWALL_FLOWTABLE=false` in `/opt/madmin/etc/madmin.env` (poi riavvio di MADMIN).
 
 ### Vista Avanzata
 
-Mostra tutte le regole per **tabella** e **catena**, come in iptables:
+Mostra tutte le regole per **tabella** e **catena**:
 
-| Tabella | Catene | Utilizzo tipico |
-|---------|--------|-----------------|
-| **Filter** | INPUT, OUTPUT, FORWARD | Consentire o bloccare il traffico |
-| **NAT** | PREROUTING, POSTROUTING, OUTPUT | Port forwarding, SNAT, Masquerade, Redirect |
-| **Mangle** | PREROUTING, INPUT, FORWARD, OUTPUT, POSTROUTING | Modifica avanzata dei pacchetti |
-| **Raw** | PREROUTING, OUTPUT | Escludere traffico dal connection tracking |
+| Tabella | Catene | Azioni | Utilizzo tipico |
+|---------|--------|--------|-----------------|
+| **Filter** | INPUT, FORWARD | ACCEPT, DROP, REJECT, LOG, RETURN | Consentire o bloccare il traffico |
+| **NAT** | PREROUTING, POSTROUTING | DNAT, SNAT, MASQUERADE, REDIRECT, ACCEPT, RETURN | Port forwarding, SNAT, Masquerade, Redirect |
 
 Oltre ai campi della vista Standard, l'editor offre: stato della connessione, rate limit, log (prefisso e livello), tipo di REJECT, To Ports (REDIRECT/MASQUERADE), SNAT verso un indirizzo o un IP Pool.
-
-| Tabella | Azioni |
-|---------|--------|
-| Filter | ACCEPT, DROP, REJECT, LOG, RETURN |
-| NAT | DNAT, SNAT, MASQUERADE, REDIRECT, ACCEPT, RETURN |
-| Mangle | MARK, TOS, TTL, ACCEPT, RETURN |
-| Raw | NOTRACK, ACCEPT, RETURN |
 
 - La catena **FORWARD** è raggruppata per coppia di interfacce come nella vista Standard.
 - Le regole automatiche (port forward, NAT delle regole, hairpin) compaiono con il lucchetto e il badge *Auto*.
@@ -262,13 +267,27 @@ Oltre ai campi della vista Standard, l'editor offre: stato della connessione, ra
 
 Un oggetto modificato aggiorna subito tutte le regole che lo usano.
 
+### Conferma delle modifiche
+
+Una modifica che può cambiare come si raggiunge la macchina (regole di **Ingresso**/INPUT, port forward e NAT in ingresso, oggetti indirizzo, isolamento LAN) viene applicata **in prova**: in cima a ogni pagina compare un banner con il conto alla rovescia (default 2 minuti, `FIREWALL_CONFIRM_TIMEOUT` in secondi, da 10 a 3600, in `/opt/madmin/etc/madmin.env`).
+
+- **Conferma**: la modifica diventa definitiva (ed è quella che la macchina carica al riavvio).
+- **Annulla modifica**: si torna subito all'ultima configurazione confermata.
+- Nessuna conferma entro il tempo: madmind torna da solo all'ultima configurazione confermata, anche se il pannello non è più raggiungibile proprio a causa della modifica. Le regole nel database vengono riportate a quella configurazione.
+
+Più modifiche fatte durante la prova vengono confermate o annullate insieme. Le modifiche che non toccano l'accesso alla macchina (forward, NAT in uscita) sono definitive subito. Non vanno in prova il restore di un backup, le operazioni del Manager e gli aggiornamenti automatici degli oggetti FQDN/geo. Un riavvio della macchina o del servizio MADMIN (anche un aggiornamento) durante la prova riparte dalla configurazione confermata.
+
+### Versioni
+
+Il pulsante **Versioni** mostra ogni configurazione applicata, numerata, con autore e stato (confermata, da confermare, annullata). **Differenze** confronta la versione con la precedente come un diff di GitHub: ogni regola è una riga in sintassi nft (la stessa dell'anteprima nell'editor), raggruppata per catena, seguita da gruppi forward, oggetti, gruppi di indirizzi e IP Pool; in verde le righe aggiunte, in rosso le rimosse, attorno qualche riga invariata. Una regola modificata appare come una riga rimossa e una aggiunta. Con `firewall.manage`, **Ripristina** riporta la configurazione del firewall (regole, oggetti, gruppi, IP Pool) a quella di una versione confermata: il ripristino diventa una nuova versione e, se cambia l'accesso alla macchina, va confermato come ogni altra modifica. Il ripristino non è possibile mentre una modifica attende conferma. Vengono conservate le ultime 100 versioni (`CONFIG_VERSIONS_KEEP` in `/opt/madmin/etc/madmin.env`, da 10 a 1000): le più vecchie vengono rimosse alla modifica successiva, tranne quelle in prova e l'ultima confermata.
+
 ### Simula pacchetto
 
-Indica quale regola decide una nuova connessione. Inserire protocollo, IP sorgente e destinazione, porta ed eventualmente le interfacce (altrimenti dedotte dalla tabella di routing). Il risultato mostra l'eventuale port forward applicato, la catena, ogni regola valutata con l'esito, la regola che decide e, per il traffico consentito in uscita, l'indirizzo con cui esce. Le catene dei moduli non sono simulate.
+Indica quale regola decide una nuova connessione. Inserire protocollo, IP sorgente e destinazione, porta ed eventualmente le interfacce (altrimenti dedotte dalla tabella di routing). Il risultato mostra l'eventuale port forward applicato, la catena, ogni regola valutata con l'esito, la regola che decide e, per il traffico consentito in uscita, l'indirizzo con cui esce. La simulazione è fatta da madmind sul ruleset completo, catene dei moduli comprese (VPN, IPsec, DNS: indicate come "catena modulo"); una regola con condizioni non valutabili (es. limite di frequenza) viene segnalata e saltata, e se è lei a decidere l'esito è *incerto* (giallo).
 
-### Anteprima iptables
+### Anteprima ruleset
 
-Solo in Avanzata: il ruleset che MADMIN carica con iptables-restore, diviso per tabella e filtrabile. Non applica nessuna modifica.
+Solo in Avanzata: lo script nftables che madmind carica (`table inet madmin`), con le regole e le catene dei moduli attivi, filtrabile. Non applica nessuna modifica. Nell'editor di una regola, l'anteprima mostra la stessa regola in sintassi nft.
 
 ### Cattura traffico
 
@@ -318,11 +337,11 @@ Mostra tutte le interfacce fisiche del sistema con le loro statistiche in tempo 
 - **MTU**
 - **Traffico**: byte e pacchetti inviati/ricevuti, contatori di errori
 
-### Interfaccia WAN (eth0)
+### Interfaccia WAN
 
-L'interfaccia WAN è in **sola lettura** — non può essere configurata dal portale. Eventuali IP secondari aggiunti dal sistema di autodeploy vengono visualizzati nella sezione "IP sec." della scheda.
+La WAN è l'interfaccia della rotta di default, qualunque sia il suo nome. È in **sola lettura** se MADMIN è stato installato con la protezione della WAN (`--protect-wan`), che non si può togliere dal portale. Sono in sola lettura anche le interfacce della LAN gestita dall'esterno (`--provision-lan`).
 
-### Configurare un'Interfaccia (interfacce non-WAN)
+### Configurare un'Interfaccia
 
 1. Premere l'icona ingranaggio sulla scheda dell'interfaccia.
 2. Scegliere tra:
@@ -347,7 +366,7 @@ I moduli sono componenti opzionali che estendono le funzionalità di MADMIN. Van
 3. Premere **Attiva** per abilitare un modulo — il sistema installerà le dipendenze necessarie e inizializzerà il database.
 4. Premere **Disattiva** per disabilitare un modulo e rimuovere i suoi dati.
 
-> La disattivazione è **irreversibile** per i dati: le configurazioni del modulo vengono eliminate.
+> La disattivazione elimina i dati e le configurazioni del modulo. Prima MADMIN esporta un backup della configurazione; se l'esportazione fallisce, il modulo resta attivo.
 
 ---
 
@@ -373,6 +392,8 @@ WireGuard è una VPN moderna, ad alte prestazioni, basata su crittografia a chia
      - *Full Tunnel*: specificare i DNS da usare sul client
      - *Split Tunnel*: aggiungere le reti da instradare nella VPN e l'interfaccia locale di uscita
 3. Premere **Crea**.
+
+L'istanza parte con **Avvia** e si ferma con **Ferma**. Un'istanza avviata torna su da sola dopo un riavvio della macchina, prima ancora che l'interfaccia di MADMIN sia disponibile. Aggiungere o eliminare un client non interrompe i client già collegati.
 
 #### Gestire i Client
 
@@ -440,6 +461,9 @@ OpenVPN è una VPN tradizionale basata su certificati, compatibile con un'ampia 
 
 Uguale a WireGuard: aggiunta client, download configurazione (file `.ovpn`), abilitazione/disabilitazione, eliminazione.
 
+- Un client revocato viene disconnesso subito; il nuovo certificato serve per ricollegarsi.
+- Un'istanza avviata riparte da sola dopo un riavvio della macchina. Se cambia il routing (modalità tunnel, rotte, DNS, site-to-site, LAN remote di un client) un'istanza attiva viene riavviata e i client si ricollegano da soli; aggiungere o revocare un client senza LAN remote non la riavvia.
+
 #### Firewall (tab "Firewall" nell'istanza)
 
 Il firewall di OpenVPN è strutturalmente identico a quello di WireGuard: stessa logica di gruppi, stessa policy predefinita per istanza, stesse opzioni di regola.
@@ -484,7 +508,13 @@ La scheda **Lease** mostra i dispositivi attualmente connessi con IP assegnato, 
 
 #### Applicare la Configurazione
 
-Dopo ogni modifica premere **Applica Configurazione** — il servizio DHCP viene riavviato con la nuova configurazione.
+Il server DHCP è Kea (da MADMIN 2.24.0; prima isc-dhcp-server, non più mantenuto in Ubuntu 26.04).
+
+- Ogni modifica a subnet, prenotazioni e opzioni è applicata subito: il server attivo ricarica la configurazione senza interrompere il servizio e senza perdere i lease.
+- **Applica Configurazione** riscrive tutto e riavvia il servizio.
+- Il server avviato riparte da solo dopo un riavvio della macchina; quello fermato resta fermo.
+- Un'interfaccia che non esiste ancora (es. una VLAN non ancora attiva) viene aggiunta appena compare.
+- Le opzioni DHCP accettano i nomi di Kea (es. `ntp-servers`, `domain-search`, `tftp-server-name`) e un valore del tipo previsto: un'opzione di indirizzi accetta solo indirizzi IP.
 
 ---
 
@@ -496,9 +526,17 @@ Gestisce un server DNS interno basato su BIND9, utile per risolvere nomi interni
 
 | Modalità | Descrizione |
 |----------|-------------|
-| **Ricorsivo** | Risolve qualsiasi dominio interrogando i root server (funziona da resolver completo) |
-| **Solo Forwarder** | Gira le query a server DNS upstream configurati (es. 8.8.8.8) |
+| **Ricorsivo** | Risolve qualsiasi dominio da sé (root server). Se sono indicati forwarder di sistema li prova prima, e risolve da sé se non rispondono |
+| **Solo Forwarder** | Gira le query ai forwarder di sistema indicati (es. 192.0.2.53); se non rispondono la risoluzione fallisce |
 | **Non Ricorsivo** | Risponde solo alle zone configurate localmente |
+
+#### Impostazioni: chi interroga e dove ascolta
+
+- **Permetti Query**: chi può interrogare il server. *Solo reti locali* (le reti delle interfacce della macchina), *Tutti*, oppure *Personalizzata*: un elenco di indirizzi e reti separati da virgola (es. `192.0.2.0/24, 198.51.100.7`; `!` davanti esclude).
+- **Interfacce in Ascolto**: *Tutte le interfacce*, oppure *Solo quelle selezionate* (anche le interfacce WireGuard e i tunnel). Il server ascolta sugli indirizzi IPv4 delle interfacce scelte e segue da solo i loro cambiamenti; un'interfaccia senza indirizzo non fa ascoltare il server ovunque: resta su 127.0.0.1 finché non ne ha uno.
+- **Firewall**: con il servizio avviato la porta 53 è aperta solo sulle interfacce in ascolto (su tutte se sono scelte *tutte*). Rendere il server raggiungibile da Internet è una scelta esplicita: *Tutti* più l'interfaccia WAN in ascolto.
+- **Validazione DNSSEC**: scarta le risposte con firma non valida. Non cifra il traffico DNS.
+- Le due scelte sono indipendenti e restano come salvate. Un valore che BIND non accetta viene rifiutato con il motivo e non cambia nulla.
 
 #### Creare una Zona
 
@@ -506,7 +544,17 @@ Gestisce un server DNS interno basato su BIND9, utile per risolvere nomi interni
 2. Scegliere il tipo:
    - **Master**: zona autoritativa gestita localmente (per domini interni)
    - **Forward**: delega le query per un dominio a server DNS specifici
-3. Inserire il nome della zona (es. `azienda.local`) e una descrizione opzionale.
+   - **Stub**: prende i name server del dominio dai server indicati e li interroga direttamente
+3. Inserire il nome della zona (es. `example.test`) e una descrizione opzionale. Per una zona inversa, **Zona inversa da subnet** compila il nome da una rete IPv4 /8, /16 o /24 (es. `192.0.2.0/24` → `2.0.192.in-addr.arpa`).
+
+#### Name server e SOA (zone master)
+
+Da **Modifica** di una zona master:
+
+- **Server primario (SOA MNAME)** ed **Email responsabile (SOA RNAME)**, es. `ns1.example.test` e `hostmaster@example.test`;
+- **Name server (NS)**: uno per riga, `nome [IPv4] [IPv6]` (es. `ns1.example.test 192.0.2.53`). Gli indirizzi si indicano solo per i nomi dentro la zona; un nome dentro la zona senza indirizzo (qui o come record A) viene rifiutato.
+
+Lasciati vuoti, una zona usa `ns1.<zona>`; una zona inversa usa `localhost`, senza record aggiuntivi. In una zona inversa i record sono PTR: nome = ultimo ottetto (es. `10`), valore = nome dell'host (es. `host.example.test`).
 
 #### Gestire i Record DNS
 
@@ -514,9 +562,9 @@ All'interno di una zona:
 
 | Tipo Record | Utilizzo |
 |-------------|----------|
-| **A** | Nome → IPv4 (es. `server` → `192.168.1.10`) |
+| **A** | Nome → IPv4 (es. `server` → `192.0.2.10`) |
 | **AAAA** | Nome → IPv6 |
-| **CNAME** | Alias (es. `www` → `server.azienda.local`) |
+| **CNAME** | Alias (es. `www` → `server.example.test`) |
 | **MX** | Mail server per il dominio |
 | **TXT** | Record testuale (SPF, DKIM, ecc.) |
 | **PTR** | Risoluzione inversa (IP → Nome) |
@@ -528,6 +576,10 @@ Per ogni record: Nome, Valore/Dato, TTL (time to live in secondi).
 #### Test DNS
 
 La scheda **Test** permette di interrogare il server DNS locale digitando un nome e selezionando il tipo di record, utile per verificare che le zone siano configurate correttamente.
+
+- Un record che BIND rifiuterebbe (es. un CNAME con lo stesso nome di un altro record) viene rifiutato con il motivo e non viene salvato.
+- Ogni modifica a zone, record o impostazioni è applicata subito: il server attivo ricarica la configurazione senza interrompere il servizio.
+- Il server avviato riparte da solo dopo un riavvio della macchina; quello fermato resta fermo.
 
 ---
 
@@ -557,6 +609,14 @@ IPsec è una VPN progettata per connessioni **site-to-site** stabili e permanent
 
 - Il tunnel può essere avviato/fermato manualmente
 - La sezione **SA** (Security Associations) mostra le associazioni di sicurezza attive e le statistiche di traffico
+- Un tunnel avviato resta caricato in strongSwan anche dopo un riavvio della macchina o del servizio strongSwan, e viene ricollegato automaticamente se cade. Un tunnel senza Child SA abilitate non viene caricato (non trasporterebbe traffico).
+- L'avvio negozia subito la fase 1 e tutte le Child SA abilitate (dalla 2.53.0; prima le Child SA salivano col primo pacchetto o entro circa un minuto).
+- "Nessuna proposta in comune" (NO_PROPOSAL_CHOSEN) significa algoritmi diversi dall'altro lato, **oppure tunnel non attivo sull'altro lato**: un peer che non ha quella connessione caricata risponde così.
+- La stessa LAN remota dichiarata anche in un'altra VPN (WireGuard, OpenVPN) viene accettata senza avvisi, ma il traffico passa da IPsec: vedi [VPN con LAN remote sovrapposte](vpn-lan-sovrapposte.md).
+
+#### Post-quantum (ML-KEM)
+
+Con IKEv2 si può aggiungere allo scambio di chiavi un ML-KEM (campo "ML-KEM" accanto al gruppo DH, e in fase 2 accanto al PFS): la proposta diventa ad esempio `aes256-sha256-x25519-ke1_mlkem768`. Lo scambio è ibrido (X25519 + ML-KEM-768, RFC 9370): resta sicuro se anche uno solo dei due regge. Va configurato uguale **su entrambi i lati** e l'altro apparato deve supportare RFC 9370 con ML-KEM (strongSwan 6 sì; per altri vendor verificare la versione). Per la fase 2 vale solo con il PFS attivo e si applica dal primo rekey (la prima Child SA nasce con l'autenticazione, senza uno scambio proprio). Senza ML-KEM i default restano quelli di sempre.
 
 #### Firewall (sezione "Firewall" nel dettaglio tunnel)
 
@@ -634,7 +694,7 @@ In cima alla pagina è visibile un badge con lo stato nginx (**Attivo** / **Inat
 3. Nel tab **SSL**:
    - Se non esiste ancora un certificato, premere **Richiedi certificato Let's Encrypt** per ottenerne uno automaticamente.
    - Dopo l'emissione è possibile abilitare **Forza HTTPS** (redirect automatico da HTTP).
-4. Nel tab **Avanzate**: inserire configurazione nginx personalizzata (snippet libero, aggiunto in fondo al blocco `location /`).
+4. Nel tab **Avanzate**: inserire configurazione nginx personalizzata (direttive aggiunte nel blocco `server`, dopo `location /`). Sono ammesse solo: intestazioni (`add_header`, `proxy_set_header`, `proxy_hide_header`…), timeout e buffer, `client_max_body_size`, `gzip*`, `expires`, `sub_filter*`, blocchi `location` e `if`, `set`, `rewrite` ed `error_page` verso percorsi di questo host (`/...`, `@nome`). Tutto il resto viene rifiutato, come le parentesi che chiuderebbero il blocco. Un host con una configurazione non più ammessa resta online senza di essa e mostra *Config. personalizzata sospesa* finché non la si corregge. Se nginx rifiuta la configurazione (direttiva sconosciuta, upstream il cui nome non si risolve) la modifica non viene salvata e l'errore indica file e riga.
 5. Premere **Salva**.
 
 ##### Gestire i Proxy Host
@@ -708,23 +768,26 @@ Il tab **Log** (permesso `reverseproxy.logs`) mostra i log di accesso e di error
 
 - Il reverse proxy gira su un'**istanza nginx dedicata** (`nginx-revproxy.service`), separata dall'nginx che serve la dashboard MADMIN sulla porta 7443: un errore nella configurazione di un proxy host non può togliere l'accesso alla dashboard.
 - La configurazione dell'istanza è in `/etc/nginx-revproxy/`: `nginx.conf`, un file `sites/madmin-proxy-{id}.conf` per ogni Proxy Host abilitato e il vhost catch-all `sites/madmin-acme.conf`, che serve le challenge ACME HTTP-01 su porta 80 per tutti i domini, anche prima che il certificato esista.
-- Le liste di accesso generano file htpasswd in `/etc/nginx-revproxy/htpasswd/` e snippet di configurazione in `/etc/nginx-revproxy/snippets/`.
+- Le liste di accesso generano file htpasswd in `/etc/nginx-revproxy/htpasswd/` (cartella `0750 root:www-data`: solo i worker di nginx leggono gli hash) e snippet di configurazione in `/etc/nginx-revproxy/snippets/`.
+- Tutti questi file li scrive madmind (2.25.0) dai valori del database, ricontrollati: un nome, un utente o una regola non validi restano fuori e vengono registrati nel log; un host la cui lista di accesso non è utilizzabile non viene servito (mai senza la protezione assegnata). Un host con certificato i cui file mancano (`/etc/letsencrypt/live/madmin-{id}/`) viene servito solo in HTTP finché il certificato non c'è.
 - I log sono in `/var/log/nginx-revproxy/` (`madmin-proxy-{id}.access.log` / `.error.log` per host, `access.log` / `error.log` generali), ruotati da `/etc/logrotate.d/nginx-revproxy`.
-- Dopo ogni modifica la configurazione viene verificata (`nginx -t -c /etc/nginx-revproxy/nginx.conf`) e l'istanza ricaricata (`systemctl reload nginx-revproxy`); se la verifica fallisce i file precedenti vengono ripristinati. All'avvio di MADMIN i file vengono riallineati al database.
+- Prima di salvare una modifica a un host la configurazione viene verificata con `nginx -t` su una copia; dopo ogni modifica madmind riscrive solo i file cambiati e ricarica l'istanza (`systemctl reload nginx-revproxy`); se nginx non accetta i nuovi file vengono rimessi i precedenti. madmind conserva l'ultima configurazione e la riapplica al proprio avvio: l'istanza riparte al boot anche senza il backend.
 - Installazioni precedenti, con i vhost nell'nginx di sistema, vengono migrate automaticamente all'avvio.
 
 ---
 
 ## 7. Crontab (Attività Pianificate)
 
-Permette di pianificare l'esecuzione automatica di comandi di sistema a intervalli regolari.
+Permette di pianificare l'esecuzione automatica di script a intervalli regolari. Gli script girano come root: solo un superuser può creare o modificare un'attività, `cron.view` permette di vederle.
+
+Si possono pianificare solo gli script già presenti in `/opt/madmin/cron-scripts`. Si aggiungono via SSH, non dal portale: devono essere eseguibili, di proprietà di root e modificabili solo da root.
 
 ### Aggiungere un'Attività
 
-1. Premere **Nuova Attività**.
+1. Premere **Nuovo Job**.
 2. Definire la **pianificazione** con una delle due modalità:
    - **Preset**: selezionare dall'elenco (ogni minuto, ogni ora, ogni giorno a mezzanotte, settimanale, mensile, ecc.)
-   - **Manuale**: compilare i 5 campi cron:
+   - **Personalizzato**: compilare i 5 campi cron:
      ```
      Minuto  Ora  Giorno  Mese  GiornoSettimana
      *       *    *       *     *
@@ -733,9 +796,8 @@ Permette di pianificare l'esecuzione automatica di comandi di sistema a interval
      - `0 2 * * *` → ogni giorno alle 02:00
      - `*/15 * * * *` → ogni 15 minuti
      - `0 0 1 * *` → il primo di ogni mese a mezzanotte
-3. Inserire il **Comando** da eseguire (percorso assoluto consigliato, es. `/usr/bin/script.sh`).
-4. Abilitare o disabilitare l'attività con il toggle.
-5. Premere **Salva**.
+3. Scegliere lo **Script** (l'icona a occhio ne mostra il contenuto) e, se servono, gli **Argomenti** separati da spazio.
+4. Salvare. L'attività si abilita e si disabilita dall'elenco.
 
 La pianificazione viene mostrata in forma leggibile (es. "Ogni giorno alle 02:00") nell'elenco.
 
@@ -799,12 +861,14 @@ Configurazioni globali del portale. Alcune richiedono il permesso `settings.mana
 ### Backup
 
 - **Esporta backup**: scarica un archivio con la configurazione del sistema (utenti, firewall, impostazioni, dati e file dei moduli)
-- **Importa backup**: ripristina una configurazione da un archivio precedente, con anteprima di cosa verrà importato. È anche il modo per aggiornare MADMIN: esportare la configurazione, installare la nuova versione e importarla
+- **Importa backup**: ripristina una configurazione da un archivio precedente, con anteprima di cosa verrà importato. Serve anche per passare da MADMIN 1.x a MADMIN 2 (nuova macchina, poi importazione). Per gli aggiornamenti successivi vedi [Aggiornamenti](#manager-assistenza-e-backup). Se è impostata una passphrase, un archivio non cifrato viene rifiutato
 - **Backup pianificati**: backup automatici giornalieri o settimanali, conservati in locale e caricati su un server remoto **SFTP** o **FTPS**, con retention in giorni
 - **Passphrase di cifratura archivi**: se impostata (minimo 12 caratteri) gli archivi vengono cifrati; senza passphrase non si ripristinano, va conservata fuori dalla macchina
 - **Chiave del server SFTP**: registrata alla prima connessione; se il server ne presenta una diversa la connessione viene rifiutata
 
 Le password (SMTP, server remoto) e i segreti 2FA sono legati alla chiave dell'installazione: importando un archivio su una nuova installazione vanno reinseriti e il 2FA va riconfigurato.
+
+Le chiavi delle VPN (chiavi WireGuard, PSK IPsec, chiavi e password dei profili OpenVPN importati) sono conservate cifrate con una chiave che ha solo il servizio madmind della macchina. Un archivio cifrato con la passphrase contiene anche quella chiave: ripristinato su un'altra installazione, le VPN ripartono come prima. Un archivio senza passphrase si ripristina con le VPN solo sulla stessa macchina: altrove le chiavi non sono leggibili, l'importazione lo segnala e le VPN interessate vanno riconfigurate (nuove chiavi, PSK, profili).
 
 ### Sicurezza
 
@@ -820,7 +884,51 @@ Le password (SMTP, server remoto) e i segreti 2FA sono legati alla chiave dell'i
 
 Inoltra l'audit log a un server syslog (RFC 5424) via UDP, TCP o TLS: host, porta, facility, nome applicazione, quali eventi inoltrare (tutti, solo errori) e se includere le letture. Con TLS si può indicare il certificato CA e la verifica del server. **Invia test** manda un messaggio di prova. Modificare la destinazione richiede i permessi `settings.manage` e `logs.view`.
 
+### Gestione sistema
+
+Richiede il permesso `services.manage`.
+
+- **Reload MADMIN** (giallo): riavvia solo il servizio MADMIN, in pochi secondi. Serve dopo l'attivazione o la disattivazione di un modulo; il traffico non si ferma.
+- **Riavvia firewall** (rosso, nella freccia accanto a Reload MADMIN): riavvia l'intera macchina. Va confermato con la password, e con il codice 2FA se attivo. Traffico, VPN e pannello si fermano per qualche minuto. Se è installato un kernel più recente parte in prova: senza manager MADMIN lo conferma da solo quando la macchina è tornata in salute (servizi attivi, interfacce di rete fisiche di nuovo su) per 5 minuti; altrimenti dopo 15 minuti la macchina si riavvia con il kernel precedente.
+
+Gli aggiornamenti di sicurezza del sistema (kernel compreso) si installano ogni notte e il riavvio non è mai automatico. Quando un aggiornamento richiede il riavvio, ogni pagina mostra il banner **Riavvio necessario** con il motivo e, a chi ha il permesso, il pulsante **Riavvia firewall**. **Più tardi** lo nasconde fino al prossimo accesso.
+
 ---
+
+### Manager: assistenza e backup
+
+Se l'istanza è collegata a un MADMIN Manager, in **Impostazioni** (solo superuser) la scheda **Manager**, sopra Gestione sistema, mostra il collegamento e l'assistenza; i backup conservati dal manager sono nella scheda **Backup**, come gli altri archivi.
+
+**Assistenza.** Gli operatori del manager non entrano senza il tuo consenso:
+
+- **Consenti assistenza**: scegli pannello (un superuser temporaneo), shell root via SSH o entrambi, per quanto (da 1 a 24 ore) e, se vuoi, il motivo: l'operatore lo vede e non deve indicarlo di nuovo. Si conferma con la password, e con il codice 2FA se attivo. Gli accessi aperti dall'operatore finiscono al più tardi con il consenso.
+- Quando un operatore chiede assistenza, su ogni pagina compare un avviso con il suo nome e il motivo: **Consenti** apre la stessa finestra, con il motivo dell'operatore già scritto; **Rifiuta** lo comunica al manager.
+- Finché il consenso è attivo un avviso rosso dice fino a quando: **Revoca** chiude subito gli accessi aperti, senza chiedere la password.
+- **Sempre consentita** (pannello e/o SSH): gli operatori entrano senza chiedere, finché non la disattivi. Ogni accesso resta registrato negli eventi.
+
+**Condivisione.** Decidi tu cosa vede il manager:
+
+- **Gestita**: il manager vede e gestisce l'istanza (inventario, statistiche, backup, aggiornamenti; l'assistenza sempre col tuo consenso).
+- **Solo presenza**: il manager vede solo nome, versione e indirizzo, con un report ogni 15 minuti, e installa le licenze dei moduli. Niente assistenza, backup sul manager, inventario o comandi. Passando a solo presenza il consenso e gli accessi aperti finiscono subito; tornare a Gestita chiede la password.
+
+**Scollegare l'istanza.** **Scollega dal manager…** (password e 2FA) offre due scelte:
+
+- **Mantieni gli aggiornamenti di sicurezza**: l'istanza lascia il manager, che resta solo il repository da cui scaricare le release. Il manager non riceve più nulla dall'istanza. Dalla scheda si può poi **Rimuovere il repository**.
+- **Isola completamente**: nessun legame con il manager (istanza indipendente); gli aggiornamenti si installano a mano.
+
+In entrambi i casi l'assistenza si chiude e la CA SSH del manager viene tolta: vedi [Assistenza SSH del manager](assistenza-ssh-manager.md).
+
+Con licenze attive dal manager lo scollegamento è rifiutato: i moduli con licenza non si caricherebbero più; vanno revocate prima dal manager. Dalla shell di root: `python -m core.manager unenroll [--keep-repo] [--force]`, `python -m core.manager repo-forget`. Se una licenza non viene rinnovata dal manager, un avviso compare 7 giorni prima della scadenza.
+
+**Backup sul manager.** Il manager conserva i backup della configurazione ma non li ripristina: lo fai da Impostazioni → Backup → Backup sul manager con **Ripristina** (password e 2FA; la configurazione attuale viene sostituita e MADMIN si riavvia). Dalla shell di root: `python -m core.manager backups` e `python -m core.manager restore --latest` (dalla directory `backend` con il venv). Una reinstallazione con il token del manager può ripristinare subito l'ultimo backup: `setup-madmin.sh ... --manager-token-file <file> --manager-restore latest`.
+
+**Aggiornamenti.** La scheda mostra la sezione **Aggiornamenti**; con un manager (o con il repository tenuto dopo lo scollegamento): versione installata, data di fine supporto (avviso 30 giorni prima), release più recenti con livello di sicurezza e vulnerabilità corrette, validità dell'indice delle release. L'indice è firmato con le chiavi di release e l'istanza lo verifica con le proprie: il manager non può farle installare una release che l'indice non elenca, una ritirata o una più vecchia. **Controlla ora** lo scarica subito (altrimenti ogni 6 ore). Le istanze di prova ricevono anche le release *candidate* solo se installate con `setup-madmin.sh --channel candidate` (file `/etc/madmin/channel`, di root).
+
+**Aggiornamenti automatici.** Con un repository (manager, o quello tenuto dopo lo scollegamento) le release di sicurezza si installano da sole di notte, all'ora degli aggiornamenti automatici del sistema operativo (03:00 se non impostata), nel turno dell'istanza: la sezione dice quale release e quando, e il giorno prima compare un avviso su ogni pagina. Alla fine del supporto della versione installata, dopo 14 giorni di tolleranza, si installa la release più recente; **Rinvia di 14 giorni** sposta questo aggiornamento una sola volta. Durante l'aggiornamento MADMIN si riavvia; se non riparte correttamente l'updater torna da solo alla versione precedente e quella release non viene riprovata.
+
+**Istanza indipendente: repository delle release.** Un'istanza non collegata a un manager non riceve aggiornamenti da sola. In Impostazioni → Manager → **Scegli repository** si indica un repository pubblico delle release (indirizzo `https://`, per un MADMIN Manager `https://<manager>:8443/repo`; la CA del server è facoltativa) e cosa fare: **Nessun controllo** (si controlla e si installa da qui), **Solo avviso** (un avviso su ogni pagina quando esce una release di sicurezza) o **Sicurezza automatica** (le release di sicurezza si installano da sole di notte). La fine del supporto non è mai obbligatoria: compare solo l'avviso. Prima di salvare MADMIN scarica l'indice e ne verifica la firma con le chiavi installate; il repository non può far installare release non firmate. Il repository vede l'indirizzo dell'istanza a ogni controllo; quello in uso è indicato in Impostazioni → Manager. Servono password e, se attivo, codice 2FA, anche per rimuoverlo. Collegando l'istanza a un manager il repository personalizzato viene tolto.
+
+**Installare a mano.** **Installa** accanto a una release più recente la scarica dal repository e la installa subito (password e, se attivo, codice 2FA). **Carica .release** installa un file di release firmato, anche senza manager: firma, versione e sistema operativo vengono controllati prima dell'installazione; non si può tornare a una versione precedente.
 
 ## 10. Configurazioni Comuni
 
@@ -907,8 +1015,8 @@ Ogni connessione esce con il NAT della prima regola che la consente: se la regol
 | Interfaccia In | `eth0` |
 | Azione | `ACCEPT` |
 
-La regola deve stare **sopra** la regola DROP finale della catena (altrimenti riceve il badge *Mai raggiunta*). Le connessioni già stabilite sono accettate automaticamente: non serve una regola ESTABLISHED. Le porte dei moduli VPN vengono aperte dai moduli stessi.
+La regola deve stare **sopra** eventuali regole DROP che bloccano lo stesso traffico (altrimenti riceve il badge *Mai raggiunta*); il blocco di tutto il resto è implicito, in fondo alla catena. La modifica va poi confermata dal banner. Le connessioni già stabilite sono accettate automaticamente: non serve una regola ESTABLISHED. Le porte dei moduli VPN vengono aperte dai moduli stessi.
 
 ---
 
-*Documento generato per MADMIN — Sistema di amministrazione modulare per Ubuntu 24.04*
+*MADMIN 2, per Ubuntu 26.04. Altri documenti: [indice](README.md).*

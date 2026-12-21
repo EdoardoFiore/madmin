@@ -1,30 +1,52 @@
 # DHCP Server Module for MADMIN
 
-ISC DHCP server management module with multi-interface subnets, static reservations, and live lease monitoring.
+DHCP server (Kea DHCPv4, through madmind) with multi-interface subnets, static reservations, and live lease monitoring.
 
 ## 🌟 Features
 
 - **Multi-Interface Subnets** — Bind each subnet to a specific NIC
-- **Static Reservations** — Map MAC addresses to fixed IPs (host entries)
-- **Live Lease Monitoring** — Real-time parsing of `dhcpd.leases`
-- **Config Generation** — Database as source of truth, `dhcpd.conf` is auto-generated
-- **Config Validation** — Syntax check via `dhcpd -t` before applying
-- **Custom Options** — Global or per-subnet DHCP options
+- **Static Reservations** — Map MAC addresses to fixed IPs
+- **Live Lease Monitoring** — Kea's leases, read over its control socket
+- **Applied on every change** — Database as source of truth; a running Kea reloads without dropping leases
+- **Custom Options** — Global or per-subnet DHCP options (Kea's names, values checked against Kea's type)
 - **Service Control** — Start/stop/restart from the UI
+
+## 🔧 How It Works (2.24.0)
+
+The backend writes no DHCP file and runs no systemctl. `sync.py` builds the desired configuration from the database
+(enabled subnets with pool, gateway, DNS, domain, lease times, options and reservations; global options; `running` =
+`service_enabled`) and sends it to madmind (`dhcp_apply`). madmind writes `/etc/kea/kea-dhcp4.conf` as serialized JSON,
+has the running Kea test it on its control socket (`config-test`) before replacing the file, then reloads it
+(`config-reload`), or starts or stops `kea-dhcp4-server.service`. When Kea refuses it the previous file is put back.
+
+- Every value is checked again in `sync.py` (rows may come from a restored archive or an older version): a bad subnet
+  is left out, a bad reservation or option is left out of its subnet, all logged.
+- Kea subnet ids are derived from the subnet's UUID: they stay the same when other subnets come and go (leases refer
+  to them).
+- Interfaces not present are left out (Kea refuses a configuration naming one); madmind adds them when they appear
+  (checked every 15 s) and starts Kea again if it stopped.
+- The last configuration is kept in `/var/lib/madmind/dhcp.json` and applied again when madmind starts: Kea comes up
+  at boot without the backend (Kea's own start at boot is disabled).
+- Leases and state come from Kea's control socket through madmind (`dhcp_leases`, `dhcp_status`).
+- Upgrade from isc-dhcp-server (before 2.24.0): it is stopped and disabled once; clients renewing keep their address
+  when it is free in the pool.
 
 ## 📁 Module Structure
 
 ```
 dhcp/
 ├── manifest.json
-├── models.py            # Database models (DhcpSubnet, DhcpHost, DhcpOption)
+├── models.py            # Database models, validators, Kea option table
 ├── router.py            # FastAPI routes
-├── service.py           # Config generation, lease parsing, systemd
+├── service.py           # Settings, subnet/interface pre-flight, validation helpers
+├── sync.py              # Desired configuration → madmind (dhcp_apply/render/status/leases)
 ├── migrations/
 │   └── 001_initial.py   # Creates dhcp_* tables
 ├── hooks/
-│   ├── post_install.py  # System setup
-│   └── on_disable.py    # Cleanup on module disable
+│   ├── post_install.py  # Kea's and isc-dhcp-server's own start disabled
+│   ├── on_startup.py    # Configuration to madmind at start
+│   ├── post_restore.py  # Configuration to madmind after a restore
+│   └── on_disable.py    # Empty configuration to madmind, Kea stopped
 └── static/
     └── views/
         └── main.js      # Management UI
@@ -35,14 +57,14 @@ dhcp/
 ### System
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/status` | Service status + stats |
+| GET | `/status` | Service status + stats (`error`: why Kea refused the last configuration) |
 | GET | `/interfaces` | Available network interfaces |
-| POST | `/apply` | Generate config + validate + restart |
+| POST | `/apply` | Configuration to madmind + Kea restarted |
 | POST | `/start` | Start service |
 | POST | `/stop` | Stop service |
 | POST | `/restart` | Restart service |
-| GET | `/config/preview` | Preview generated config |
-| GET | `/config/validate` | Validate current config |
+| GET | `/config/preview` | kea-dhcp4.conf as madmind would write it |
+| GET | `/config/validate` | Whether Kea took the last configuration |
 
 ### Subnets
 | Method | Endpoint | Description |
@@ -84,23 +106,5 @@ dhcp/
 
 ## 📋 Requirements
 
-- Linux with systemd
-- Root access (for systemctl and dhcpd)
-- `isc-dhcp-server` package
-
-## 🔧 How It Works
-
-1. **Database is the source of truth** — All subnet, host, and option configurations are stored in the database
-2. **Config generation** — `dhcpd.conf` is fully rendered from DB state using Jinja2 templates
-3. **Apply workflow** — Generate → Validate (`dhcpd -t`) → Update interfaces → Restart service
-4. **Lease monitoring** — `/var/lib/dhcp/dhcpd.leases` is parsed on-demand (no DB storage for leases)
-
-## 🔗 Core Integration
-
-- Uses `core.auth.dependencies.require_permission()` for API access control
-- Uses `core.database.get_session` for async database sessions
-- Config generation via Jinja2 templates in `service.py`
-
----
-
-Made with ❤️ for the MADMIN project.
+- `kea-dhcp4-server` package (Ubuntu 26.04: Kea 3.0), with its `lease_cmds` hook
+- madmind

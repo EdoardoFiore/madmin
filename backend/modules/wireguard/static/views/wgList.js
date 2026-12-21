@@ -119,6 +119,15 @@ export async function renderWgList(container, canManage) {
                                 <input type="text" class="form-control" id="new-instance-dns-split" placeholder="${t('wireguard.dnsOptionalHint')}">
                             </div>
                         </div>
+                        <div class="mb-3">
+                            <label class="form-check form-switch mb-0">
+                                <input class="form-check-input" type="checkbox" id="new-instance-nat-lan">
+                                <span class="form-check-label">${t('wireguard.natLanLabel')}
+                                    <i class="ti ti-info-circle text-muted ms-1" data-bs-toggle="tooltip" title="${escapeHtml(t('wireguard.natLanInfo'))}"></i>
+                                </span>
+                            </label>
+                            <small class="form-hint">${t('wireguard.natLanDesc')}</small>
+                        </div>
                     </div>
                     <div class="modal-footer">
                         <button class="btn btn-outline-secondary" data-bs-dismiss="modal">${t('wireguard.cancel')}</button>
@@ -355,6 +364,8 @@ function setupCreateForm(canManage) {
     });
 
     document.querySelector('.btn-add-route')?.addEventListener('click', addRouteInput);
+    const natInfo = document.querySelector('#modal-new-instance [data-bs-toggle="tooltip"]');
+    if (natInfo) new bootstrap.Tooltip(natInfo);
     document.getElementById('btn-create-instance')?.addEventListener('click', () => createInstance(canManage));
 }
 
@@ -434,7 +445,8 @@ async function createInstance(canManage) {
 
         await apiPost(`${MODULE_API}/instances`, {
             name, port, subnet, tunnel_mode: tunnelMode,
-            dns_servers: dnsServers, default_allowed_ips: defaultAllowedIps, routes
+            dns_servers: dnsServers, default_allowed_ips: defaultAllowedIps, routes,
+            nat_lan: document.getElementById('new-instance-nat-lan').checked
         });
         showToast(t('wireguard.instanceCreated'), 'success');
         bootstrap.Modal.getInstance(document.getElementById('modal-new-instance'))?.hide();

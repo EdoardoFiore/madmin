@@ -7,7 +7,7 @@
  *  2. Port Forwarding   — nat/PREROUTING DNAT rules.
  * Outbound NAT is owned by the policies, in their order. nat/POSTROUTING
  * rules are Advanced-only overrides: here only a line says they exist.
- * No raw iptables lines anywhere in this view (preview is Advanced-only).
+ * No raw nft lines anywhere in this view (preview is Advanced-only).
  */
 import { apiGet, apiPost, apiPatch, apiPut, apiDelete } from '../../api.js';
 import { showToast, confirmDialog, actionBadge, emptyState, escapeHtml, formatBytes, formatDate } from '../../utils.js';
@@ -70,7 +70,7 @@ async function reload() {
 
 /** GET /firewall/counters — durable per-rule hit/traffic totals (see backend
  * models.RuleCounter). Never blocks the row render above: kernel counters are
- * ephemeral, iptables-save is a real subprocess call, and rules must appear
+ * ephemeral, reading them is a call to madmind, and rules must appear
  * instantly regardless of how long that takes. */
 async function loadCounters() {
     try {
@@ -208,7 +208,7 @@ function advancedNatNotice() {
 
 /** Read-only block for the engine-generated FORWARD companions (a port
  * forward's ACCEPT toward the translated destination, plus the LAN-side
- * hairpin ACCEPT). build_ruleset appends these AFTER every user policy and
+ * hairpin ACCEPT). The ruleset (ir.py) appends these AFTER every user policy and
  * before the implicit deny, so a user DROP placed above can kill a port
  * forward. They are rendered in that exact position, and a companion a policy
  * always blocks carries the shadow badge (its port forward the "blocked by #n"

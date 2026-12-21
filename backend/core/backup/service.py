@@ -8,27 +8,25 @@ Handles:
 - Scheduled export via APScheduler
 
 Replaces the old pg_dump approach with declarative JSON export.
-Only irrecoverable files (PKI, certs, keys) are included — everything else
-is regenerated from DB by post_restore hooks.
+Only the certificates and keys of the modules are included as files
+(module_files) — everything else is regenerated from DB by post_restore hooks.
 """
 import os
 import re
-import glob
 import json
 import uuid
 import shutil
 import asyncio
+import inspect
 import tarfile
-import fnmatch
-from . import remote
+from . import module_files, remote
 import logging
 import importlib.util
-import subprocess
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any, Tuple
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, text, delete, update
 
@@ -39,6 +37,8 @@ from .archive_crypto import (
     PLAIN_SUFFIX, ENCRYPTED_SUFFIX,
 )
 from core import secrets as data_secrets
+from core.madmind.client import MadmindError
+from core.timeutil import as_utc, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +100,7 @@ def _reserve_export_name() -> Tuple[str, str]:
         return name, path
 
 
-async def export_config(session: AsyncSession) -> str:
+async def export_config(session: AsyncSession, passphrase: Optional[str] = None) -> str:
     """
     Export full configuration as a portable tar.gz archive.
     
@@ -110,8 +110,12 @@ async def export_config(session: AsyncSession) -> str:
     - core/firewall.json (machine firewall rules)  
     - core/settings.json (SystemSettings + SMTP + Backup)
     - modules/{id}/data.json (module DB data)
-    - modules/{id}/files/ (irrecoverable filesystem files)
+    - modules/{id}/files.json (its certificates and keys, the private ones sealed)
     
+    passphrase: encrypts the archive with this instead of the configured
+    backup passphrase (manager backups use the per-instance passphrase agreed at
+    enrollment).
+
     Returns path to created archive.
     """
     export_name, export_path = _reserve_export_name()
@@ -151,6 +155,10 @@ async def export_config(session: AsyncSession) -> str:
             f"Exported {len(address_data['objects'])} address objects, "
             f"{len(address_data['groups'])} groups"
         )
+
+        # Configuration versions (history, with each state document)
+        from core.versions.service import export_history
+        _write_json(os.path.join(core_dir, "config_versions.json"), await export_history(session))
         
         # Settings
         settings_data = await _export_settings(session)
@@ -181,14 +189,24 @@ async def export_config(session: AsyncSession) -> str:
                 total_rows = sum(len(rows) for rows in table_data.values())
                 logger.info(f"Exported {total_rows} rows from {len(tables)} tables for {module_id}")
             
-            # Copy irrecoverable files
-            irrecoverable = config_export.get("irrecoverable_files", [])
-            if irrecoverable:
-                files_dir = os.path.join(module_export_dir, "files")
-                os.makedirs(files_dir, exist_ok=True)
-                _copy_irrecoverable_files(irrecoverable, files_dir)
-                logger.info(f"Copied irrecoverable files for {module_id}")
+            # Certificates and keys outside the database, read by madmind
+            if config_export.get("files"):
+                try:
+                    count = await module_files.export(module_id, module_export_dir)
+                    logger.info(f"Exported {count} files of {module_id}")
+                except MadmindError as e:
+                    logger.error(f"Config export: files of {module_id} not included: {e}")
         
+        # madmind's key of the sealed VPN secrets: only inside an encrypted
+        # archive, so that a restore on another instance can seal them again
+        passphrase = passphrase or await _archive_passphrase(session)
+        if passphrase:
+            from core import vault
+            try:
+                _write_json(os.path.join(core_dir, "madmind_secrets.json"), await vault.export_key())
+            except vault.VaultError as e:
+                logger.warning(f"Config export: madmind key not included ({e}): VPN secrets restore only here")
+
         # --- Create archive ---
         archive_name = f"{export_name}.tar.gz"
         archive_path = os.path.join(BACKUP_DIR, archive_name)
@@ -196,7 +214,6 @@ async def export_config(session: AsyncSession) -> str:
             tar.add(export_path, arcname=export_name)
         os.chmod(archive_path, 0o600)
 
-        passphrase = await _archive_passphrase(session)
         if passphrase:
             encrypted_path = archive_path[:-len(PLAIN_SUFFIX)] + ENCRYPTED_SUFFIX
             await asyncio.to_thread(encrypt_file, archive_path, encrypted_path, passphrase)
@@ -365,13 +382,54 @@ def _safe_tar_members(tar: tarfile.TarFile, restore_path: str):
         yield member
 
 
-async def import_config(session: AsyncSession, archive_path: str, passphrase: Optional[str] = None) -> dict:
-    """Restore an archive, decrypting it first when it is encrypted (see _import_plain_archive)."""
+async def _refuse_plaintext_downgrade(session: AsyncSession, archive_path: str) -> None:
+    """
+    Refuse an unencrypted archive when encryption is in force, so a forged plain
+    archive cannot be restored in place of an authenticated one (audit lead 10).
+    An encrypted archive is authenticated (Fernet); a plain gzip is not, so a
+    plain file is accepted ONLY when this instance has no passphrase configured
+    AND the file is not named .enc. The passphrase gates the integrity.
+    """
+    try:
+        fmt = archive_format(archive_path)
+    except UnknownArchiveFormat:
+        return  # handled later by _readable_archive
+    if fmt != "plain":
+        return
+    name = os.path.basename(archive_path)
+    if name.endswith(ENCRYPTED_SUFFIX):
+        raise WrongPassphrase(
+            "L'archivio è nominato cifrato (.enc) ma è in chiaro: rifiutato."
+        )
+    if await _archive_passphrase(session) is not None:
+        raise PassphraseRequired(
+            "La cifratura dei backup è attiva: un archivio in chiaro non è accettato."
+        )
+
+
+async def import_config(session: AsyncSession, archive_path: str, passphrase: Optional[str] = None,
+                        allow_unencrypted: bool = False) -> dict:
+    """Restore an archive, decrypting it first when it is encrypted (see _import_plain_archive).
+
+    allow_unencrypted lets a caller accept a plain archive on purpose (e.g. an
+    explicitly confirmed foreign archive); by default a plain archive is refused
+    when encryption is configured or the name ends in .enc."""
     if not os.path.exists(archive_path):
         return {"success": False, "errors": ["File non trovato"]}
+    from core.events import service as events
     try:
+        if not allow_unencrypted:
+            await _refuse_plaintext_downgrade(session, archive_path)
         with _readable_archive(archive_path, passphrase) as plain_path:
-            return await _import_plain_archive(session, plain_path)
+            result = await _import_plain_archive(session, plain_path)
+        name = os.path.basename(archive_path)
+        if result.get("success"):
+            events.user("backup.restored", f"configuration restored from {name}", obj=name, level="warning",
+                        data={"warnings": len(result.get("warnings") or [])})
+        else:
+            events.user("backup.restore_failed", f"restore from {name} failed", obj=name, level="error",
+                        data={"errors": "; ".join(map(str, result.get("errors") or []))})
+        return result
     except (PassphraseRequired, WrongPassphrase, UnknownArchiveFormat) as e:
         err = _archive_error(e)
         return {"success": False, "errors": [err["error"]], "passphrase_required": err["passphrase_required"]}
@@ -470,7 +528,7 @@ async def _import_plain_archive(session: AsyncSession, archive_path: str) -> dic
         # 2b. Firewall rules
         firewall_file = os.path.join(core_path, "firewall.json")
         if os.path.exists(firewall_file):
-            count, fw_warnings = await _import_firewall_rules(session, firewall_file)
+            count, fw_warnings = await _import_firewall_rules(session, firewall_file, source_version)
             result["firewall_rules_imported"] = count
             result["warnings"].extend(fw_warnings)
             logger.info(f"Imported {count} firewall rules")
@@ -484,7 +542,26 @@ async def _import_plain_archive(session: AsyncSession, archive_path: str) -> dic
             result["settings_restored"] = True
             logger.info("Imported settings")
 
+        # Configuration versions: the archive's history (fresh instance only),
+        # then the restored state as a version of its own
+        from core.versions import service as versions
+        versions_file = os.path.join(core_path, "config_versions.json")
+        if os.path.exists(versions_file):
+            try:
+                with open(versions_file) as f:
+                    history = json.load(f)
+                async with session.begin_nested():
+                    imported, v_warnings = await versions.import_history(session, history)
+                result["warnings"].extend(v_warnings)
+                logger.info(f"Imported {imported} configuration versions")
+            except Exception as e:
+                logger.error(f"Configuration versions not imported: {e}", exc_info=True)
+                result["warnings"].append("Storico versioni di configurazione non importato")
+
         await session.commit()
+        await versions.record_quietly(
+            session, "restore", message=f"Ripristino da archivio MADMIN {source_version}"
+        )
 
         # Restore nginx public download block AFTER commit.
         # _get_vpn_ports_in_use may query tables from modules not yet installed; if it
@@ -512,6 +589,8 @@ async def _import_plain_archive(session: AsyncSession, archive_path: str) -> dic
         from core.modules.loader import module_loader
         
         modules_path = os.path.join(root_path, "modules")
+        # madmind's key of the archive's sealed secrets (encrypted archives only)
+        secrets_key = _read_secrets_key(os.path.join(core_path, "madmind_secrets.json"))
         for module_id in config_manifest.get("active_modules", []):
             module_dir = os.path.join(modules_path, module_id)
             if not os.path.isdir(module_dir):
@@ -539,7 +618,8 @@ async def _import_plain_archive(session: AsyncSession, archive_path: str) -> dic
                 data_file = os.path.join(module_dir, "data.json")
                 if os.path.exists(data_file):
                     rows, skipped = await _import_module_tables(
-                        session, data_file, config_export.get("tables", [])
+                        session, data_file, config_export.get("tables", []),
+                        secrets_key=secrets_key, warnings=result["warnings"],
                     )
                     mod_result["tables_imported"] = rows
                     for table_name in skipped:
@@ -547,19 +627,12 @@ async def _import_plain_archive(session: AsyncSession, archive_path: str) -> dic
                             f"Modulo '{module_id}': tabella '{table_name}' non prevista dal modulo, ignorata"
                         )
 
-                # Restore irrecoverable files — constrained to the paths the module
-                # itself declares in its manifest (config_export.irrecoverable_files).
-                # A tampered/cross-instance archive cannot write anywhere else.
-                files_dir = os.path.join(module_dir, "files")
-                if os.path.isdir(files_dir):
-                    skipped_files = _restore_irrecoverable_files(
-                        files_dir, config_export.get("irrecoverable_files", [])
-                    )
-                    mod_result["files_restored"] = True
-                    for dest in skipped_files:
-                        result["warnings"].append(
-                            f"Modulo '{module_id}': file '{dest}' fuori dai percorsi del modulo, ignorato"
-                        )
+                # Its certificates and keys: named files, checked by madmind
+                files_dir = os.path.join(module_dir, "files")      # archives before 2.37.0
+                if config_export.get("files"):
+                    count, file_warnings = await module_files.restore(module_id, module_dir, secrets_key)
+                    mod_result["files_restored"] = count > 0
+                    result["warnings"].extend(f"Modulo '{module_id}': {w}" for w in file_warnings)
 
                 await session.commit()
 
@@ -568,7 +641,9 @@ async def _import_plain_archive(session: AsyncSession, archive_path: str) -> dic
                     post_restore = config_export.get("post_restore")
                     if post_restore:
                         module_path = Path(settings.modules_dir) / module_id
-                        await _execute_restore_hook(post_restore, module_path, session)
+                        await _execute_restore_hook(
+                            post_restore, module_path, session,
+                            files_dir if os.path.isdir(files_dir) else None)
                 
                 result["modules_imported"].append(mod_result)
                 logger.info(f"Imported module: {module_id}")
@@ -606,8 +681,9 @@ async def _import_plain_archive(session: AsyncSession, archive_path: str) -> dic
 
 def _schedule_restart():
     """Schedule MADMIN service restart after a short delay (allows HTTP response to complete)."""
-    from core.system.service import SystemService
-    SystemService.restart_madmin(3)
+    from core.concurrency import spawn_background
+    from core.services import service as services
+    spawn_background(services.restart_madmin(3), "madmin-restart")
 
 
 # ============== SCHEDULED BACKUP (uses export_config) ==============
@@ -638,9 +714,8 @@ def backup_due(settings, now: datetime) -> bool:
     if settings.last_run_time is None:
         # Never ran: only today's slot, not a catch-up the moment backups are enabled
         return now - slot < timedelta(minutes=5)
-    # last_run_time is naive UTC; the schedule is in local time
-    slot_utc = slot.astimezone(timezone.utc).replace(tzinfo=None)
-    return settings.last_run_time < slot_utc
+    # last_run_time is UTC (naive in rows from 1.x); the schedule is in local time
+    return as_utc(settings.last_run_time) < slot.astimezone(timezone.utc)
 
 
 async def run_backup(session: AsyncSession, upload: bool = True, retention_days: int = 30) -> dict:
@@ -898,7 +973,9 @@ async def _export_users(session: AsyncSession) -> List[dict]:
     """Export all users with their permissions."""
     from core.auth.models import User, UserPermission
     
-    result = await session.execute(select(User))
+    # Temporary manager support accounts are bound to a live manager session: a
+    # restore must never bring one back
+    result = await session.execute(select(User).where(User.is_manager_support == False))  # noqa: E712
     users = result.scalars().all()
     
     users_data = []
@@ -1015,6 +1092,9 @@ async def _export_firewall_rules(session: AsyncSession) -> List[dict]:
             "enabled": r.enabled,
             "policy_nat": r.policy_nat,
             "hairpin": r.hairpin,
+            "log_blocked": r.log_blocked,
+            "log_traffic": r.log_traffic,
+            "log_traffic_until": r.log_traffic_until.isoformat() if r.log_traffic_until else None,
             "source_refs": refs_by.get((r.id, "source"), []),
             "destination_refs": refs_by.get((r.id, "destination"), []),
         }
@@ -1128,32 +1208,6 @@ async def _export_module_tables(session: AsyncSession, tables: List[str]) -> dic
     return result
 
 
-def _copy_irrecoverable_files(patterns: List[str], dest_dir: str):
-    """Copy irrecoverable files matching glob patterns to dest directory."""
-    for pattern in patterns:
-        matched_paths = glob.glob(pattern)
-        if not matched_paths:
-            logger.info(f"No files matched pattern: {pattern}")
-            continue
-        
-        for src_path in matched_paths:
-            if not os.path.exists(src_path):
-                continue
-            
-            # Preserve full path structure under dest
-            # e.g., /etc/openvpn/server/inst1/pki → dest/etc/openvpn/server/inst1/pki
-            rel_path = src_path.lstrip("/")
-            dest_path = os.path.join(dest_dir, rel_path)
-            
-            if os.path.isdir(src_path):
-                shutil.copytree(src_path, dest_path, dirs_exist_ok=True)
-            else:
-                os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-                shutil.copy2(src_path, dest_path)
-            
-            logger.info(f"Copied irrecoverable: {src_path}")
-
-
 # --- Import helpers ---
 
 
@@ -1197,7 +1251,7 @@ def _parse_dt(value):
     if not value:
         return None
     try:
-        return datetime.fromisoformat(value)
+        return as_utc(datetime.fromisoformat(value))
     except (TypeError, ValueError):
         return None
 
@@ -1280,7 +1334,8 @@ async def _import_users(session: AsyncSession, users_file: str) -> int:
     return count
 
 
-async def _import_address_catalog(session: AsyncSession, addresses_file: str) -> dict:
+async def _import_address_catalog(session: AsyncSession, addresses_file: Optional[str] = None,
+                                  data: Optional[dict] = None) -> dict:
     """Import address objects and groups, replacing the existing catalog.
 
     Must run BEFORE _import_firewall_rules so rule references resolve by name.
@@ -1296,8 +1351,9 @@ async def _import_address_catalog(session: AsyncSession, addresses_file: str) ->
     )
     from core.firewall.router import _unique_ref_key, _validate_object_value
 
-    with open(addresses_file) as f:
-        data = json.load(f)
+    if data is None:
+        with open(addresses_file) as f:
+            data = json.load(f)
 
     warnings: List[str] = []
 
@@ -1385,13 +1441,15 @@ async def _export_nat_pools(session: AsyncSession) -> List[dict]:
              "description": p.description} for p in rows]
 
 
-async def _import_nat_pools(session: AsyncSession, pools_file: str) -> List[str]:
+async def _import_nat_pools(session: AsyncSession, pools_file: Optional[str] = None,
+                           data: Optional[list] = None) -> List[str]:
     """Replace the IP pools with the archive's. Invalid entries are skipped with a warning."""
     from core.firewall import natpool
     from core.firewall.models import NatPool, NatPoolCreate, MachineFirewallRule
 
-    with open(pools_file) as f:
-        data = json.load(f)
+    if data is None:
+        with open(pools_file) as f:
+            data = json.load(f)
     warnings: List[str] = []
     await session.execute(update(MachineFirewallRule).values(nat_pool_id=None))
     await session.execute(delete(NatPool))
@@ -1412,7 +1470,8 @@ async def _import_nat_pools(session: AsyncSession, pools_file: str) -> List[str]
     return warnings
 
 
-async def _import_forward_sections(session: AsyncSession, sections_file: str) -> None:
+async def _import_forward_sections(session: AsyncSession, sections_file: Optional[str] = None,
+                                   data: Optional[list] = None) -> None:
     """
     Replace the group order with the archive's. Archives without it (older
     versions) leave the table empty: the next apply seeds it from the order of
@@ -1421,10 +1480,11 @@ async def _import_forward_sections(session: AsyncSession, sections_file: str) ->
     """
     from core.firewall.models import ForwardSection
     await session.execute(delete(ForwardSection))
-    if not os.path.exists(sections_file):
-        return
-    with open(sections_file) as f:
-        data = json.load(f)
+    if data is None:
+        if not sections_file or not os.path.exists(sections_file):
+            return
+        with open(sections_file) as f:
+            data = json.load(f)
     seen = set()
     for item in data if isinstance(data, list) else []:
         key = (str(item.get("in_interface") or ""), str(item.get("out_interface") or ""))
@@ -1435,7 +1495,8 @@ async def _import_forward_sections(session: AsyncSession, sections_file: str) ->
     await session.flush()
 
 
-async def _import_firewall_rules(session: AsyncSession, firewall_file: str) -> tuple:
+async def _import_firewall_rules(session: AsyncSession, firewall_file: Optional[str] = None,
+                                 source_version: str = "", data: Optional[list] = None) -> tuple:
     """Import firewall rules. Replaces all existing rules and their address refs.
 
     Resolves source_refs/destination_refs (by name) against the already-imported
@@ -1448,14 +1509,19 @@ async def _import_firewall_rules(session: AsyncSession, firewall_file: str) -> t
     )
     from core.firewall.router import _resolve_imported_refs, _IN_IFACE_VALID, _OUT_IFACE_VALID
 
-    with open(firewall_file) as f:
-        rules_data = json.load(f)
+    if data is None:
+        with open(firewall_file) as f:
+            rules_data = json.load(f)
+    else:
+        rules_data = data
 
     # Delete existing rules + their refs. RuleCounter holds a plain FK to
     # machine_firewall_rule with no DB-level cascade (models.RuleCounter), so it
     # must go first or the delete below raises ForeignKeyViolationError — the
     # counters exist on any real install as soon as traffic hits a rule. Same
-    # FK-safe order orchestrator.delete_all_rules() uses.
+    # FK-safe order orchestrator.delete_all_rules() uses, the rules locked first.
+    from core.firewall.orchestrator import firewall_orchestrator
+    await firewall_orchestrator.lock_rules(session)
     await session.execute(delete(FirewallRuleAddress))
     await session.execute(delete(RuleCounter))
     await session.execute(delete(MachineFirewallRule))
@@ -1469,7 +1535,7 @@ async def _import_firewall_rules(session: AsyncSession, firewall_file: str) -> t
     # resolved to to_destination_object_id below, after the address catalog import.
     exclude_fields = {
         "id", "created_at", "updated_at",
-        "source_refs", "destination_refs", "to_destination_object", "nat_pool", "nat_pool_id",
+        "source_refs", "destination_refs", "to_destination_object", "nat_pool", "nat_pool_id", "traffic_id",
     }
 
     for idx, rule_dict in enumerate(rules_data):
@@ -1494,6 +1560,16 @@ async def _import_firewall_rules(session: AsyncSession, firewall_file: str) -> t
                     f"non è valida nella catena {clean_data.get('chain')}."
                 )
                 clean_data[field] = None
+        # the traffic log end is a time (ISO in the archive); a bad one or one
+        # without the log is dropped, one already past is turned off by the
+        # traffic expiry loop within a minute
+        until = clean_data.pop("log_traffic_until", None)
+        if until and clean_data.get("log_traffic"):
+            try:
+                end = datetime.fromisoformat(str(until))
+                clean_data["log_traffic_until"] = end if end.tzinfo else end.replace(tzinfo=timezone.utc)
+            except ValueError:
+                pass
         rule = MachineFirewallRule(**clean_data)
 
         # Re-point an object-based DNAT target at the freshly imported object of
@@ -1539,6 +1615,16 @@ async def _import_firewall_rules(session: AsyncSession, firewall_file: str) -> t
                 session, rule_dict.get(f"{direction}_refs"),
                 warnings, f"Regola #{idx + 1} ({direction})",
             )
+            # Fail closed: a rule exported scoped by address objects has its
+            # literal source/destination nulled. If every ref is unresolved on
+            # this system, keeping the rule enabled would widen it to "any".
+            # Disable it (it stays visible) instead of silently opening it.
+            if rule_dict.get(f"{direction}_refs") and not resolved and not getattr(rule, direction, None):
+                rule.enabled = False
+                warnings.append(
+                    f"Regola #{idx + 1}: tutti i riferimenti di {direction} non risolti; "
+                    f"regola disattivata per non allargare la policy a 'any'."
+                )
             for i, ref in enumerate(resolved):
                 if ref.get("object_id"):
                     session.add(FirewallRuleAddress(
@@ -1550,6 +1636,15 @@ async def _import_firewall_rules(session: AsyncSession, firewall_file: str) -> t
                         group_id=uuid.UUID(ref["group_id"]), order=i))
         count += 1
 
+    # Archives from before 2.4.0 carry written addresses: they become objects
+    await session.flush()
+    from core.firewall.literals import convert_all
+    converted = await convert_all(session)
+    if converted:
+        warnings.append(
+            f"{converted} regole avevano sorgente/destinazione scritte: ora usano oggetti indirizzo."
+        )
+
     # Contiguous positions per chain, in the archive's order (file order breaks
     # ties): an archive can carry duplicate or sparse values, and every reorder
     # and evaluation-order query expects 0..n-1 without ties.
@@ -1558,6 +1653,10 @@ async def _import_firewall_rules(session: AsyncSession, firewall_file: str) -> t
         for i, (_, _, rule) in enumerate(items):
             rule.order = i
     await session.flush()
+
+    # Archives from before 2.7.0: retired chains, INPUT loopback / final DROP
+    from core.firewall.surface import before_surface, normalize
+    warnings.extend(await normalize(session, legacy_input=before_surface(source_version)))
 
     return count, warnings
 
@@ -1653,7 +1752,58 @@ async def _import_settings(session: AsyncSession, settings_file: str) -> Optiona
     return public_download_url
 
 
-async def _import_module_tables(session: AsyncSession, data_file: str, allowed_tables: List[str]):
+_SEALED_BLOB = re.compile(r"mms1\.[0-9a-f]{16}\.[a-z_]+\.[A-Za-z0-9_-]+")
+
+
+def _read_secrets_key(path: str) -> Optional[dict]:
+    """{key_id, key} of the instance that made the archive, or None."""
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    key_id, key = data.get("key_id"), data.get("key")
+    if not (isinstance(key_id, str) and re.fullmatch(r"[0-9a-f]{16}", key_id)
+            and isinstance(key, str) and 0 < len(key) <= 128):
+        return None
+    return {"key_id": key_id, "key": key}
+
+
+async def _reseal_secrets(tables_data: dict, secrets_key: Optional[dict]) -> Optional[int]:
+    """Sealed secrets of the rows (whole values or inside a text, such as an
+    OpenVPN profile) brought under the local madmind key: kept when already,
+    sealed again with the archive's key, emptied when neither opens them.
+    Returns how many were emptied; None when madmind did not answer (the rows
+    keep the blobs: a later restore can still read them)."""
+    from core import vault
+
+    blobs = sorted({b for rows in tables_data.values() for row in rows if isinstance(row, dict)
+                    for v in row.values() if isinstance(v, str) and "mms1." in v
+                    for b in _SEALED_BLOB.findall(v)})
+    if not blobs:
+        return 0
+    try:
+        new = await vault.reseal(secrets_key, blobs)
+    except vault.VaultError as e:
+        logger.error(f"Backup import: sealed secrets not checked by madmind: {e}")
+        return None
+    mapping = dict(zip(blobs, new))
+    for rows in tables_data.values():
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            for k, v in row.items():
+                if isinstance(v, str) and "mms1." in v:
+                    row[k] = _SEALED_BLOB.sub(lambda m: mapping.get(m.group(0)) or "", v)
+    return sum(1 for v in new if v is None)
+
+
+async def _import_module_tables(session: AsyncSession, data_file: str, allowed_tables: List[str],
+                                secrets_key: Optional[dict] = None, warnings: Optional[list] = None):
     """Import module DB tables from JSON. Uses raw SQL INSERT for schema flexibility.
 
     Handles foreign key ordering: deletes children first, inserts parents first.
@@ -1675,6 +1825,16 @@ async def _import_module_tables(session: AsyncSession, data_file: str, allowed_t
     for table_name in skipped:
         logger.warning(f"Backup import: tabella non prevista dal modulo ignorata: {table_name}")
     table_names = [t for t in tables_data if t in allowed_tables]
+
+    # VPN secrets sealed by another instance's madmind (2.26.0)
+    dropped = await _reseal_secrets({t: tables_data[t] for t in table_names}, secrets_key)
+    if warnings is not None:
+        if dropped is None:
+            warnings.append("madmind non raggiungibile: segreti VPN non verificati, le VPN interessate "
+                            "potrebbero non partire")
+        elif dropped:
+            warnings.append(f"{dropped} segreti VPN cifrati da un'altra istanza non ripristinabili (archivio "
+                            "senza passphrase): le VPN interessate vanno riconfigurate (chiavi, PSK, profili)")
     
     # Sort tables by FK dependencies using SQLAlchemy metadata reflection
     sorted_tables = await _get_sorted_tables(session, table_names)
@@ -1783,7 +1943,7 @@ def _model_default(table_name: str, column_name: str):
     declare theirs in Python (`Field(default=...)`). Without this, a column added
     after an old backup was taken is backfilled with a bare type default: an
     empty string where the model says "ACCEPT" or "trap", which then produces
-    silently broken iptables and swanctl directives instead of a visible error.
+    silently broken firewall rules and swanctl directives instead of a visible error.
 
     Callable defaults (uuid4, utcnow) are left to _default_for_type, which
     generates a fresh value of the right shape.
@@ -1816,7 +1976,7 @@ def _default_for_type(data_type: str):
     if dt in ("json", "jsonb"):
         return True, "{}"
     if dt.startswith("timestamp") or dt == "date":
-        return True, datetime.utcnow()
+        return True, utcnow()
     if dt == "uuid":
         return True, str(uuid.uuid4())
     return False, None
@@ -1849,7 +2009,8 @@ def _convert_value(v):
     if isinstance(v, str) and _DATETIME_RE.match(v):
         try:
             # Handle both "2026-03-01 14:52:36" and "2026-03-01T14:52:36" formats
-            return datetime.fromisoformat(v.replace(" ", "T"))
+            # Archives from 1.x carry naive UTC: timestamptz columns need it aware
+            return as_utc(datetime.fromisoformat(v.replace(" ", "T")))
         except (ValueError, TypeError):
             return v
     return v
@@ -1910,66 +2071,10 @@ async def _get_sorted_tables(session: AsyncSession, table_names: list) -> list:
     return sorted_list
 
 
-def _matches_restore_pattern(path: str, pattern: str) -> bool:
-    """
-    Whether `path` is, or lies under, a path matching `pattern`, compared
-    component by component so that '*' never crosses a '/'.
-
-    "/etc/swanctl/x509" admits /etc/swanctl/x509/peer.pem, not
-    /etc/swanctl/conf.d/x.conf; "/etc/openvpn/server/*/*.crt" admits
-    /etc/openvpn/server/office/ca.crt, not the server .conf next to it.
-    """
-    p_parts = PurePosixPath(pattern).parts
-    d_parts = PurePosixPath(path).parts
-    if len(d_parts) < len(p_parts):
-        return False
-    return all(fnmatch.fnmatchcase(d, p) for d, p in zip(d_parts, p_parts))
-
-
-def _restore_irrecoverable_files(files_dir: str, patterns: List[str]) -> List[str]:
-    """Restore irrecoverable files from backup to their original absolute paths.
-
-    Each destination is reconstructed from the archive layout and must match
-    one of the module's config_export.irrecoverable_files patterns (see
-    _matches_restore_pattern). Anything else is dropped: this is the boundary
-    that stops a tampered archive from writing root-owned system paths (a
-    swanctl.conf with an updown script, an OpenVPN .conf with `up`). The
-    directory above a pattern used to be accepted, which was wide enough for
-    exactly that.
-
-    Returns the destinations that were skipped.
-    """
-    patterns = [p for p in (patterns or []) if p and str(p).startswith("/")]
-    skipped: List[str] = []
-    if not patterns:
-        logger.warning(
-            "Backup: nessuna destinazione consentita per questo modulo; "
-            "ripristino file irrecuperabili saltato"
-        )
-        return skipped
-
-    for root, dirs, files in os.walk(files_dir):
-        for filename in files:
-            src = os.path.join(root, filename)
-            # Reconstruct original path
-            rel_path = os.path.relpath(src, files_dir)
-            dest = os.path.realpath(os.path.join("/", rel_path))
-
-            # realpath first, so '..' and symlinks already on disk cannot move
-            # the destination after the check
-            if not any(_matches_restore_pattern(dest, p) for p in patterns):
-                logger.warning(f"Backup: destinazione fuori perimetro ignorata: {dest}")
-                skipped.append(dest)
-                continue
-
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            shutil.copy2(src, dest)
-            logger.info(f"Restored irrecoverable file: {dest}")
-    return skipped
-
-
-async def _execute_restore_hook(hook_path: str, module_path: Path, session: AsyncSession):
-    """Execute a module's post_restore hook."""
+async def _execute_restore_hook(hook_path: str, module_path: Path, session: AsyncSession,
+                                files_dir: Optional[str] = None):
+    """Execute a module's post_restore hook. One that takes `files_dir` gets
+    the copies of files an archive from before 2.37.0 holds (or None)."""
     full_path = module_path / hook_path
     
     if not full_path.exists():
@@ -1983,7 +2088,10 @@ async def _execute_restore_hook(hook_path: str, module_path: Path, session: Asyn
             spec.loader.exec_module(hook_module)
             
             if hasattr(hook_module, "run"):
-                result = hook_module.run(session)
+                if "files_dir" in inspect.signature(hook_module.run).parameters:
+                    result = hook_module.run(session, files_dir=files_dir)
+                else:
+                    result = hook_module.run(session)
                 if asyncio.iscoroutine(result):
                     await result
                 logger.info(f"Executed post_restore hook: {full_path}")

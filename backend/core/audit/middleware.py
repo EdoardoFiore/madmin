@@ -43,6 +43,7 @@ SENSITIVE_KEY_PATTERNS = [
     "ta_key",
     "tls_auth",
     "cert_data",
+    "ticket",        # one-time manager support login ticket
 ]
 
 # Matched on the whole key: as substrings they would mask unrelated fields
@@ -90,6 +91,19 @@ def _sanitize_value(key: str, value) -> object:
             if pattern in key_lower:
                 return MASK_VALUE
     return value
+
+
+def _safe_validation_detail(detail: list) -> list:
+    """Strip the echoed input from a 422 validation-error list before it is
+    stored in the audit log. FastAPI's default handler puts the rejected value
+    in each entry's "input" (and sometimes "ctx"), so a PSK or passphrase that
+    failed a field_validator would otherwise be readable with logs.view. Keep
+    only type/loc/msg, none of which carry the submitted value."""
+    return [
+        {k: v for k, v in item.items() if k in ("type", "loc", "msg")}
+        if isinstance(item, dict) else item
+        for item in detail
+    ]
 
 
 def _sanitize_dict(d: dict) -> dict:
@@ -320,8 +334,7 @@ class AuditLogMiddleware(BaseHTTPMiddleware):
                         if isinstance(detail, str):
                             response_summary = detail[:500]
                         elif isinstance(detail, list):
-                            # Validation errors come as list
-                            response_summary = json.dumps(detail)[:500]
+                            response_summary = json.dumps(_safe_validation_detail(detail))[:500]
                         else:
                             response_summary = str(detail)[:500]
                     except (json.JSONDecodeError, UnicodeDecodeError):

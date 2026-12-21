@@ -1,10 +1,32 @@
+import asyncio
 import subprocess
 import logging
+import time
 import urllib.request
 import re
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+
+# Cache the detected public IP: get_public_ip() blocks (4 services x 3 s) and is
+# called from public, unauthenticated, unthrottled VPN download handlers in the
+# single-worker backend. Without this a magic-link holder could stall the panel.
+_PUBLIC_IP_TTL = 3600.0
+_public_ip_cache = {"ip": None, "at": 0.0}
+
+
+async def get_public_ip_cached() -> Optional[str]:
+    """Async, cached public-IP lookup: never blocks the event loop and never
+    hammers the external services. Safe to call from request handlers."""
+    now = time.monotonic()
+    cached = _public_ip_cache.get("ip")
+    if cached and now - _public_ip_cache.get("at", 0.0) < _PUBLIC_IP_TTL:
+        return cached
+    ip = await asyncio.to_thread(get_public_ip)
+    if ip:
+        _public_ip_cache["ip"] = ip
+        _public_ip_cache["at"] = now
+    return ip
 
 def get_public_ip() -> Optional[str]:
     """

@@ -9,6 +9,9 @@ import { isAuthenticated, redirectToLogin, getCurrentUser, clearToken, apiGet, a
 import { showToast, loadingSpinner, watchTablerComponents, escapeHtml, actionAttrs, registerActions } from './utils.js';
 import { init as i18nInit, t, getLang, detectLang, translateDOM, loadModuleTranslations } from './i18n.js';
 import { openProfileModal } from './profile.js';
+import { startCommitBanner } from './commit-banner.js';
+import { startRebootBanner } from './reboot-banner.js';
+import { startManagerBanner } from './manager-support.js';
 
 registerActions({ reloadPage: () => location.reload() });
 
@@ -91,6 +94,17 @@ async function init() {
 
     // Load menu
     await loadMenu();
+
+    // Firewall changes on trial: banner with countdown on every page
+    if (hasPermission('firewall.view')) {
+        startCommitBanner({ canManage: hasPermission('firewall.manage') });
+    }
+    // Reboot needed after the nightly security updates: banner on every page
+    startRebootBanner({ canManage: hasPermission('services.manage'), otp: !!currentUser?.totp_enabled });
+    // Support access for the manager: requests and the consent in force (customer's superusers)
+    if (currentUser?.is_superuser && !currentUser?.is_manager_support) {
+        startManagerBanner({ otp: !!currentUser?.totp_enabled });
+    }
 
     // Handle initial route
     handleRoute();
@@ -249,6 +263,12 @@ async function loadSystemSettings() {
         if (!response.ok) return;
 
         const settings = await response.json();
+
+        // Running version in the footer (from the backend, never hardcoded)
+        const versionEl = document.getElementById('version');
+        if (versionEl && typeof settings.version === 'string') {
+            versionEl.textContent = `v${settings.version}`;
+        }
 
         // Apply company name to browser title, sidebar, and mobile header
         if (settings.company_name) {
@@ -609,6 +629,7 @@ function buildRoutePermissions(menuData) {
 let navGuard = null;
 let lastRouteHash = window.location.hash;
 let restoringHash = false;
+let routeSeq = 0;
 
 export function setNavigationGuard(fn) { navGuard = fn; }
 export function clearNavigationGuard() { navGuard = null; }
@@ -660,12 +681,18 @@ async function handleRoute() {
     // Load view
     const contentEl = document.getElementById('app-content');
     if (!contentEl) return;
+    // Each route renders into an element of its own: a view still waiting for
+    // its data when the user moves on (the dashboard's widgets) then writes
+    // into a detached element instead of over the next page.
+    const seq = ++routeSeq;
+    const viewEl = document.createElement('div');
+    contentEl.replaceChildren(viewEl);
 
     // A hash typed by hand must not load a view the user cannot use. The backend
     // still enforces every call; this only avoids a page of cascading 403 toasts.
     const required = routePermissions[viewName];
     if (required && !hasPermission(required)) {
-        contentEl.innerHTML = `
+        viewEl.innerHTML = `
             <div class="card">
                 <div class="card-body text-center py-5">
                     <i class="ti ti-lock text-muted" style="font-size: 4rem;"></i>
@@ -678,7 +705,7 @@ async function handleRoute() {
         return;
     }
 
-    contentEl.innerHTML = loadingSpinner();
+    viewEl.innerHTML = loadingSpinner();
 
     try {
         let viewModule;
@@ -690,7 +717,7 @@ async function handleRoute() {
                 viewModule = await import(`/static/modules/${viewName}/views/main.js`);
             } catch (moduleError) {
                 // Not a core view and not a module - show 404
-                contentEl.innerHTML = `
+                viewEl.innerHTML = `
                     <div class="card">
                         <div class="card-body text-center py-5">
                             <i class="ti ti-error-404 text-muted" style="font-size: 4rem;"></i>
@@ -708,11 +735,13 @@ async function handleRoute() {
             viewModule = await viewLoader();
         }
 
-        await viewModule.render(contentEl, params);
+        if (seq !== routeSeq) return;
+        await viewModule.render(viewEl, params);
 
     } catch (error) {
+        if (seq !== routeSeq) return;
         console.error('Failed to load view:', error);
-        contentEl.innerHTML = `
+        viewEl.innerHTML = `
             <div class="card">
                 <div class="card-body text-center py-5">
                     <i class="ti ti-alert-circle text-danger" style="font-size: 4rem;"></i>

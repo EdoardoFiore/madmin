@@ -23,6 +23,7 @@ from .models import (
     NetworkSettingsResponse, PortChangeRequest, CertificateInfo
 )
 from .service import network_service
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,18 @@ async def update_system_settings(
     if update_data.get('wan_protection_enabled') is False:
         update_data.pop('wan_protection_enabled')
 
+    # When protection is turned on, record the WAN interface name now (the default
+    # route is still the real WAN). The lock then uses this stored name, so moving
+    # the default route to a LAN afterwards cannot unlock the WAN (audit lead 16).
+    if update_data.get('wan_protection_enabled') is True and not getattr(settings, 'wan_protection_interface', None):
+        try:
+            from core.network.utils import get_default_interface
+            wan = get_default_interface()
+        except Exception:
+            wan = None
+        if wan:
+            update_data.setdefault('wan_protection_interface', wan)
+
     nullable_fields = {'logo_url', 'favicon_url', 'support_url'}
     for key, value in update_data.items():
         # Convert empty strings to None for nullable fields only
@@ -109,7 +122,7 @@ async def update_system_settings(
             value = None
         setattr(settings, key, value)
     
-    settings.updated_at = datetime.utcnow()
+    settings.updated_at = utcnow()
     session.add(settings)
     await session.commit()
     await session.refresh(settings)
@@ -207,7 +220,7 @@ async def update_smtp_settings(
         elif value is not None:
             setattr(settings, key, value)
 
-    settings.updated_at = datetime.utcnow()
+    settings.updated_at = utcnow()
     session.add(settings)
     await session.commit()
     await session.refresh(settings)
@@ -359,7 +372,7 @@ async def update_backup_settings(
         if value is not None:
             setattr(settings, key, value)
 
-    settings.updated_at = datetime.utcnow()
+    settings.updated_at = utcnow()
     session.add(settings)
     await session.commit()
     await session.refresh(settings)
@@ -444,7 +457,7 @@ async def update_syslog_settings(
         if value is not None:
             setattr(settings, key, value)
 
-    settings.updated_at = datetime.utcnow()
+    settings.updated_at = utcnow()
     session.add(settings)
     await session.commit()
     await session.refresh(settings)
@@ -540,7 +553,7 @@ async def update_management_port(
     WARNING: This will disconnect the current session.
     """
     from core.firewall import mgmt_access
-    from core.firewall.iptables import IptablesError
+    from core.firewall.naming import FirewallError
     from core.firewall.orchestrator import firewall_orchestrator
 
     touches_firewall = bool(data.clone_rule_ids or data.create_rule or data.old_rules == "disable")
@@ -571,7 +584,7 @@ async def update_management_port(
         if created:
             await firewall_orchestrator.apply_rules(session)
         await session.commit()
-    except IptablesError as e:
+    except FirewallError as e:
         await session.rollback()
         raise HTTPException(status_code=400, detail=f"Regole firewall non applicate, porta invariata: {e}")
 
@@ -593,7 +606,7 @@ async def update_management_port(
         try:
             await firewall_orchestrator.apply_rules(session)
             await session.commit()
-        except IptablesError as e:
+        except FirewallError as e:
             await session.rollback()
             notes.append(f"Regole della porta precedente non modificate: {e}")
     return {"status": "success", "message": f"Port changed to {data.port}. Service reloaded.",
@@ -635,8 +648,9 @@ async def upload_ssl_certificate(
         if ca_file:
             ca_content = await ca_file.read()
 
-        info = await network_service.upload_custom_cert(cert_content, key_content, ca_content)
-        return info
+        return await network_service.upload_custom_cert(cert_content, key_content, ca_content)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"Error uploading SSL certificate: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Internal server error")

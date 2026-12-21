@@ -9,10 +9,12 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 import uuid
+from datetime import datetime
 
 from core.database import get_session
 from .models import User, TokenData
 from . import service
+from core.timeutil import utcnow
 
 # OAuth2 scheme for Bearer token authentication
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/token")
@@ -52,6 +54,8 @@ async def _resolve_user_from_payload(
         raise credentials_exception
     if not service.token_is_current(payload, user):
         raise credentials_exception
+    if user.expires_at is not None and user.expires_at <= utcnow():
+        raise credentials_exception
     if not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -86,7 +90,11 @@ async def get_current_user(
     if any(payload.get(flag) for flag in PENDING_FLAGS):
         raise credentials_exception
 
-    return await _resolve_user_from_payload(payload, session, credentials_exception)
+    user = await _resolve_user_from_payload(payload, session, credentials_exception)
+    # Author of the configuration versions this request records
+    from core.versions.service import current_actor
+    current_actor.set(user.username)
+    return user
 
 
 async def get_setup_user(

@@ -3,12 +3,11 @@ OpenVPN Module - API Router
 
 FastAPI endpoints for OpenVPN server management.
 """
-import asyncio
 import html
 import logging
 import io
 import re
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import HTMLResponse
@@ -33,16 +32,37 @@ from .models import (
     OvpnSiteToSiteUpdate,
     OvpnMagicToken, SendConfigRequest, PKIStatusRead, CertRenewRequest,
 )
-from core.validation import VpnInstanceValidators
+from core.validation import VpnInstanceValidators, iface_list
 import ipaddress
 import json
 from fastapi import UploadFile, File, Form, Query
-from .service import openvpn_service, OPENVPN_BASE_DIR, OPENVPN_CLIENT_DIR, OpenVPNService, get_public_ip
+from core.network.utils import get_public_ip, get_public_ip_cached
+from .service import openvpn_service
+from . import pki as ovpnpki
+from . import sync as ovpnsync
+from core import vault
 from core.network.service import NetworkService
-from core.fsutil import atomic_write
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+async def _apply(db: AsyncSession, instance_id: Optional[str] = None, up: Optional[str] = None,
+                 down: Optional[str] = None) -> Optional[dict]:
+    """Send the whole set to madmind after a change already committed: the
+    reply, or None when madmind did not take it (logged, the change stays in
+    the database and goes out with the next apply or at madmind's start)."""
+    try:
+        reply = await ovpnsync.apply(db, up=up, down=down)
+    except ovpnsync.OvpnSyncError as e:
+        logger.error(f"OpenVPN: set not applied ({instance_id or '*'}): {e}")
+        return None
+    if instance_id:
+        why = ovpnsync.failed(reply, instance_id)
+        if why:
+            logger.error(f"OpenVPN {instance_id}: {why}")
+    return reply
 
 # How long a config-sharing link stays valid. The link is not single-use (the
 # landing page is opened, then the .ovpn fetched, and a re-open must still
@@ -83,6 +103,7 @@ async def list_instances(
     """List all OpenVPN instances."""
     result = await db.execute(select(OvpnInstance))
     instances = result.scalars().all()
+    live = await ovpnsync.status()
     
     response = []
     for inst in instances:
@@ -95,7 +116,7 @@ async def list_instances(
         client_count = count_result.scalar() or 0
         
         # Check real status
-        is_running = openvpn_service.get_instance_status(inst.id)
+        is_running = ovpnsync.is_running(live, inst.id)
         
         response.append(OvpnInstanceRead(
             **inst.model_dump(exclude={"status", "clients", "groups"}),
@@ -115,7 +136,9 @@ async def create_instance(
     """Create new OpenVPN instance with PKI."""
     # Generate instance ID from name
     instance_id = re.sub(r'[^a-z0-9]', '', data.name.lower())[:20]
-    
+    if not instance_id:
+        raise HTTPException(400, "Il nome deve contenere almeno una lettera o cifra")
+
     # Check if exists
     existing = await db.execute(
         select(OvpnInstance).where(OvpnInstance.id == instance_id)
@@ -133,20 +156,6 @@ async def create_instance(
     # Generate interface name
     interface = f"tun{data.port % 100}"
     
-    # Initialize PKI
-    if not await asyncio.to_thread(openvpn_service.init_pki, instance_id):
-        raise HTTPException(500, "Failed to initialize PKI")
-    
-    # Build CA
-    ca_result = openvpn_service.build_ca(instance_id, f"{data.name} CA", data.cert_duration_days)
-    if not ca_result.get("success"):
-        raise HTTPException(500, f"Failed to build CA: {ca_result.get('error')}")
-    
-    # Generate server certificate
-    server_result = await asyncio.to_thread(openvpn_service.generate_server_cert, instance_id, data.cert_duration_days)
-    if not server_result.get("success"):
-        raise HTTPException(500, f"Failed to generate server cert: {server_result.get('error')}")
-    
     # Create instance record
     instance = OvpnInstance(
         id=instance_id,
@@ -161,21 +170,22 @@ async def create_instance(
         cipher=data.cipher,
         cert_duration_days=data.cert_duration_days,
         endpoint=data.endpoint,
-        ca_cert_expiry=ca_result.get("expiry"),
-        server_cert_expiry=server_result.get("expiry"),
+        nat_lan=data.nat_lan,
         status="stopped"
     )
+    # CA, server certificate, tls-crypt-v2 key and CRL made by madmind (2.27.0)
+    try:
+        await ovpnpki.create(instance, f"{data.name} CA", data.cert_duration_days)
+    except ovpnpki.PkiError as e:
+        raise HTTPException(503, f"PKI non creata da madmind: {e}")
+    try:
+        ovpnsync.server_spec(instance, [], await vault.key_id())
+    except (ValueError, TypeError, vault.VaultError) as e:
+        raise HTTPException(400, f"Configurazione non valida: {e}")
     db.add(instance)
-    
-    # Generate server config - write directly where systemd expects it
-    config = openvpn_service.create_server_config(instance)
-    config_path = OPENVPN_BASE_DIR / f"{instance_id}.conf"
-    atomic_write(config_path, config, mode=0o600)
-    
-    # Generate initial CRL
-    await asyncio.to_thread(openvpn_service.regenerate_crl, instance_id)
-    
     await db.commit()
+    # madmind writes the configuration (stopped until /start)
+    await _apply(db, instance_id)
     
     return OvpnInstanceRead(
         **instance.model_dump(exclude={"status", "clients", "groups"}),
@@ -204,7 +214,7 @@ async def get_instance(
     )
     client_count = count_result.scalar() or 0
     
-    is_running = openvpn_service.get_instance_status(instance_id)
+    is_running = ovpnsync.is_running(await ovpnsync.status(), instance_id)
     
     return OvpnInstanceRead(
         **instance.model_dump(exclude={"status", "clients", "groups"}),
@@ -217,6 +227,7 @@ class OvpnInstanceUpdate(VpnInstanceValidators):
     """Schema for updating instance settings."""
     name: Optional[str] = None
     endpoint: Optional[str] = None
+    nat_lan: Optional[bool] = None  # the firewall follows the commit
 
 
 @router.patch("/instances/{instance_id}")
@@ -226,7 +237,7 @@ async def update_instance(
     db: AsyncSession = Depends(get_session),
     _user: User = Depends(require_permission("openvpn.manage"))
 ):
-    """Update instance settings (name, endpoint)."""
+    """Update instance settings (name, endpoint, NAT towards the LANs)."""
     result = await db.execute(select(OvpnInstance).where(OvpnInstance.id == instance_id))
     instance = result.scalar_one_or_none()
     if not instance:
@@ -237,8 +248,12 @@ async def update_instance(
         instance.name = data.name
     if data.endpoint is not None:
         instance.endpoint = data.endpoint if data.endpoint else None
+    if data.nat_lan is not None:
+        if instance.direction != "server":
+            raise HTTPException(400, "NAT verso le LAN valido solo per istanze in modalità server")
+        instance.nat_lan = data.nat_lan
     
-    instance.updated_at = datetime.utcnow()
+    instance.updated_at = utcnow()
     await db.commit()
     
     return {"success": True, "message": "Instance updated"}
@@ -256,37 +271,10 @@ async def delete_instance(
     if not instance:
         raise HTTPException(404, "Instance not found")
     
-    import shutil
 
-    if instance.direction == "client":
-        # Stop the systemd client unit
-        await asyncio.to_thread(openvpn_service.stop_client_instance, instance_id)
-        # Remove client-mode firewall rules
-        openvpn_service.remove_instance_firewall_rules(
-            instance_id, instance.interface,
-            client_lan_interfaces=instance.client_lan_interfaces,
-        )
-        # Delete /etc/openvpn/client/{id}.conf
-        client_conf = OPENVPN_CLIENT_DIR / f"{instance_id}.conf"
-        if client_conf.exists():
-            client_conf.unlink()
-        # Delete /etc/openvpn/client/{id}/ credentials dir
-        client_dir = OPENVPN_CLIENT_DIR / instance_id
-        if client_dir.exists():
-            shutil.rmtree(client_dir)
-    else:
-        # Stop instance
-        await asyncio.to_thread(openvpn_service.stop_instance, instance_id)
-        # Remove group chains first (needs DB access)
-        await OpenVPNService.remove_all_group_chains(instance.id, db)
-        # Remove instance firewall rules
-        openvpn_service.remove_instance_firewall_rules(instance_id, instance.interface)
-        # Delete server config file
-        config_path = OPENVPN_BASE_DIR / f"{instance_id}.conf"
-        if config_path.exists():
-            config_path.unlink()
+    is_server = instance.direction != "client"
+    if is_server:
         # Delete magic tokens (no cascade configured on DB)
-        from .models import OvpnMagicToken, OvpnClient
         await db.execute(
             delete(OvpnMagicToken).where(
                 OvpnMagicToken.client_id.in_(
@@ -294,14 +282,20 @@ async def delete_instance(
                 )
             )
         )
-        # Delete instance directory (PKI, CCD, etc.)
-        instance_dir = openvpn_service.get_instance_dir(instance_id)
-        if instance_dir.exists():
-            shutil.rmtree(instance_dir)
 
     # Delete from database (cascades to clients, groups, etc.)
     await db.delete(instance)
     await db.commit()
+    # madmind stops the unit and removes the configuration (no longer in the
+    # set): a client's profile directory, a server's CCD directory
+    await _apply(db)
+    if is_server:
+        # madmind removed what it wrote; the directory may still hold the
+        # easy-rsa folder of an instance from before 2.27.0
+        try:
+            await ovpnpki.drop_files(instance_id, purge=True)
+        except ovpnpki.PkiError as e:
+            logger.warning(f"OpenVPN {instance_id}: directory not removed: {e}")
     logger.info(f"Deleted instance {instance_id} and all related files")
 
 
@@ -317,13 +311,20 @@ async def start_instance(
     if not instance:
         raise HTTPException(404, "Instance not found")
     
-    if await OpenVPNService.bring_instance_up(instance, db):
-        # Persist desired state so it is restored on app startup
-        instance.enabled = True
-        instance.status = "running"
-        await db.commit()
-        return {"status": "running"}
-    raise HTTPException(500, "Failed to start instance")
+    try:
+        reply = await ovpnsync.apply(db, up=instance.id)
+    except ovpnsync.OvpnSyncError as e:
+        raise HTTPException(500, f"Impossibile avviare istanza: {e}")
+    why = ovpnsync.failed(reply, instance.id)
+    if why:
+        # the unit did not start: the set as the database has it again
+        await _apply(db)
+        raise HTTPException(500, f"Impossibile avviare istanza: {why}")
+    # Desired state: madmind starts it again at boot, the firewall follows
+    instance.enabled = True
+    instance.status = "running"
+    await db.commit()
+    return {"status": "running"}
 
 
 @router.post("/instances/{instance_id}/stop")
@@ -338,13 +339,18 @@ async def stop_instance(
     if not instance:
         raise HTTPException(404, "Instance not found")
     
-    if await OpenVPNService.bring_instance_down(instance, db):
-        # Persist desired state: must stay DOWN across restarts
-        instance.enabled = False
-        instance.status = "stopped"
-        await db.commit()
-        return {"status": "stopped"}
-    raise HTTPException(500, "Failed to stop instance")
+    try:
+        reply = await ovpnsync.apply(db, down=instance.id)
+    except ovpnsync.OvpnSyncError as e:
+        raise HTTPException(500, f"Impossibile fermare istanza: {e}")
+    why = ovpnsync.failed(reply, instance.id)
+    if why and instance.id not in reply.get("skipped", {}):
+        raise HTTPException(500, f"Impossibile fermare istanza: {why}")
+    # Desired state: must stay DOWN across restarts
+    instance.enabled = False
+    instance.status = "stopped"
+    await db.commit()
+    return {"status": "stopped"}
 
 
 @router.patch("/instances/{instance_id}/routing")
@@ -371,30 +377,24 @@ async def update_instance_routing(
     instance.routes = data.routes
     if data.dns_servers is not None:  # Allow empty list to clear DNS
         instance.dns_servers = data.dns_servers
-    instance.updated_at = datetime.utcnow()
+    instance.updated_at = utcnow()
     
+    try:
+        ovpnsync.server_spec(instance, [], await vault.key_id())
+    except (ValueError, TypeError, vault.VaultError) as e:
+        await db.rollback()
+        raise HTTPException(400, f"Routing non valido: {e}")
     await db.commit()
     await db.refresh(instance)
     
-    # Regenerate config
-    config = openvpn_service.create_server_config(instance)
-    config_path = OPENVPN_BASE_DIR / f"{instance_id}.conf"
-    atomic_write(config_path, config)
-    
-    # Reapply firewall if running
-    if openvpn_service.get_instance_status(instance_id):
-        openvpn_service.apply_instance_firewall_rules(
-            instance_id, instance.port, instance.protocol,
-            instance.interface, instance.subnet,
-            instance.tunnel_mode, instance.routes,
-            instance.firewall_default_policy,
-            site_to_site=instance.site_to_site,
-            site_to_site_lans=instance.site_to_site_lans,
-        )
+    # madmind writes the configuration; a running server restarts on it
+    reply = await _apply(db, instance_id)
+    restarted = bool(reply) and instance_id in reply.get("restarted", [])
     
     return {
         "success": True,
-        "message": "Routing aggiornato. Le nuove rotte saranno attive alla prossima connessione dei client.",
+        "message": ("Routing aggiornato. Istanza riavviata: i client si riconnettono con le nuove rotte."
+                    if restarted else "Routing aggiornato."),
         "tunnel_mode": instance.tunnel_mode,
         "routes": instance.routes
     }
@@ -429,26 +429,14 @@ async def update_instance_site_to_site(
 
     instance.site_to_site = data.enabled
     instance.site_to_site_lans = validated_lans
-    instance.updated_at = datetime.utcnow()
+    instance.updated_at = utcnow()
 
     await db.commit()
     await db.refresh(instance)
 
-    # Regenerate server config so site-to-site LAN pushes reach connecting clients
-    config = openvpn_service.create_server_config(instance)
-    config_path = OPENVPN_BASE_DIR / f"{instance_id}.conf"
-    atomic_write(config_path, config)
-
-    # Reapply firewall if running so the new NAT-exempt / MASQUERADE branch takes effect
-    if openvpn_service.get_instance_status(instance_id):
-        openvpn_service.apply_instance_firewall_rules(
-            instance_id, instance.port, instance.protocol,
-            instance.interface, instance.subnet,
-            instance.tunnel_mode, instance.routes,
-            instance.firewall_default_policy,
-            site_to_site=instance.site_to_site,
-            site_to_site_lans=instance.site_to_site_lans,
-        )
+    # madmind writes the configuration (site-to-site LANs pushed to the
+    # clients); a running server restarts on it
+    await _apply(db, instance_id)
 
     return {
         "success": True,
@@ -506,6 +494,10 @@ async def import_client_instance(
             raise ValueError
     except Exception:
         raise HTTPException(400, "client_lan_interfaces deve essere un JSON array")
+    try:
+        lan_ifaces = iface_list(lan_ifaces, "client_lan_interfaces")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
     sanitized = re.sub(r'[^a-zA-Z0-9_-]', '_', name.lower())[:20]
     instance_id = f"cli_{sanitized}"
@@ -525,6 +517,14 @@ async def import_client_instance(
     if dup.scalar_one_or_none():
         raise HTTPException(400, f"Esiste già un'istanza client verso {upstream_endpoint}")
 
+    # The key blocks and the password are kept sealed by madmind (2.26.0)
+    from core import vault
+    try:
+        sealed_config = await ovpnsync.seal_profile(config_text)
+        sealed_password = await vault.seal("ovpn_password", auth_password) if auth_password else None
+    except (ValueError, vault.VaultError) as e:
+        raise HTTPException(400, f"Chiave o password del profilo non valida: {e}")
+
     instance = OvpnInstance(
         id=instance_id,
         name=name,
@@ -535,34 +535,30 @@ async def import_client_instance(
         direction="client",
         upstream_endpoint=upstream_endpoint,
         upstream_protocol=parsed.get("proto", "udp"),
-        imported_config=config_text,
+        imported_config=sealed_config,
         client_lan_interfaces=lan_ifaces,
         tunnel_mode=tunnel_mode,
         auth_user_pass_required=parsed["auth_user_pass_required"],
         auth_username=auth_username,
-        auth_password=auth_password,
+        auth_password=sealed_password,
         auto_restart=True,
         upstream_status="unknown",
+        # started now and again at boot
+        enabled=True,
     )
+    try:
+        ovpnsync.client_spec(instance, await vault.key_id())
+    except (ValueError, TypeError, vault.VaultError) as e:
+        raise HTTPException(400, f"Configurazione non valida: {e}")
     db.add(instance)
     await db.commit()
     await db.refresh(instance)
 
-    try:
-        openvpn_service.materialize_client_instance(instance, parsed)
-    except Exception as e:
-        await db.delete(instance)
-        await db.commit()
-        raise HTTPException(500, f"Errore scrittura file di configurazione: {e}")
-
-    started = await asyncio.to_thread(OpenVPNService.start_client_instance, instance.id)
-    if started:
-        OpenVPNService.apply_instance_firewall_rules(
-            instance.id, None, instance.protocol, instance.interface, None,
-            instance.tunnel_mode, instance.routes,
-            direction="client",
-            client_lan_interfaces=instance.client_lan_interfaces,
-        )
+    # madmind writes the profile files and starts openvpn-client@
+    reply = await _apply(db, instance.id)
+    started = reply is not None and not ovpnsync.failed(reply, instance.id)
+    instance.status = "running" if started else "stopped"
+    await db.commit()
 
     return {
         "id": instance.id,
@@ -588,18 +584,17 @@ async def get_upstream_status(
     if instance.direction != "client":
         raise HTTPException(400, "Endpoint disponibile solo per istanze client")
 
-    status = OpenVPNService.get_client_upstream_status(instance.id)
+    status = ovpnsync.upstream_status(await ovpnsync.status(), instance.id)
 
     # Persist state
     instance.upstream_status = status["state"].lower()
     if status["connected"]:
-        instance.upstream_last_handshake = datetime.utcnow()
+        instance.upstream_last_handshake = utcnow()
     await db.commit()
 
     return {
         "instance_id": instance_id,
         "upstream_endpoint": instance.upstream_endpoint,
-        "systemd_active": OpenVPNService.get_client_instance_status(instance.id),
         **status,
     }
 
@@ -619,26 +614,15 @@ async def reconnect_instance(
     if instance.direction != "client":
         raise HTTPException(400, "Endpoint disponibile solo per istanze client")
 
-    await asyncio.to_thread(OpenVPNService.stop_client_instance, instance.id)
-    OpenVPNService.remove_instance_firewall_rules(
-        instance.id, instance.interface, instance.client_lan_interfaces
-    )
-
-    # Re-materialize from stored config
-    if instance.imported_config:
-        parsed = openvpn_service.parse_imported_ovpn(instance.imported_config)
-        openvpn_service.materialize_client_instance(instance, parsed)
-
-    started = await asyncio.to_thread(OpenVPNService.start_client_instance, instance.id)
-    if started:
-        OpenVPNService.apply_instance_firewall_rules(
-            instance.id, None, instance.protocol, instance.interface, None,
-            instance.tunnel_mode, instance.routes,
-            direction="client",
-            client_lan_interfaces=instance.client_lan_interfaces,
-        )
+    # Stopped, then started again from the stored profile
+    await _apply(db, instance.id, down=instance.id)
+    reply = await _apply(db, instance.id, up=instance.id)
+    started = reply is not None and not ovpnsync.failed(reply, instance.id)
 
     instance.upstream_status = "unknown"
+    if started:
+        instance.enabled = True
+        instance.status = "running"
     await db.commit()
 
     return {"status": "running" if started else "stopped"}
@@ -692,25 +676,22 @@ async def renew_server_cert(
     
     days = data.duration_days if data and data.duration_days else instance.cert_duration_days
     
-    renew_result = await asyncio.to_thread(openvpn_service.renew_server_cert, instance_id, days)
-    if not renew_result.get("success"):
-        raise HTTPException(500, f"Failed to renew certificate: {renew_result.get('error')}")
-    
-    # Update instance
-    instance.server_cert_expiry = renew_result.get("expiry")
-    instance.updated_at = datetime.utcnow()
+    try:
+        await ovpnpki.renew_server(instance, days)
+    except ovpnpki.PkiError as e:
+        raise HTTPException(503, f"Failed to renew certificate: {e}")
+    instance.updated_at = utcnow()
+    new_expiry = instance.server_cert_expiry
     await db.commit()
-    
-    # Restart instance if running
-    was_running = openvpn_service.get_instance_status(instance_id)
-    if was_running:
-        await asyncio.to_thread(openvpn_service.stop_instance, instance_id)
-        await asyncio.to_thread(openvpn_service.start_instance, instance_id)
-    
+
+    # A new certificate: madmind writes it and restarts a running server
+    reply = await _apply(db, instance_id)
+    was_running = bool(reply) and instance_id in reply.get("restarted", [])
+
     return {
         "success": True,
         "message": "Server certificate renewed",
-        "new_expiry": renew_result.get("expiry"),
+        "new_expiry": new_expiry,
         "restarted": was_running
     }
 
@@ -736,7 +717,7 @@ async def list_clients(
     clients = result.scalars().all()
     
     # Get connected clients
-    connected = openvpn_service.get_connected_clients(instance_id)
+    connected = ovpnsync.connected_clients(await ovpnsync.status(), instance_id)
     connected_map = {c['common_name']: c for c in connected}
     
     response = []
@@ -798,11 +779,15 @@ async def create_client(
     # Allocate IP
     allocated_ip = await openvpn_service.allocate_client_ip(db, instance)
 
-    # Generate certificate
     days = data.cert_duration_days if data.cert_duration_days else instance.cert_duration_days
-    cert_result = await asyncio.to_thread(openvpn_service.generate_client_cert, instance_id, data.name, days)
-    if not cert_result.get("success"):
-        raise HTTPException(500, f"Failed to generate certificate: {cert_result.get('error')}")
+
+    # remote_lans becomes a forward ACCEPT ahead of the instance default policy,
+    # which only openvpn.manage may change. A .clients-only user must not widen
+    # the firewall through this API-only field (audit lead 8).
+    if data.remote_lans and not _user.has_permission("openvpn.manage"):
+        raise HTTPException(
+            403, "remote_lans ha effetto sul firewall: richiede il permesso openvpn.manage"
+        )
 
     # Validate remote_lans CIDRs
     remote_lans = []
@@ -813,43 +798,27 @@ async def create_client(
         except ValueError:
             raise HTTPException(400, f"Invalid CIDR in remote_lans: {cidr}")
 
-    # Create CCD file (ifconfig-push + iroute for each remote_lan)
-    openvpn_service.create_ccd_file(instance_id, data.name, allocated_ip, remote_lans)
-
     # Create client record
     client = OvpnClient(
         instance_id=instance_id,
         name=data.name,
         allocated_ip=allocated_ip,
-        cert_expiry=cert_result.get("expiry"),
-        cert_fingerprint=cert_result.get("fingerprint"),
         remote_lans=remote_lans,
     )
+    # Certificate and key made by madmind (the key kept sealed)
+    try:
+        await ovpnpki.issue_client(instance, client, days)
+    except ovpnpki.PkiError as e:
+        raise HTTPException(503, f"Failed to generate certificate: {e}")
     db.add(client)
     await db.commit()
     await db.refresh(client)
 
-    # Regenerate server config so global `route` directives include all client remote_lans
-    if remote_lans and instance.site_to_site:
-        all_clients_result = await db.execute(
-            select(OvpnClient).where(OvpnClient.instance_id == instance_id)
-        )
-        all_clients = all_clients_result.scalars().all()
-        aggregated_routes = list({
-            cidr
-            for c in all_clients
-            for cidr in (c.remote_lans or [])
-        })
-        config_text = openvpn_service.create_server_config(instance, remote_routes=aggregated_routes)
-        config_path = OPENVPN_BASE_DIR / instance_id / f"{instance_id}.conf"
-        if config_path.parent.exists():
-            atomic_write(config_path, config_text)
-            logger.info(f"Regenerated server config with remote routes: {aggregated_routes}")
+    # madmind writes the CCD file (address with the subnet's mask, an iroute
+    # per remote LAN); remote LANs also add a kernel route, so a running
+    # server restarts only then
+    await _apply(db, instance_id)
 
-    # Add FORWARD chain ACCEPT rules for remote_lans so split-tunnel doesn't drop their traffic
-    if remote_lans and openvpn_service.get_instance_status(instance_id):
-        OpenVPNService.apply_client_remote_lan_rules(instance_id, data.name, remote_lans)
-    
     # If group_id is provided, assign client to group
     if data.group_id:
         # Validate group exists and belongs to this instance
@@ -865,10 +834,6 @@ async def create_client(
             member = OvpnGroupMember(group_id=data.group_id, client_id=client.id)
             db.add(member)
             await db.commit()
-            
-            # Apply group firewall rules if instance is running
-            if openvpn_service.get_instance_status(instance_id):
-                await OpenVPNService.apply_group_firewall_rules(instance_id, db)
     
     return OvpnClientRead(
         id=client.id,
@@ -902,15 +867,13 @@ async def revoke_client(
     if not client:
         raise HTTPException(404, "Client not found")
     
-    # Revoke certificate
-    await asyncio.to_thread(openvpn_service.revoke_client_cert, instance_id, client_name)
-
-    # Delete CCD file
-    openvpn_service.delete_ccd_file(instance_id, client_name)
-
-    # Remove remote_lan ACCEPT rules from FORWARD chain
-    if client.remote_lans:
-        OpenVPNService.remove_client_remote_lan_rules(instance_id, client_name, client.remote_lans)
+    # Revoke certificate: a new CRL (madmind writes it, read at the next connection)
+    instance = (await db.execute(select(OvpnInstance).where(OvpnInstance.id == instance_id))).scalar_one_or_none()
+    if instance is not None and instance.ca_key:
+        try:
+            await ovpnpki.revoke_client(instance, client)
+        except ovpnpki.PkiError as e:
+            raise HTTPException(503, f"CRL non aggiornata da madmind: {e}")
 
     # Remove from any group memberships (revoked clients shouldn't have firewall rules)
     await db.execute(
@@ -919,11 +882,13 @@ async def revoke_client(
 
     # Mark as revoked
     client.revoked = True
-    client.revoked_at = datetime.utcnow()
+    client.revoked_at = utcnow()
     await db.commit()
-
-    # Reapply firewall rules (removes this client's jump rules)
-    await openvpn_service.apply_group_firewall_rules(instance_id, db)
+    # madmind removes the CCD file; the session still up is closed now (the
+    # CRL refuses the reconnection)
+    await _apply(db, instance_id)
+    if await ovpnsync.kill(instance_id, client_name):
+        logger.info(f"OpenVPN {instance_id}: revoked client {client_name} disconnected")
 
 
 @router.delete("/instances/{instance_id}/clients/{client_name}/permanent", status_code=204)
@@ -987,25 +952,24 @@ async def restore_client(
     if not client.revoked:
         raise HTTPException(400, "Client is not revoked")
     
-    # Generate new certificate (this will create a new cert with same name)
-    cert_result = await asyncio.to_thread(openvpn_service.generate_client_cert, instance_id, client_name, instance.cert_duration_days)
-    if not cert_result.get("success"):
-        raise HTTPException(500, f"Failed to generate new certificate: {cert_result.get('error')}")
-    
-    # Recreate CCD file for static IP
-    openvpn_service.create_ccd_file(instance_id, client_name, client.allocated_ip)
-    
+    # A new certificate (the old serial stays in the CRL)
+    try:
+        await ovpnpki.issue_client(instance, client, instance.cert_duration_days)
+    except ovpnpki.PkiError as e:
+        raise HTTPException(503, f"Failed to generate new certificate: {e}")
+    new_expiry = client.cert_expiry
+
     # Update client record
     client.revoked = False
     client.revoked_at = None
-    client.cert_expiry = cert_result.get("expiry")
-    client.cert_fingerprint = cert_result.get("fingerprint")
     await db.commit()
+    # madmind writes its CCD file again (static IP, remote LANs)
+    await _apply(db, instance_id)
     
     return {
         "success": True,
         "message": "Client restored with new certificate",
-        "new_expiry": cert_result.get("expiry"),
+        "new_expiry": new_expiry,
         "note": "Client must download the new configuration"
     }
 
@@ -1037,9 +1001,9 @@ async def get_client_config(
         raise HTTPException(404, "Client not found or revoked")
     
     # Determine endpoint
-    endpoint = instance.endpoint or get_public_ip() or "YOUR_SERVER_IP"
+    endpoint = instance.endpoint or await get_public_ip_cached() or "YOUR_SERVER_IP"
     
-    config = openvpn_service.generate_client_config(instance, client, endpoint)
+    config = await _client_profile(instance, client, endpoint)
     
     return Response(
         content=config,
@@ -1087,14 +1051,14 @@ async def get_client_qr(
     # every view of this QR used to mint a token that stayed valid for days.
     await db.execute(delete(OvpnMagicToken).where(
         (OvpnMagicToken.client_id == client.id)
-        | (OvpnMagicToken.expires_at < datetime.utcnow())  # opportunistic purge
+        | (OvpnMagicToken.expires_at < utcnow())  # opportunistic purge
     ))
 
     token = secrets.token_urlsafe(32)
     magic = OvpnMagicToken(
         token=token,
         client_id=client.id,
-        expires_at=datetime.utcnow() + timedelta(hours=MAGIC_TOKEN_TTL_HOURS)
+        expires_at=utcnow() + timedelta(hours=MAGIC_TOKEN_TTL_HOURS)
     )
     db.add(magic)
     await db.commit()
@@ -1144,21 +1108,24 @@ async def renew_client_cert(
     
     days = data.duration_days if data and data.duration_days else instance.cert_duration_days
     
-    renew_result = await asyncio.to_thread(openvpn_service.renew_client_cert, instance_id, client_name, days)
-    if not renew_result.get("success"):
-        raise HTTPException(500, f"Failed to renew certificate: {renew_result.get('error')}")
-    
+    # The old certificate revoked (new CRL), a new one made by madmind
+    try:
+        await ovpnpki.revoke(instance, client.cert_serial)
+        await ovpnpki.issue_client(instance, client, days)
+    except ovpnpki.PkiError as e:
+        raise HTTPException(503, f"Failed to renew certificate: {e}")
+    new_expiry = client.cert_expiry
+
     # Update client
-    client.cert_expiry = renew_result.get("expiry")
-    client.cert_fingerprint = renew_result.get("fingerprint")
     client.revoked = False
     client.revoked_at = None
     await db.commit()
-    
+    await _apply(db, instance_id)
+
     return {
         "success": True,
         "message": "Client certificate renewed",
-        "new_expiry": renew_result.get("expiry"),
+        "new_expiry": new_expiry,
         "note": "Client must re-download configuration"
     }
 
@@ -1214,11 +1181,11 @@ async def send_client_config_email(
     # every re-send left another live token behind.
     await db.execute(delete(OvpnMagicToken).where(
         (OvpnMagicToken.client_id == client.id)
-        | (OvpnMagicToken.expires_at < datetime.utcnow())  # opportunistic purge
+        | (OvpnMagicToken.expires_at < utcnow())  # opportunistic purge
     ))
 
     token = secrets.token_urlsafe(32)
-    expires_at = datetime.utcnow() + timedelta(hours=MAGIC_TOKEN_TTL_HOURS)
+    expires_at = utcnow() + timedelta(hours=MAGIC_TOKEN_TTL_HOURS)
 
     magic_token = OvpnMagicToken(
         token=token,
@@ -1279,6 +1246,16 @@ async def send_client_config_email(
     return {"success": True, "message": f"Email inviata a {data.email}"}
 
 
+async def _client_profile(instance: OvpnInstance, client: OvpnClient, endpoint: str) -> str:
+    """The client's .ovpn, composed by madmind with its sealed key."""
+    try:
+        return await openvpn_service.generate_client_config(instance, client, endpoint)
+    except ovpnpki.PkiError as e:
+        logger.error(f"OpenVPN profile of {client.name!r}: {e}")
+        raise HTTPException(503, "Profilo non disponibile: certificato del client non leggibile (ripristino senza "
+                                 "passphrase o creato prima della 2.27?). Rinnovare il certificato del client.")
+
+
 async def _validate_token(token: str, db: AsyncSession):
     """
     Validate magic token and return (magic_token, client, instance, error) tuple.
@@ -1292,7 +1269,7 @@ async def _validate_token(token: str, db: AsyncSession):
     if not magic_token:
         return None, None, None, ("Link non valido", "Questo link di download non esiste o è stato rimosso.")
     
-    if magic_token.expires_at < datetime.utcnow():
+    if magic_token.expires_at < utcnow():
         return None, None, None, ("Link scaduto", "Questo link di download è scaduto. Richiedi un nuovo link all'amministratore.")
     
     result = await db.execute(select(OvpnClient).where(OvpnClient.id == magic_token.client_id))
@@ -1308,7 +1285,7 @@ async def _validate_token(token: str, db: AsyncSession):
     if not instance:
         return None, None, None, ("Istanza non trovata", "L'istanza VPN associata non esiste più.")
     
-    grace = datetime.utcnow() + timedelta(minutes=MAGIC_TOKEN_GRACE_MINUTES)
+    grace = utcnow() + timedelta(minutes=MAGIC_TOKEN_GRACE_MINUTES)
     if magic_token.expires_at > grace:
         magic_token.expires_at = grace
         db.add(magic_token)
@@ -1377,8 +1354,8 @@ async def download_config_file(
         return HTMLResponse(content=html_content, status_code=410)
     
     # Generate config
-    endpoint = instance.endpoint or get_public_ip() or "YOUR_SERVER_IP"
-    config = openvpn_service.generate_client_config(instance, client, endpoint)
+    endpoint = instance.endpoint or await get_public_ip_cached() or "YOUR_SERVER_IP"
+    config = await _client_profile(instance, client, endpoint)
     
     return Response(
         content=config,
@@ -1451,7 +1428,7 @@ async def create_group(
     group_id = f"{instance_id}_{sanitized_name}"
     
     # No truncation guard needed: chain names carry a hash of the full name
-    # (iptables.hashed_chain_name), so two groups sharing a prefix stay distinct.
+    # (naming.hashed_chain_name), so two groups sharing a prefix stay distinct.
 
     # Get next order value for this instance
     max_order_result = await db.execute(
@@ -1488,12 +1465,6 @@ async def delete_group(
     if not group:
         raise HTTPException(404, "Group not found")
     
-    # IMPORTANT: Remove firewall rules BEFORE deleting from DB
-    # so we still have member info to remove jump rules
-    # Use sanitized name from group.id (same as creation) to ensure chain name matches
-    sanitized_group_name = group.id.replace(instance_id + '_', '')
-    await openvpn_service.remove_group_firewall_rules(instance_id, group_id, sanitized_group_name, db)
-    
     await db.delete(group)
     await db.commit()
 
@@ -1511,7 +1482,7 @@ async def reorder_groups(
     db: AsyncSession = Depends(get_session),
     _user: User = Depends(require_permission("openvpn.groups"))
 ):
-    """Update group order for an instance. Lower order = higher priority in iptables."""
+    """Update group order for an instance. Lower order = evaluated first."""
     for item in orders:
         result = await db.execute(
             select(OvpnGroup).where(
@@ -1522,10 +1493,6 @@ async def reorder_groups(
         if group:
             group.order = item.order
     await db.commit()
-    
-    # Re-apply firewall rules to reflect new order
-    await OpenVPNService.apply_group_firewall_rules(instance_id, db)
-    
     return {"status": "ok"}
 
 
@@ -1590,10 +1557,6 @@ async def add_member(
     member = OvpnGroupMember(group_id=group_id, client_id=uuid_mod.UUID(client_id))
     db.add(member)
     await db.commit()
-    
-    # Apply firewall rules for this instance
-    await openvpn_service.apply_group_firewall_rules(instance_id, db)
-    
     return {"success": True}
 
 
@@ -1620,9 +1583,6 @@ async def remove_member(
     
     await db.delete(member)
     await db.commit()
-    
-    # Reapply firewall rules
-    await openvpn_service.apply_group_firewall_rules(instance_id, db)
 
 
 # =========================================================================
@@ -1677,10 +1637,6 @@ async def create_rule(
     db.add(rule)
     await db.commit()
     await db.refresh(rule)
-    
-    # Apply firewall rules
-    await openvpn_service.apply_group_firewall_rules(instance_id, db)
-    
     return OvpnGroupRuleRead(**rule.model_dump())
 
 
@@ -1709,10 +1665,6 @@ async def update_rule(
     
     await db.commit()
     await db.refresh(rule)
-    
-    # Apply firewall rules
-    await openvpn_service.apply_group_firewall_rules(instance_id, db)
-    
     return OvpnGroupRuleRead(**rule.model_dump())
 
 
@@ -1736,9 +1688,6 @@ async def delete_rule(
     
     await db.delete(rule)
     await db.commit()
-    
-    # Reapply firewall rules
-    await openvpn_service.apply_group_firewall_rules(instance_id, db)
 
 
 @router.put("/instances/{instance_id}/groups/{group_id}/rules/order")
@@ -1759,10 +1708,6 @@ async def reorder_rules(
             rule.order = order_update.order
     
     await db.commit()
-    
-    # Reapply firewall rules with new order
-    await openvpn_service.apply_group_firewall_rules(instance_id, db)
-    
     return {"success": True}
 
 
@@ -1788,8 +1733,4 @@ async def update_firewall_policy(
     
     instance.firewall_default_policy = data.policy
     await db.commit()
-    
-    # Reapply firewall rules with new policy
-    await openvpn_service.apply_group_firewall_rules(instance_id, db)
-    
     return {"success": True, "policy": data.policy}

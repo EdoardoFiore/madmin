@@ -103,8 +103,11 @@ export async function openHostForm({ host = null, onSaved, perms = {} }) {
                         <div class="tab-pane fade" id="rphf-advanced">
                             <div class="mb-3">
                                 <label class="form-label">${t('reverseproxy.customNginxConfig')}</label>
+                                ${host?.custom_suspended ? `<div class="alert alert-warning py-2">
+                                    ${t('reverseproxy.customSuspended')}: ${escapeHtml(host.custom_suspended)}</div>` : ''}
                                 <textarea class="form-control font-monospace" id="rphf-custom" rows="10"
                                     placeholder="${t('reverseproxy.customNginxPlaceholder')}">${escapeHtml(host?.custom_nginx_config || '')}</textarea>
+                                <small class="form-hint">${t('reverseproxy.customNginxHint')}</small>
                             </div>
                         </div>
                     </div>

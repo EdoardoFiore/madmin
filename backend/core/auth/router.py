@@ -6,7 +6,7 @@ API endpoints for authentication and user management.
 import json
 import asyncio
 from typing import List, Optional, Dict
-from datetime import timedelta
+from datetime import datetime, timedelta
 import uuid
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Request
@@ -41,6 +41,8 @@ from .dependencies import (
     oauth2_scheme
 )
 from .rate_limiter import login_rate_limiter, user_key
+from core.events import service as events
+from core.timeutil import utcnow
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 settings = get_settings()
@@ -86,6 +88,7 @@ def _user_response(user: User) -> UserResponse:
         is_active=user.is_active,
         is_superuser=user.is_superuser,
         is_protected=user.is_protected,
+        is_manager_support=bool(getattr(user, "is_manager_support", False)),
         totp_enabled=user.totp_enabled,
         totp_enforced=user.totp_enforced,
         totp_locked=user.totp_locked,
@@ -201,12 +204,61 @@ def _assert_self_edit_allowed(user: User, data: UserUpdate) -> None:
         )
 
 
+def _refuse_manager_support(actor: User) -> None:
+    """
+    A manager support account (hidden, expiring superuser) must never manage
+    users. It is gated this way on /api/manager, but /api/auth/users treated it
+    as an ordinary superuser, so it could mint a permanent superuser (or
+    re-credential an existing one), log in with it and grant itself standing
+    support consent, turning a consent-bounded session into permanent root.
+    """
+    if getattr(actor, "is_manager_support", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Non disponibile agli account di assistenza del manager",
+        )
+
+
+def _reauth_key(user: User) -> str:
+    """Per-user rate-limit key, shared with require_reauth so the self-service
+    /me oracles and the reauth path count failures together."""
+    return f"reauth:{str(user.id)[:50]}"
+
+
+async def _resolve_pending_user(session, payload: dict, *, require_pwd_change: bool = False) -> User:
+    """
+    Resolve the account a temporary (pending) token refers to, bound to the
+    signed `user_id`, not the mutable username `sub`. If the original account
+    was deleted and a new one took its username within the token's 15-minute
+    life, the old token must not act on the new account.
+    """
+    raw_id = payload.get("user_id")
+    try:
+        user = await service.get_user_by_id(session, uuid.UUID(str(raw_id))) if raw_id else None
+    except (ValueError, TypeError):
+        user = None
+    if (not user or user.username != payload.get("sub") or not user.is_active
+            or not service.token_is_current(payload, user)):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User not found or inactive",
+        )
+    if require_pwd_change and not service.password_change_required(user):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="No password change is pending for this account",
+        )
+    return user
+
+
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 async def logout(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session)
 ):
     """End every session of the current user (all browsers and devices)."""
+    from core.events import service as events
+    events.user("auth.logout", f"{current_user.username} logged out", actor=current_user.username)
     service.revoke_sessions(current_user)
     session.add(current_user)
     await session.commit()
@@ -222,15 +274,15 @@ async def init_first_user(
     Crea il primo utente superuser. Funziona solo se non esistono ancora utenti.
     Chiamato dallo script di installazione — non richiede autenticazione.
 
-    Accepted only from a direct loopback call: the installer talks to
-    127.0.0.1:8000, while anything through nginx carries X-Real-IP (and, with
-    uvicorn's --proxy-headers, the real client address). Without this, anyone
-    on the network could claim an instance in the window between nginx
+    Accepted only from a direct call on MADMIN's socket, which the installer
+    makes as root (no client address, see serve.py), or from the loopback in
+    development; anything through nginx carries X-Real-IP. Without this,
+    anyone on the network could claim an instance in the window between nginx
     starting and the installer creating the account.
     """
-    peer = request.client.host if request.client else ""
     via_proxy = "x-real-ip" in request.headers or "x-forwarded-for" in request.headers
-    if peer not in ("127.0.0.1", "::1") or via_proxy:
+    direct = request.client is None or request.client.host in ("127.0.0.1", "::1")
+    if via_proxy or not direct:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed")
 
     ok, msg = service.validate_username(data.username)
@@ -276,6 +328,10 @@ async def login(
 
     # Inactive: same error, so the account status is not revealed
     if not user or not user.is_active:
+        from core.events import service as events
+        events.user("auth.login_failed", f"login refused for {form_data.username[:100]}", level="warning",
+                    actor=form_data.username[:100], client_ip=client_ip,
+                    data={"reason": "inactive" if user else "credentials"})
         await login_rate_limiter.record_failure(session, *limit_keys)
         # Committed here: the exception below makes get_session roll back,
         # which used to discard every recorded failure
@@ -315,7 +371,7 @@ async def login(
         return {"access_token": temp_token, "token_type": "password_change_required"}
 
     # Update last login
-    await service.update_last_login(session, user)
+    await service.update_last_login(session, user, client_ip)
     await session.commit()
 
     # Create token
@@ -324,6 +380,51 @@ async def login(
         expires_delta=timedelta(minutes=settings.access_token_expire_minutes)
     )
 
+    return Token(access_token=access_token)
+
+
+class ManagerTicketRequest(BaseModel):
+    ticket: str
+
+
+@router.post("/token/manager-ticket", response_model=Token)
+async def manager_ticket_login(
+    request: Request,
+    body: ManagerTicketRequest,
+    session: AsyncSession = Depends(get_session)
+):
+    """
+    Session for a manager support account, from the one-time ticket the manager
+    operator received (core/manager/support.py). The only way such an account can
+    log in; the token never outlives the support session.
+    """
+    from core.manager.support import redeem_ticket
+
+    client_ip = get_client_ip(request)
+    login_rate_limiter.begin_attempt(client_ip)
+
+    user_id = redeem_ticket(body.ticket)
+    user = await service.get_user_by_id(session, user_id) if user_id else None
+    now = utcnow()
+    if (not user or not user.is_manager_support or not user.is_active
+            or user.expires_at is None or user.expires_at <= now):
+        await login_rate_limiter.record_failure(session, client_ip)
+        await session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Ticket non valido o scaduto",
+        )
+    await login_rate_limiter.record_success(session, client_ip)
+    await service.update_last_login(session, user, client_ip, how="manager_ticket")
+    await session.commit()
+
+    access_token = service.create_access_token(
+        data={"sub": user.username, "user_id": str(user.id), "via": "manager"},
+        expires_delta=min(
+            user.expires_at - now,
+            timedelta(minutes=settings.access_token_expire_minutes),
+        ),
+    )
     return Token(access_token=access_token)
 
 
@@ -353,8 +454,9 @@ async def verify_2fa_login(
             detail="Invalid or expired 2FA token"
         )
 
-    user = await service.get_user_by_username(session, payload.get("sub"))
-    if not user or not service.token_is_current(payload, user):
+    try:
+        user = await _resolve_pending_user(session, payload)
+    except HTTPException:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired 2FA token"
@@ -380,8 +482,13 @@ async def verify_2fa_login(
             attempts = _2fa_attempts.get(user_id_str, 0) + 1
             _2fa_attempts[user_id_str] = attempts
 
+            from core.events import service as events
+            events.user("auth.2fa_failed", f"wrong 2FA code for {user.username}", level="warning",
+                        actor=user.username, client_ip=client_ip, data={"attempts": attempts})
             if attempts >= _2FA_MAX_ATTEMPTS:
                 # Lock the user's 2FA — superuser must reset it
+                events.user("auth.2fa_locked", f"2FA of {user.username} locked after {attempts} wrong codes",
+                            level="error", actor=user.username, client_ip=client_ip)
                 user.totp_locked = True
                 session.add(user)
                 # Also revoke the temporary token and every session
@@ -419,7 +526,7 @@ async def verify_2fa_login(
         return {"access_token": temp_token, "token_type": "password_change_required"}
 
     # Update last login
-    await service.update_last_login(session, user)
+    await service.update_last_login(session, user, client_ip, how="2fa")
     await session.commit()
 
     # Create final access token
@@ -449,12 +556,7 @@ async def complete_password_change(
             detail="Invalid or expired password-change token"
         )
 
-    user = await service.get_user_by_username(session, payload.get("sub"))
-    if not user or not user.is_active or not service.token_is_current(payload, user):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User not found or inactive"
-        )
+    user = await _resolve_pending_user(session, payload, require_pwd_change=True)
 
     ok, msg = service.validate_password_strength(data.new_password)
     if not ok:
@@ -502,11 +604,12 @@ async def complete_2fa_setup(
             detail="Invalid or expired 2FA setup token"
         )
 
-    user = await service.get_user_by_username(session, payload.get("sub"))
-    if not user or not user.is_active or not service.token_is_current(payload, user):
+    try:
+        user = await _resolve_pending_user(session, payload)
+    except HTTPException:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User not found or inactive"
+            detail="Invalid or expired 2FA setup token"
         )
 
     if user.totp_enabled:
@@ -610,6 +713,7 @@ async def create_user(
     session: AsyncSession = Depends(get_session)
 ):
     """Create a new user (requires users.manage permission)."""
+    _refuse_manager_support(current_user)
     # Prevent non-superusers from creating superusers (mirrors the PATCH guard)
     if user_data.is_superuser and not current_user.is_superuser:
         raise HTTPException(
@@ -622,6 +726,7 @@ async def create_user(
     try:
         user = await service.create_user(session, user_data)
         await session.commit()
+        events.user("users.created", f"user {user.username} created", obj=user.username)
         # Re-fetch to get eagerly-loaded permissions (commit expires all relationships)
         user = await service.get_user_by_username(session, user.username)
         return _user_response(user)
@@ -651,6 +756,7 @@ async def update_user(
     session: AsyncSession = Depends(get_session)
 ):
     """Update a user (requires users.manage permission)."""
+    _refuse_manager_support(current_user)
     user = await service.get_user_by_username(session, username)
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
@@ -685,6 +791,8 @@ async def update_user(
         if user_data.is_active is False or user_data.password is not None:
             service.revoke_sessions(updated_user)
         await session.commit()
+        changed = sorted(user_data.model_dump(exclude_unset=True).keys())
+        events.user("users.updated", f"user {username} changed", obj=username, data={"fields": ",".join(changed)})
 
         # Re-fetch to get eagerly-loaded permissions (commit expires all relationships)
         updated_user = await service.get_user_by_username(session, username)
@@ -700,6 +808,7 @@ async def delete_user(
     session: AsyncSession = Depends(get_session)
 ):
     """Delete a user (requires users.manage permission)."""
+    _refuse_manager_support(current_user)
     user = await service.get_user_by_username(session, username)
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
@@ -723,6 +832,7 @@ async def delete_user(
 
     await service.delete_user(session, user.id)
     await session.commit()
+    events.user("users.deleted", f"user {username} deleted", obj=username, level="warning")
 
 
 # --- Permission Management ---
@@ -755,6 +865,7 @@ async def disable_user_2fa(
     Administrator endpoint to disable and reset 2FA for a specific user.
     Useful for resetting 2FA if a user lost their device or was locked out.
     """
+    _refuse_manager_support(current_user)
     user = await service.get_user_by_username(session, username)
     if not user:
         raise HTTPException(
@@ -789,6 +900,7 @@ async def disable_user_2fa(
     service.revoke_sessions(user)
 
     await session.commit()
+    events.user("auth.2fa_reset", f"2FA of {username} reset", obj=username, level="warning")
 
 
 @router.put("/users/{username}/permissions", response_model=UserResponse)
@@ -799,6 +911,7 @@ async def set_user_permissions(
     session: AsyncSession = Depends(get_session)
 ):
     """Set permissions for a user (replaces existing permissions)."""
+    _refuse_manager_support(current_user)
     user = await service.get_user_by_username(session, username)
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
@@ -840,6 +953,8 @@ async def set_user_permissions(
     try:
         await service.set_user_permissions(session, user.id, permission_slugs)
         await session.commit()
+        events.user("users.permissions_changed", f"permissions of {username} changed", obj=username,
+                    data={"permissions": ",".join(sorted(permission_slugs))[:300]})
         # Re-fetch to get eagerly-loaded permissions (commit expires all relationships)
         updated_user = await service.get_user_by_username(session, username)
         return _user_response(updated_user)
@@ -857,12 +972,20 @@ async def change_own_password(
 ):
     """
     Change own password (requires current password verification).
+
+    The current-password check is rate limited per user (shared with
+    require_reauth): a stolen session must not be a free password oracle.
     """
-    if not service.verify_password(data.current_password, current_user.hashed_password):
+    key = _reauth_key(current_user)
+    login_rate_limiter.begin_attempt(key)
+    if not await asyncio.to_thread(service.verify_password, data.current_password, current_user.hashed_password):
+        await login_rate_limiter.record_failure(session, key)
+        await session.commit()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Current password is incorrect"
         )
+    await login_rate_limiter.record_success(session, key)
 
     ok, msg = service.validate_password_strength(data.new_password)
     if not ok:
@@ -874,6 +997,8 @@ async def change_own_password(
     service.revoke_sessions(current_user)
 
     await session.commit()
+    events.user("auth.password_changed", f"{current_user.username} changed their password",
+                obj=current_user.username)
 
     return {"message": "Password updated successfully. Please log in again."}
 
@@ -968,6 +1093,7 @@ async def enable_2fa(
     current_user.totp_enabled = True
     session.add(current_user)
     await session.commit()
+    events.user("auth.2fa_enabled", f"{current_user.username} enabled 2FA", obj=current_user.username)
 
     return {"message": "2FA activated successfully"}
 
@@ -995,11 +1121,16 @@ async def disable_2fa(
             detail="2FA has been enforced by the administrator and cannot be disabled"
         )
 
-    if not service.verify_password(data.password, current_user.hashed_password):
+    key = _reauth_key(current_user)
+    login_rate_limiter.begin_attempt(key)
+    if not await asyncio.to_thread(service.verify_password, data.password, current_user.hashed_password):
+        await login_rate_limiter.record_failure(session, key)
+        await session.commit()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Incorrect password"
         )
+    await login_rate_limiter.record_success(session, key)
 
     current_user.totp_secret = None
     current_user.totp_enabled = False
@@ -1008,6 +1139,8 @@ async def disable_2fa(
     current_user.backup_codes = None
     session.add(current_user)
     await session.commit()
+    events.user("auth.2fa_disabled", f"{current_user.username} disabled 2FA", obj=current_user.username,
+                level="warning")
 
     return {"message": "2FA disabled"}
 
@@ -1028,12 +1161,17 @@ async def regenerate_backup_codes(
             detail="2FA is not active"
         )
 
+    key = _reauth_key(current_user)
+    login_rate_limiter.begin_attempt(key)
     plain_secret = service.decrypt_totp_secret(current_user.totp_secret)
     if not check_totp(current_user, plain_secret, data.code):
+        await login_rate_limiter.record_failure(session, key)
+        await session.commit()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid code"
         )
+    await login_rate_limiter.record_success(session, key)
 
     backup_codes_plain = generate_backup_codes()
     current_user.backup_codes = json.dumps(hash_backup_codes(backup_codes_plain))

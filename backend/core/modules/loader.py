@@ -68,6 +68,14 @@ class ModuleLoader:
         self.loaded_modules: Dict[str, Dict[str, Any]] = {}
         self.modules_dir = Path(settings.modules_dir)
     
+    @staticmethod
+    async def _license_missing(manifest: ModuleManifest) -> bool:
+        """True if the module needs a manager license that is not valid now."""
+        if manifest.license is None:
+            return False
+        from core.manager.licenses import is_licensed
+        return not await asyncio.to_thread(is_licensed, manifest.license.feature)
+
     def _parse_manifest(self, manifest_path: Path) -> Optional[ModuleManifest]:
         """Parse and validate a module's manifest.json."""
         try:
@@ -325,8 +333,8 @@ class ModuleLoader:
         Execute a module lifecycle hook script.
         Hook files are Python scripts with a 'run()' async function.
 
-        Hooks come in two flavours: 'run()' (post_install/on_disable — no DB
-        access) and 'run(session)' (on_startup — desired-state reconciliation).
+        Hooks come in two flavours: 'run()' (post_install — no DB access) and
+        'run(session)' (on_startup, post_restore, on_disable when it declares it).
         When the hook's run() declares parameters and a session is provided, the
         session is passed through; otherwise run() is called with no arguments.
 
@@ -356,9 +364,9 @@ class ModuleLoader:
             if hasattr(hook_module, "run"):
                 run_fn = hook_module.run
                 # Pass the session only to hooks that declare a parameter for it
-                # (on_startup); no-arg hooks (post_install/on_disable) call run().
+                # (on_startup, on_disable); no-arg hooks call run().
                 args = (session,) if session is not None and len(inspect.signature(run_fn).parameters) >= 1 else ()
-                # Sync hooks run subprocesses (systemctl, iptables, sysctl) and
+                # Sync hooks run subprocesses (systemctl, sysctl) and
                 # sleeps: off the event loop, so activation doesn't freeze the API
                 if inspect.iscoroutinefunction(run_fn):
                     await run_fn(*args)
@@ -475,6 +483,19 @@ class ModuleLoader:
             if not db_module:
                 logger.info(f"Skipping non-active module: {module_id}")
                 continue
+
+            # Schema steps of this release for the module's existing tables (a
+            # failure stops the startup: an update is then rolled back)
+            from core import migrations
+            from core.database import engine
+            await migrations.run_module(engine, module_id, self.modules_dir / module_id)
+
+            # License expired or revoked: not loaded, but left active (its data
+            # stays; deactivating would drop the tables)
+            manifest = self._parse_manifest(self.modules_dir / module_id / "manifest.json")
+            if manifest and await self._license_missing(manifest):
+                logger.warning(f"Skipping module without a valid license: {module_id}")
+                continue
             
             if await self.load_module(app, session, module_id):
                 loaded_count += 1
@@ -576,6 +597,46 @@ class ModuleLoader:
                 logger.error(f"service_ports hook for {module_id} failed: {e}", exc_info=True)
         return collected
 
+    async def collect_firewall_ir(self, session: AsyncSession) -> Dict[str, dict]:
+        """
+        The firewall part of every active module, as typed IR: {module_id:
+        {"chains": {name: [rules]}}}, from the manifest's 'firewall_ir_hook'.
+        Active modules are read from the database rather than from
+        loaded_modules, so the ruleset is the same in the web process, at
+        boot and in a preview. A failing hook leaves its module out (logged),
+        never the others.
+        """
+        result = await session.execute(
+            select(InstalledModule).where(InstalledModule.enabled == True)  # noqa: E712
+        )
+        out: Dict[str, dict] = {}
+        for db_module in sorted(result.scalars().all(), key=lambda m: m.id):
+            module_id = db_module.id
+            if not MODULE_ID_RE.match(module_id):
+                continue
+            module_path = self.modules_dir / module_id
+            manifest = self._parse_manifest(module_path / "manifest.json")
+            hook_rel = getattr(manifest, "firewall_ir_hook", None) if manifest else None
+            if not hook_rel:
+                continue
+            hook_file = (module_path / hook_rel).resolve()
+            if module_path.resolve() not in hook_file.parents or not hook_file.is_file():
+                logger.error(f"firewall_ir_hook of {module_id} not found: {hook_rel}")
+                continue
+            try:
+                spec = importlib.util.spec_from_file_location(f"firewall_ir_{module_id}", hook_file)
+                if spec is None or spec.loader is None:
+                    continue
+                hook_module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(hook_module)
+                fragment = await hook_module.run(session)
+                if not isinstance(fragment, dict) or not isinstance(fragment.get("chains"), dict):
+                    raise ValueError("the hook must return {'chains': {name: [rules]}}")
+                out[module_id] = fragment
+            except Exception as e:
+                logger.error(f"firewall_ir hook of {module_id} failed: {e}", exc_info=True)
+        return out
+
     def get_icon_path(self, module_id: str) -> Optional[Path]:
         """
         Resolve the bundled icon file of a module, active or not.
@@ -670,6 +731,8 @@ class ModuleLoader:
         manifest = self._parse_manifest(manifest_path)
         if not manifest:
             return {"success": False, "error": f"Manifest del modulo '{module_id}' non valido o corrotto"}
+        if await self._license_missing(manifest):
+            return {"success": False, "error": f"Il modulo '{module_id}' richiede una licenza valida"}
         
         try:
             # Check if already active
@@ -717,6 +780,11 @@ class ModuleLoader:
             await self.register_module_chains(session, module_id, manifest)
             
             await session.commit()
+
+            # The initial migrations created the current tables
+            from core import migrations
+            from core.database import engine
+            await migrations.mark_module_current(engine, module_id, module_path)
             
             logger.info(f"Activated module: {module_id} v{manifest.version}")
             return {
@@ -794,34 +862,25 @@ class ModuleLoader:
             manifest = self._parse_manifest(manifest_path)
             if manifest and manifest.install_hooks.on_disable:
                 logger.info(f"Running on_disable hook for {module_id}")
+                # The session lets the hook read its own rows (still there:
+                # tables are dropped below) and remove only what they name
                 hook_ok = await self.execute_hook(
                     manifest.install_hooks.on_disable,
                     module_path,
-                    "on_disable"
+                    "on_disable",
+                    session=session,
                 )
                 if not hook_ok:
                     errors.append("Hook on_disable ha riportato errori (pulizia di sistema potenzialmente incompleta)")
             
-            # 2. Remove firewall chain records and rebuild jumps for remaining chains
+            # 2. Remove firewall chain records
             try:
-                from core.firewall.orchestrator import firewall_orchestrator
-
-                # Save affected parent chains BEFORE deleting from DB
-                chain_result = await session.execute(
-                    select(ModuleChain).where(ModuleChain.module_id == module_id)
-                )
-                mod_chains = chain_result.scalars().all()
-                affected_parents = list({(mc.parent_chain, mc.table_name) for mc in mod_chains})
-
+                # The module's chains leave the ruleset at the reconcile that
+                # follows the commit (core.firewall.triggers)
                 async with session.begin_nested():
                     await session.execute(
                         delete(ModuleChain).where(ModuleChain.module_id == module_id)
                     )
-
-                # Rebuild jump rules for each affected parent chain so remaining
-                # module chains and MADMIN core chains stay properly connected
-                for parent_chain, table_name in affected_parents:
-                    await firewall_orchestrator.rebuild_chain_jumps(session, parent_chain, table_name)
 
                 logger.info(f"Removed firewall chain records for {module_id}")
             except Exception as e:
@@ -889,9 +948,12 @@ class ModuleLoader:
                     logger.warning(f"Error cleaning up tables for {module_id}: {e}")
                     errors.append(f"Errore pulizia tabelle: {e}")
             
-            # 5. Delete DB record
+            # 5. Delete DB record (and the schema version of the dropped tables)
             await session.delete(db_module)
             await session.commit()
+            from core import migrations
+            from core.database import engine
+            await migrations.forget_module(engine, module_id)
             
             logger.info(f"Fully deactivated module: {module_id}")
             
@@ -987,7 +1049,9 @@ class ModuleLoader:
                 "system_dependencies": {
                     "apt": manifest.system_dependencies.apt,
                     "pip": manifest.system_dependencies.pip
-                }
+                },
+                "license_required": manifest.license is not None,
+                "licensed": not await self._license_missing(manifest),
             })
         
         return available

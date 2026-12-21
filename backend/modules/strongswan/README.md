@@ -12,23 +12,11 @@ Site-to-Site IPsec VPN management with strongSwan, IKEv1/IKEv2 support, per-Chil
 - **Traffic Statistics**: Real-time and historical traffic monitoring with charts
 - **FortiGate-style UI**: Intuitive interface with hierarchical tunnel/Phase 2 display
 
-## Requirements
-
-- Debian/Ubuntu Linux server
-- strongSwan with swanctl (modern configuration)
-- MADMIN core
-
 ## Installation
 
-Install via the MADMIN Module Store:
-
-1. Navigate to **Store** > **IPsec VPN Manager**
-2. Click **Install**
-3. The module will automatically:
-   - Install strongswan packages (`strongswan`, `strongswan-swanctl`, `strongswan-pki`)
-   - Install Python VICI library
-   - Create database tables
-   - Configure system (IP forwarding, swanctl directories)
+Part of MADMIN: *Modules* → **IPsec VPN Manager** → activate. The strongSwan
+packages are installed by `setup-madmin.sh`; connections are loaded into charon
+over VICI by madmind.
 
 ## Usage
 
@@ -65,15 +53,15 @@ Each Child SA has its own firewall with separate Inbound and Outbound policies:
    - Set **Default Policy**: ACCEPT (green) or DROP (red)
    - Add specific rules with protocol, source, destination, port
    - Drag rules to reorder priority
-5. Rules are applied immediately to iptables
+5. Rules are applied immediately (nftables, through the core)
 
-**Chain Structure:**
-- `IPSEC_{TunnelName}_{N}_OUT` - Outbound rules (local → remote)
-- `IPSEC_{TunnelName}_{N}_IN` - Inbound rules (remote → local)
+Chains: `IPSEC_<id>_OUT` (local → remote) and `IPSEC_<id>_IN` (remote → local),
+where `<id>` comes from the ids of the tunnel and of the Child SA, so it does
+not change when they are renamed.
 
 ### Managing Tunnels
 
-- **Start**: Click the play button to initiate the tunnel
+- **Start**: Click the play button to initiate the tunnel and every enabled Child SA
 - **Stop**: Click the stop button to terminate the tunnel
 - **Edit**: Click the edit button to modify settings
 - **Delete**: Click the trash button to remove the tunnel
@@ -84,20 +72,31 @@ Each Child SA has its own firewall with separate Inbound and Outbound policies:
 2. Go to the **Statistiche** tab
 3. View real-time traffic graphs with period selection (1h, 6h, 24h, 7d)
 
-## Configuration Files
+## Connections (MADMIN 2.21.0)
 
-The module generates configuration files in `/etc/swanctl/conf.d/`:
+No configuration file is written. `sync.py` builds the desired connections
+from the database (enabled tunnels with at least one enabled Child SA, every
+value checked again) and sends them to madmind (`ipsec_apply`), which loads
+them and their pre-shared keys into charon over VICI (`/run/charon.vici`) and
+unloads the `madmin_*` connections no longer wanted. madmind keeps the last
+set (`/var/lib/madmind/ipsec.json`, 0600) and loads it again whenever charon
+restarts. Initiate, terminate and status also go through madmind.
 
-- `madmin_{tunnel_name}.conf` - Tunnel configuration
-- `madmin_secrets.conf` - PSK secrets (mode 600)
+Certificates (auth `pubkey`) stay under `/etc/swanctl/x509*`, loaded by
+`strongswan.service` when charon starts. The `madmin_*.conf` files of earlier
+versions are removed once at the first start after the upgrade.
 
 ## Firewall Integration
 
 The module creates firewall chains:
 
 - `MOD_IPSEC_INPUT`: Allows IKE (UDP 500), NAT-T (UDP 4500), and ESP
-- `MOD_IPSEC_FORWARD`: Jump rules to per-Child-SA chains
-- `IPSEC_{Tunnel}_{N}_IN/OUT`: Per-Child-SA firewall chains with custom rules
+- `MOD_IPSEC_FORWARD`: Jump rules to per-Child-SA chains, before the machine rules of *Firewall*
+- `MOD_IPSEC_NAT`: No NAT between the local and remote networks
+- `IPSEC_<id>_IN/OUT`: Per-Child-SA firewall chains with custom rules
+
+Only enabled tunnels and Child SAs have rules: a stopped or disabled tunnel
+opens nothing, so its networks' traffic does not cross the machine in clear.
 
 **Firewall Features:**
 - Separate default policies for IN and OUT traffic per Child SA
@@ -151,15 +150,15 @@ The module creates firewall chains:
 
 | Permission | Description |
 |------------|-------------|
-| `strongswan.view` | View tunnels and status |
-| `strongswan.manage` | Create/modify/delete tunnels and firewall rules |
+| `ipsec.view` | View tunnels and status |
+| `ipsec.manage` | Create/modify/delete tunnels and firewall rules |
 
 ## 🔗 Core Integration
 
-- Uses `core.firewall.iptables` for per-Child-SA firewall chains and rules
+- Its firewall (per-Child-SA chains and rules) is built by `hooks/firewall_ir.py` into the core's nftables ruleset
 - Uses `core.auth.dependencies.require_permission()` for API access control
 - Uses `core.database.get_session` for async database sessions
 
 ## License
 
-MIT License - MADMIN Team
+Apache License 2.0, as the rest of MADMIN.

@@ -2,10 +2,13 @@
 Reverse Proxy Module - API Router
 
 CRUD for hosts and access lists, certificate issuance, preflight check,
-nginx service status and access/error log viewing.
+nginx service status and access/error log viewing. Every write is applied
+through madmind after the commit (sync.apply); a host change is checked with
+`nginx -t` first (sync.check) and rolled back when nginx would refuse it.
 """
 import asyncio
 import logging
+import socket
 import uuid
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Path as FastapiPath
@@ -16,53 +19,62 @@ from sqlalchemy.orm import selectinload
 from core.database import get_session
 from core.auth.dependencies import require_permission
 from core.auth.models import User
-from core.services.service import SystemdService
 
 from .models import (
     RevproxyHost, RevproxyHostDomain,
     RevproxyAccessList, RevproxyAccessListAuth, RevproxyAccessListRule,
-    RevproxyCertificate,
     RevproxyHostCreate, RevproxyHostUpdate, RevproxyHostRead,
     RevproxyAccessListCreate, RevproxyAccessListUpdate, RevproxyAccessListRead,
     RevproxyAccessListAuthRead, RevproxyAccessListRuleRead,
     RevproxyHostDomainRead, RevproxyCertificateRead,
 )
 from . import service as svc
+from . import sync as proxysync
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-def _apply_chain_rules() -> None:
-    """Apply port 80/443 ACCEPT rules to MOD_REVPROXY_INPUT.
-
-    Called at module import time so rules are re-applied on every app
-    startup — AFTER the orchestrator calls create_chain (which does NOT
-    flush an existing chain), preserving these rules.
-    """
-    try:
-        from core.firewall import iptables as core_iptables
-        chain = "MOD_REVPROXY_INPUT"
-        core_iptables.create_or_flush_chain(chain, "filter")
-        core_iptables.run_safe("filter", [
-            "-A", chain, "-p", "tcp", "--dport", "80",
-            "-j", "ACCEPT", "-m", "comment", "--comment", "madmin-revproxy:80",
-        ])
-        core_iptables.run_safe("filter", [
-            "-A", chain, "-p", "tcp", "--dport", "443",
-            "-j", "ACCEPT", "-m", "comment", "--comment", "madmin-revproxy:443",
-        ])
-        logger.info("Reverse Proxy: firewall rules applied to %s (80, 443)", chain)
-    except Exception as e:
-        logger.warning("Reverse Proxy: could not apply firewall rules at import: %s", e)
-
-
-_apply_chain_rules()
-
-
 # ============================================================================
 # Helpers
 # ============================================================================
+
+async def _apply(db: AsyncSession, ok: str = "Configurazione applicata") -> tuple[bool, str]:
+    """The configuration of the database to madmind (after a commit)."""
+    try:
+        reply = await proxysync.apply(db)
+    except proxysync.ProxySyncError as e:
+        logger.error(f"Reverse proxy apply: {e}")
+        return False, f"madmind: {e}"
+    return proxysync.message(reply, ok)
+
+
+async def _apply_or_500(db: AsyncSession) -> None:
+    ok, msg = await _apply(db)
+    if not ok:
+        raise HTTPException(status_code=500, detail=f"Configurazione nginx non applicata: {msg}")
+
+
+async def _refused(db: AsyncSession) -> Optional[str]:
+    """What `nginx -t` refuses in the session's configuration (flushed, not
+    committed), or None."""
+    try:
+        errors = await proxysync.check(db)
+    except proxysync.ProxySyncError as e:
+        return f"madmind: {e}"
+    return "; ".join(errors) or None
+
+
+async def _commit_checked(db: AsyncSession) -> None:
+    """Commit the flushed change unless nginx would refuse it (rolled back, 400)."""
+    await db.flush()
+    refused = await _refused(db)
+    if refused:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=f"Configurazione nginx rifiutata: {refused}")
+    await db.commit()
+
 
 def _block_if_disabled():
     """Return HTTPException 503 if the module is blocked by a port conflict."""
@@ -75,22 +87,14 @@ def _block_if_disabled():
 
 
 _LOCAL_NAMES = {"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}
-_BACKEND_PORT = 8000  # uvicorn on 127.0.0.1 (scripts/setup-madmin.sh)
+_BACKEND_PORT = 8000  # the backend's health check on 127.0.0.1 (serve.py)
 
 
 def _local_addresses() -> set:
     """Every address configured on the gateway's interfaces."""
-    import json
-    import subprocess
-    addrs = set()
-    try:
-        out = subprocess.run(["ip", "-j", "addr", "show"], capture_output=True,
-                             text=True, timeout=10, check=True).stdout
-        addrs = {a["local"] for i in json.loads(out or "[]")
-                 for a in i.get("addr_info", []) if a.get("local")}
-    except Exception:
-        pass
-    return addrs
+    import psutil
+    return {a.address.split("%", 1)[0] for addrs in psutil.net_if_addrs().values()
+            for a in addrs if a.family in (socket.AF_INET, socket.AF_INET6)}
 
 
 async def _check_forward_target(forward_host: str, forward_port: int) -> None:
@@ -101,7 +105,6 @@ async def _check_forward_target(forward_host: str, forward_port: int) -> None:
     rate limit of the main nginx. Other local services stay allowed.
     """
     import ipaddress
-    import socket
     from core.settings.service import network_service
     try:
         panel_port = await network_service._get_current_port()
@@ -120,19 +123,39 @@ async def _check_forward_target(forward_host: str, forward_port: int) -> None:
         except (OSError, UnicodeError):
             ips = set()
         own = await asyncio.to_thread(_local_addresses)
+        # Normalise own addresses to ip_address objects, unwrapping IPv4-mapped
+        # IPv6 to IPv4, so a textual mismatch cannot hide a mapped literal.
+        own_addrs = set()
+        for a in own:
+            try:
+                oa = ipaddress.ip_address(a.split("%", 1)[0])
+            except ValueError:
+                continue
+            own_addrs.add(getattr(oa, "ipv4_mapped", None) or oa)
         local = False
         for ip in ips:
             try:
                 addr = ipaddress.ip_address(ip.split("%", 1)[0])
             except ValueError:
                 continue
-            if addr.is_loopback or addr.is_unspecified or ip in own:
+            # ::ffff:127.0.0.1 / ::ffff:<own IP> would slip past string and
+            # is_loopback checks on older CPython: unwrap before comparing.
+            addr = getattr(addr, "ipv4_mapped", None) or addr
+            if addr.is_loopback or addr.is_unspecified or addr in own_addrs:
                 local = True
     if local:
         raise HTTPException(
             status_code=400,
             detail="forward non consentito: punta all'interfaccia di gestione di MADMIN",
         )
+
+
+def _custom_suspended(snippet: str) -> Optional[str]:
+    try:
+        svc.validate_custom_nginx_config(snippet or "")
+        return None
+    except ValueError as e:
+        return str(e)
 
 
 def _to_host_read(host: RevproxyHost) -> RevproxyHostRead:
@@ -150,6 +173,7 @@ def _to_host_read(host: RevproxyHost) -> RevproxyHostRead:
         caching_enabled=host.caching_enabled,
         websockets_support=host.websockets_support,
         custom_nginx_config=host.custom_nginx_config or "",
+        custom_suspended=_custom_suspended(host.custom_nginx_config),
         enabled=host.enabled,
         created_at=host.created_at,
         updated_at=host.updated_at,
@@ -221,16 +245,19 @@ async def service_status(
     _user: User = Depends(require_permission("reverseproxy.view")),
 ):
     blocked, reason = svc.is_blocked()
-    status = SystemdService.get_status(svc.SERVICE_NAME)
-    return {**status, "blocked": blocked, "block_reason": reason}
+    live = await proxysync.status()
+    state = live.get("state") or "unknown"
+    return {"service": f"{svc.SERVICE_NAME}.service", "active": bool(live.get("active")), "status": state,
+            "blocked": blocked, "block_reason": reason}
 
 
 @router.post("/service/reload")
 async def service_reload(
+    db: AsyncSession = Depends(get_session),
     _user: User = Depends(require_permission("reverseproxy.manage")),
 ):
     _block_if_disabled()
-    ok, msg = await asyncio.to_thread(svc.nginx_reload)
+    ok, msg = await _apply(db, "Configurazione applicata")
     if not ok:
         raise HTTPException(status_code=500, detail=msg)
     return {"ok": True, "message": msg}
@@ -303,16 +330,12 @@ async def create_host(
         db.add(RevproxyHostDomain(host_id=host.id, domain=d))
     await db.flush()
 
-    # Apply (renders + `nginx -t`) BEFORE committing so an invalid config never
-    # persists to the DB out of sync with the on-disk vhost.
-    ok, msg = await svc.apply_host(db, host.id)
-    if not ok:
-        await db.rollback()
-        logger.error(f"apply_host failed for {host.id}: {msg}")
-        raise HTTPException(status_code=500, detail=f"Configurazione nginx fallita: {msg}")
-    await db.commit()
-
-    return _to_host_read(await _load_host(db, host.id))
+    # `nginx -t` on the new set BEFORE committing: a host nginx would refuse
+    # never reaches the database
+    host_id = host.id
+    await _commit_checked(db)
+    await _apply_or_500(db)
+    return _to_host_read(await _load_host(db, host_id))
 
 
 @router.get("/hosts/{host_id}", response_model=RevproxyHostRead)
@@ -384,20 +407,10 @@ async def update_host(
         if v is not None:
             setattr(host, field, v)
 
-    from datetime import datetime
-    host.updated_at = datetime.utcnow()
-    await db.flush()
-
-    # Apply (renders + `nginx -t`) BEFORE committing: on failure roll the DB back
-    # so the bad config (e.g. custom_nginx_config) is not persisted, while
-    # apply_host has already reverted the on-disk vhost to its previous good state.
-    ok, msg = await svc.apply_host(db, host.id)
-    if not ok:
-        await db.rollback()
-        raise HTTPException(status_code=500, detail=f"Configurazione nginx fallita: {msg}")
-    await db.commit()
-
-    return _to_host_read(await _load_host(db, host.id))
+    host.updated_at = utcnow()
+    await _commit_checked(db)
+    await _apply_or_500(db)
+    return _to_host_read(await _load_host(db, host_id))
 
 
 @router.delete("/hosts/{host_id}/access-list", response_model=RevproxyHostRead)
@@ -410,10 +423,8 @@ async def clear_host_access_list(
     host = await _load_host(db, host_id)
     host.access_list_id = None
     await db.commit()
-    ok, msg = await svc.apply_host(db, host.id)
-    if not ok:
-        raise HTTPException(status_code=500, detail=msg)
-    return _to_host_read(await _load_host(db, host.id))
+    await _apply_or_500(db)
+    return _to_host_read(await _load_host(db, host_id))
 
 
 @router.delete("/hosts/{host_id}")
@@ -423,12 +434,14 @@ async def delete_host(
     _user: User = Depends(require_permission("reverseproxy.manage")),
 ):
     host = await _load_host(db, host_id)
-    # Best-effort revoke cert
     if host.certificate:
-        await asyncio.to_thread(svc.revoke_certificate, host.id)
+        try:
+            await proxysync.revoke_certificate(host.id)
+        except proxysync.ProxySyncError as e:
+            logger.warning(f"Reverse proxy host {host.name!r} deleted, its certificate is still there: {e}")
     await db.delete(host)
     await db.commit()
-    await svc.remove_host(host_id)
+    await _apply(db)
     return {"ok": True}
 
 
@@ -441,11 +454,9 @@ async def enable_host(
     _block_if_disabled()
     host = await _load_host(db, host_id)
     host.enabled = True
-    await db.commit()
-    ok, msg = await svc.apply_host(db, host.id)
-    if not ok:
-        raise HTTPException(status_code=500, detail=msg)
-    return _to_host_read(await _load_host(db, host.id))
+    await _commit_checked(db)
+    await _apply_or_500(db)
+    return _to_host_read(await _load_host(db, host_id))
 
 
 @router.post("/hosts/{host_id}/disable", response_model=RevproxyHostRead)
@@ -458,8 +469,8 @@ async def disable_host(
     host = await _load_host(db, host_id)
     host.enabled = False
     await db.commit()
-    await svc.remove_host(host.id)
-    return _to_host_read(await _load_host(db, host.id))
+    await _apply_or_500(db)
+    return _to_host_read(await _load_host(db, host_id))
 
 
 # ============================================================================
@@ -477,41 +488,11 @@ async def issue_host_certificate(
     if not host.domains:
         raise HTTPException(status_code=400, detail="Host senza domini")
 
-    primary = host.domains[0].domain
-    sans = [d.domain for d in host.domains[1:]]
-    # certbot is a blocking subprocess (up to ~180s) — run in thread pool
-    # to avoid blocking the entire FastAPI event loop
-    ok, msg, info = await asyncio.to_thread(svc.issue_certificate, host.id, primary, sans)
-    if not ok:
-        raise HTTPException(status_code=500, detail=f"certbot ha fallito: {msg}")
-
-    cert = host.certificate
-    if cert is None:
-        cert = RevproxyCertificate(
-            host_id=host.id,
-            provider="letsencrypt",
-            domain=primary,
-            san_domains=sans,
-            cert_path=info["cert_path"],
-            key_path=info["key_path"],
-            issued_at=info["issued_at"],
-            expires_at=info["expires_at"],
-            last_renewal_status="issued",
-            auto_renew=True,
-        )
-        db.add(cert)
-    else:
-        cert.provider = "letsencrypt"
-        cert.domain = primary
-        cert.san_domains = sans
-        cert.cert_path = info["cert_path"]
-        cert.key_path = info["key_path"]
-        cert.issued_at = info["issued_at"]
-        cert.expires_at = info["expires_at"]
-        cert.last_renewal_status = "issued"
-
-    await db.commit()
-    apply_ok, apply_msg = await svc.apply_host(db, host.id)
+    try:
+        cert = await proxysync.issue(db, host)
+    except proxysync.ProxySyncError as e:
+        raise HTTPException(status_code=500, detail=f"certbot ha fallito: {e}")
+    apply_ok, apply_msg = await _apply(db)
     if not apply_ok:
         raise HTTPException(status_code=500, detail=f"nginx reload fallito: {apply_msg}")
 
@@ -536,13 +517,16 @@ async def revoke_host_certificate(
     host = await _load_host(db, host_id)
     if not host.certificate:
         raise HTTPException(status_code=404, detail="Nessun certificato")
-    await asyncio.to_thread(svc.revoke_certificate, host.id)
+    try:
+        warning = await proxysync.revoke_certificate(host.id)
+    except proxysync.ProxySyncError as e:
+        raise HTTPException(status_code=500, detail=f"certbot ha fallito: {e}")
     await db.delete(host.certificate)
     # If force_https was on, drop it so vhost still works HTTP-only
     host.force_https = False
     await db.commit()
-    await svc.apply_host(db, host.id)
-    return {"ok": True}
+    await _apply(db)
+    return {"ok": True, "warning": warning}
 
 
 # ============================================================================
@@ -641,13 +625,10 @@ async def create_access_list(
         db.add(RevproxyAccessListRule(
             access_list_id=acl.id, action=r.action, subject=r.subject, order=r.order,
         ))
+    acl_id = acl.id
     await db.commit()
-
-    ok, msg = await svc.apply_access_list(db, acl.id)
-    if not ok:
-        raise HTTPException(status_code=500, detail=msg)
-
-    return _to_acl_read(await _load_acl(db, acl.id))
+    await _apply_or_500(db)
+    return _to_acl_read(await _load_acl(db, acl_id))
 
 
 @router.get("/access_lists/{acl_id}", response_model=RevproxyAccessListRead)
@@ -716,17 +697,13 @@ async def update_access_list(
                 access_list_id=acl.id, action=r.action, subject=r.subject, order=r.order,
             ))
 
-    from datetime import datetime
-    acl.updated_at = datetime.utcnow()
+    acl.updated_at = utcnow()
     await db.commit()
+    await _apply_or_500(db)
 
-    ok, msg = await svc.apply_access_list(db, acl.id)
-    if not ok:
-        raise HTTPException(status_code=500, detail=msg)
-
-    fresh = await _load_acl(db, acl.id)
+    fresh = await _load_acl(db, acl_id)
     count = (await db.execute(
-        select(func.count(RevproxyHost.id)).where(RevproxyHost.access_list_id == acl.id)
+        select(func.count(RevproxyHost.id)).where(RevproxyHost.access_list_id == acl_id)
     )).scalar() or 0
     return _to_acl_read(fresh, count)
 
@@ -748,10 +725,7 @@ async def delete_access_list(
 
     await db.delete(acl)
     await db.commit()
-
-    await svc.remove_access_list(db, acl_id)
-    for h in affected_hosts:
-        await svc.apply_host(db, h.id)
+    await _apply(db)
     return {"ok": True}
 
 

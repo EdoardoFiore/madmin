@@ -3,11 +3,13 @@
 # =================================================================
 #                     MADMIN - Installer
 # =================================================================
-# Installs and configures MADMIN (Modular Admin System) on Ubuntu 24.04
-# Requires: PostgreSQL 15+, Python 3.12+, Nginx
+# Installs and configures MADMIN (Modular Admin System) on Ubuntu 26.04
 # =================================================================
 
 set -e
+# Directories and files are created with fixed modes whatever the caller's
+# umask: with 077, /opt/madmin would be unreadable by nginx (www-data)
+umask 022
 
 # --- Colors and logging ---
 log_info() { echo -e "\033[34m[INFO]\033[0m $1"; }
@@ -87,10 +89,27 @@ ADMIN_USERNAME="admin"
 # The password can come from the environment instead of -p, which leaves it
 # visible to every local user in the process list while the installer runs.
 ADMIN_PASSWORD="${MADMIN_ADMIN_PASSWORD:-}"
-FORCE_PW_CHANGE="false"   # opt-in: used by install automations (e.g. madmin-hub)
+FORCE_PW_CHANGE="false"   # opt-in: used by install automations (e.g. madmin-manager)
 PROVISION_LAN="false"     # opt-in: auto-provisions a managed LAN (interface + DHCP + NAT)
 PROVISION_LAN_IFACES=""   # optional: comma-separated interfaces to lock (first = managed LAN)
-PROTECT_WAN="false"       # opt-in: makes WAN (eth0) editing read-only via UI/API
+PROTECT_WAN="false"       # opt-in: makes the WAN (default route) read-only via UI/API
+# MADMIN Manager enrollment token (one line, from the manager's "Enrollment" page).
+# Prefer --manager-token-file or the environment: --manager-token stays visible in the
+# process list and in the shell history.
+MANAGER_TOKEN="${MADMIN_MANAGER_TOKEN:-}"
+MANAGER_TOKEN_FILE=""
+# Without a token: the manager URL only. The instance asks to be enrolled and an
+# operator approves it on the manager (also long after the install). The CA
+# fingerprint is optional but recommended: without it the manager CA is trusted
+# on first contact.
+MANAGER_URL="${MADMIN_MANAGER_URL:-}"
+MANAGER_CA_SHA256="${MADMIN_MANAGER_CA_SHA256:-}"
+# Reinstall of an enrolled instance: after the enrollment (token), restore the
+# configuration from a backup the manager keeps: "latest" or a backup id.
+MANAGER_RESTORE=""
+# Release channel the updater accepts from a repository's index: stable (the
+# default) or candidate (test instances). Root's file, /etc/madmin/channel.
+RELEASE_CHANNEL=""
 
 while [[ "$#" -gt 0 ]]; do
     case $1 in
@@ -104,9 +123,20 @@ while [[ "$#" -gt 0 ]]; do
             if [[ -n "$2" && "$2" != -* ]]; then PROVISION_LAN_IFACES="$2"; shift; fi
             ;;
         -w|--protect-wan) PROTECT_WAN="true" ;;
+        --manager-token) MANAGER_TOKEN="$2"; shift ;;
+        --manager-token-file) MANAGER_TOKEN_FILE="$2"; shift ;;
+        --manager-url) MANAGER_URL="$2"; shift ;;
+        --manager-ca-sha256) MANAGER_CA_SHA256="$2"; shift ;;
+        --manager-restore) MANAGER_RESTORE="$2"; shift ;;
+        --channel) RELEASE_CHANNEL="$2"; shift ;;
     esac
     shift
 done
+
+case "$RELEASE_CHANNEL" in
+    ""|stable|candidate) ;;
+    *) log_error "--channel: stable or candidate"; exit 1 ;;
+esac
 
 # --- Root check ---
 if [[ $EUID -ne 0 ]]; then
@@ -130,8 +160,8 @@ validate_admin_credentials() {
         errors=1
     fi
 
-    if [ ${#ADMIN_PASSWORD} -lt 8 ]; then
-        log_error 'Invalid password: must be at least 8 characters long.'
+    if [ ${#ADMIN_PASSWORD} -lt 12 ]; then
+        log_error 'Invalid password: must be at least 12 characters long.'
         errors=1
     fi
     if ! printf '%s' "$ADMIN_PASSWORD" | grep -q '[A-Z]'; then
@@ -176,6 +206,17 @@ PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 log_info "Installation directory: $INSTALL_DIR"
 log_info "Project directory: $PROJECT_DIR"
 
+# Updates are made by madmin-update (a release beside the running one), never
+# by running the installer again: it would replace SECRET_KEY and the
+# database password. A flat install from before the releases layout is
+# reinstalled (backup, uninstall, install, restore).
+if [ -e "$INSTALL_DIR/current" ] || [ -d "$INSTALL_DIR/backend" ]; then
+    log_error "MADMIN is already installed in $INSTALL_DIR."
+    log_error "  Update:    from the manager, or $INSTALL_DIR/updater/madmin-update install <file.release>"
+    log_error "  Reinstall: export a backup, run uninstall-madmin.sh, then this script, then restore."
+    exit 1
+fi
+
 # --- Step 1: System dependencies ---
 log_info "Step 1/7: Installing system dependencies..."
 
@@ -201,6 +242,11 @@ apt-get install -y \
     curl \
     git
 
+# Rust toolchain of the distribution (1.93 on 26.04): madmind is built from
+# the checkout here; releases carry it already built
+log_info "Installing the Rust toolchain (madmind)..."
+apt-get install -y cargo rustc
+
 # PostgreSQL
 log_info "Installing PostgreSQL..."
 apt-get install -y postgresql postgresql-contrib libpq-dev
@@ -213,12 +259,14 @@ apt-get install -y python3-pip python3-venv python3-dev python3-full
 log_info "Installing Nginx..."
 apt-get install -y nginx
 
-# Pre-seed iptables-persistent (silent install)
-echo iptables-persistent iptables-persistent/autosave_v4 boolean true | debconf-set-selections
-echo iptables-persistent iptables-persistent/autosave_v6 boolean true | debconf-set-selections
-
-# Firewall (tcpdump: traffic capture from the firewall page)
-apt-get install -y iptables iptables-persistent ipset conntrack tcpdump
+# Firewall: nftables, loaded by madmind (sessions through its ctnetlink; the
+# conntrack CLI for the admin; tcpdump: traffic capture from the firewall page). No iptables, ipset or iptables-persistent
+# from 2.11.0.
+apt-get install -y nftables conntrack tcpdump
+# nft is run by madmind; the distribution's own nftables.service would load
+# /etc/nftables.conf, which starts with `flush ruleset`
+systemctl disable --now nftables.service 2>/dev/null || true
+systemctl mask nftables.service 2>/dev/null || true
 
 # Enable and start the cron daemon
 systemctl enable cron
@@ -244,21 +292,32 @@ sudo -u postgres psql -c "GRANT ALL PRIVILEGES ON DATABASE $DB_NAME TO $DB_USER;
 
 log_success "PostgreSQL configured (DB: $DB_NAME, User: $DB_USER)"
 
-# --- Step 3: Backend deployment ---
-log_info "Step 3/7: Deploying backend..."
+# --- Step 3: Release deployment ---
+log_info "Step 3/7: Deploying MADMIN..."
 
-mkdir -p $INSTALL_DIR/backend
-mkdir -p $INSTALL_DIR/backend/modules
-mkdir -p $INSTALL_DIR/data
+# Layout 1: the code lives in releases/<id>, `current` points at the running
+# one; settings, data and the updater are outside any release, so
+# madmin-update can install the next release beside it and switch (or go
+# back) in one step.
+mkdir -p $INSTALL_DIR/releases $INSTALL_DIR/data $INSTALL_DIR/updater
+mkdir -p -m 700 $INSTALL_DIR/etc $INSTALL_DIR/state
+chmod 755 $INSTALL_DIR
 
-# Copy backend files
-cp -r "$PROJECT_DIR/backend/"* $INSTALL_DIR/backend/
+# What is installed (reported to the manager): the commit of the checkout,
+# "-dirty" when it has local changes
+BUILD_ID="dev"
+if git -c safe.directory="$PROJECT_DIR" -C "$PROJECT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+    BUILD_ID="$(git -c safe.directory="$PROJECT_DIR" -C "$PROJECT_DIR" rev-parse --short=12 HEAD)"
+    git -c safe.directory="$PROJECT_DIR" -C "$PROJECT_DIR" diff --quiet HEAD -- backend frontend scripts 2>/dev/null || BUILD_ID="$BUILD_ID-dirty"
+fi
 
-# Deploy the fail-closed firewall boot guard script (run by its systemd unit).
-# Saving the ruleset (rules.v4 + ipsets.conf) is done in Python by madmin.
-mkdir -p $INSTALL_DIR/scripts
-cp "$SCRIPT_DIR/madmin-firewall-boot.sh" $INSTALL_DIR/scripts/
-chmod +x $INSTALL_DIR/scripts/*.sh
+# Code and venv (PyPI, pinned by requirements.lock, core and module
+# dependencies) in releases/<id>; the updater, its rescue and the release
+# keys in updater/. The same script installs every later release.
+log_info "Installing the release and its Python dependencies..."
+RELEASE_ID="$(python3 "$SCRIPT_DIR/madmin-update" bootstrap --from-checkout "$PROJECT_DIR" --build "$BUILD_ID" | tail -1)"
+log_success "Release $RELEASE_ID installed in $INSTALL_DIR/releases/"
+chmod +x $INSTALL_DIR/current/scripts/*.sh $INSTALL_DIR/current/scripts/madmin-* 2>/dev/null || true
 
 # Scripts that scheduled jobs are allowed to run. MADMIN only ever reads this
 # directory: an operator with shell access puts scripts here, which is what
@@ -275,73 +334,66 @@ and make them executable (chmod +x). Anything not executable is ignored.
 CRONREADME
 fi
 
-# Create virtual environment (skip if already functional)
-if [ ! -x "$INSTALL_DIR/venv/bin/python3" ]; then
-    log_info "Creating virtual environment..."
-    python3 -m venv $INSTALL_DIR/venv
-else
-    log_info "Virtual environment already exists, skipping creation."
-fi
-
-# Install dependencies
-log_info "Installing Python dependencies..."
-$INSTALL_DIR/venv/bin/pip install --upgrade pip
-# requirements.lock pins every package to a tested version: without it a fresh
-# install takes whatever is newest on PyPI and can break on an upstream release.
-$INSTALL_DIR/venv/bin/pip install -r $INSTALL_DIR/backend/requirements.txt \
-    -c $INSTALL_DIR/backend/requirements.lock
-
-# Create .env file
-cat > $INSTALL_DIR/backend/.env << EOF
+# Settings, outside the release (read by config.py and by madmin-update)
+cat > $INSTALL_DIR/etc/madmin.env << EOF
 DATABASE_URL=postgresql+asyncpg://$DB_USER:$DB_PASSWORD@localhost:5432/$DB_NAME
 SECRET_KEY=$SECRET_KEY
 DEBUG=false
 ALLOWED_ORIGINS=*
 DATA_DIR=$INSTALL_DIR/data
-MODULES_DIR=$INSTALL_DIR/backend/modules
 MOCK_IPTABLES=false
 EOF
 
-chmod 600 $INSTALL_DIR/backend/.env
+chmod 600 $INSTALL_DIR/etc/madmin.env
 
-log_success "Backend deployed."
+if [ -n "$RELEASE_CHANNEL" ]; then
+    mkdir -p -m 755 /etc/madmin
+    printf '%s\n' "$RELEASE_CHANNEL" > /etc/madmin/channel
+    chmod 644 /etc/madmin/channel
+    log_info "Release channel: $RELEASE_CHANNEL"
+fi
 
-# --- Step 4: Frontend deployment ---
-log_info "Step 4/7: Deploying frontend..."
+log_success "MADMIN deployed."
 
-mkdir -p $INSTALL_DIR/frontend
-
-# Copy frontend files
-cp -r "$PROJECT_DIR/frontend/"* $INSTALL_DIR/frontend/
-
-# Permissions
-chown -R www-data:www-data $INSTALL_DIR/frontend
-chmod -R 755 $INSTALL_DIR/frontend
-
-log_success "Frontend deployed."
+# --- Step 4: Frontend ---
+# Served by nginx from $INSTALL_DIR/current/frontend (part of the release)
+log_info "Step 4/7: Frontend in the release (nothing to copy)."
 
 # --- Step 5: Nginx configuration ---
 log_info "Step 5/7: Configuring Nginx..."
 
 # Detect public IP
-PUBLIC_IP=$(curl -s https://ifconfig.me 2>/dev/null || echo "localhost")
+# The response is interpolated into nginx config (server_name) loaded by root:
+# a body with ';' or '}' would inject directives. Accept only a bare IPv4,
+# fall back to localhost otherwise (mirrors core.network.utils.get_public_ip).
+PUBLIC_IP=$(curl -fsS --max-time 5 https://ifconfig.me 2>/dev/null || true)
+if ! [[ $PUBLIC_IP =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+    PUBLIC_IP=localhost
+fi
 
-# Create SSL directory
-mkdir -p $INSTALL_DIR/data/ssl
-chmod 700 $INSTALL_DIR/data/ssl
+# The panel's certificate: root's own directory, outside the data directory
+# (madmind replaces it when the panel asks: madmind/src/panel.rs)
+SSL_DIR=/etc/madmin/ssl
+mkdir -p $SSL_DIR
+chmod 755 /etc/madmin $SSL_DIR
 
+if [ ! -f "$SSL_DIR/server.crt" ] && [ -f "$INSTALL_DIR/data/ssl/server.crt" ]; then
+    # Kept by a version before 2.34.0
+    install -m 600 $INSTALL_DIR/data/ssl/server.key $SSL_DIR/server.key
+    install -m 644 $INSTALL_DIR/data/ssl/server.crt $SSL_DIR/server.crt
+fi
 # Generate self-signed certificate (10 years)
-if [ ! -f "$INSTALL_DIR/data/ssl/server.crt" ]; then
+if [ ! -f "$SSL_DIR/server.crt" ]; then
     log_info "Generating self-signed SSL certificate (10 years)..."
-    openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
-        -keyout $INSTALL_DIR/data/ssl/server.key \
-        -out $INSTALL_DIR/data/ssl/server.crt \
-        -subj "/C=IT/ST=Italy/L=Rome/O=MADMIN/OU=IT/CN=madmin.local" >/dev/null 2>&1
-    chmod 600 $INSTALL_DIR/data/ssl/server.key
+    (umask 077 && openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
+        -keyout $SSL_DIR/server.key -out $SSL_DIR/server.crt \
+        -subj "/C=IT/ST=Italy/L=Rome/O=MADMIN/OU=IT/CN=madmin.local" >/dev/null 2>&1)
+    chmod 600 $SSL_DIR/server.key
+    chmod 644 $SSL_DIR/server.crt
 fi
 
 # Security headers, shared by the admin server and the public download server
-# (backend/core/settings/service.py includes it when present). A location with
+# (madmind/src/panel.rs includes it when present). A location with
 # its own add_header does not inherit the server's, so those include it again.
 # No HSTS: with the self-signed certificate it would turn the certificate
 # warning into an error the browser does not let the user click through.
@@ -358,7 +410,7 @@ EOF
 # Proxy settings shared by every location that forwards to the backend.
 # X-Real-IP is what the login rate limiter and the audit log key on.
 cat > /etc/nginx/snippets/madmin-proxy.conf << 'EOF'
-proxy_pass http://127.0.0.1:8000;
+proxy_pass http://madmin_backend;
 proxy_http_version 1.1;
 proxy_set_header Host $host;
 proxy_set_header X-Real-IP $remote_addr;
@@ -366,7 +418,7 @@ proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 proxy_set_header X-Forwarded-Proto $scheme;
 EOF
 
-# Note: Settings changes the management port by rewriting the first
+# Note: madmind changes the management port by rewriting the first
 # "listen <port>[ ssl];" line of this file, keep that form.
 cat > /etc/nginx/sites-available/madmin.conf << EOF
 # Login endpoints (password, 2FA, forced password change): a first brake per
@@ -375,10 +427,10 @@ limit_req_zone \$binary_remote_addr zone=madmin_login:1m rate=10r/m;
 
 server {
     listen 7443 ssl;
-    server_name $PUBLIC_IP _;
+    server_name _;
 
-    ssl_certificate $INSTALL_DIR/data/ssl/server.crt;
-    ssl_certificate_key $INSTALL_DIR/data/ssl/server.key;
+    ssl_certificate $SSL_DIR/server.crt;
+    ssl_certificate_key $SSL_DIR/server.key;
 
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
@@ -395,7 +447,7 @@ server {
     server_tokens off;
     include snippets/madmin-security-headers.conf;
 
-    root $INSTALL_DIR/frontend;
+    root $INSTALL_DIR/current/frontend;
     index index.html;
 
     # Module static files (served by FastAPI, mounted dynamically)
@@ -405,7 +457,7 @@ server {
 
     # Third-party libraries: the version is in the path, so they never change
     location /static/vendor {
-        alias $INSTALL_DIR/frontend/assets/vendor;
+        alias $INSTALL_DIR/current/frontend/assets/vendor;
         expires 1y;
         add_header Cache-Control "public, immutable";
         include snippets/madmin-security-headers.conf;
@@ -414,7 +466,7 @@ server {
     # Core static assets: same URL across upgrades, so the browser must
     # revalidate (ETag, 304) or it keeps running the previous release's JS
     location /static {
-        alias $INSTALL_DIR/frontend/assets;
+        alias $INSTALL_DIR/current/frontend/assets;
         add_header Cache-Control "no-cache";
         include snippets/madmin-security-headers.conf;
     }
@@ -425,7 +477,7 @@ server {
     }
 
     # First-user bootstrap is for the installer only, which calls the backend
-    # directly on 127.0.0.1:8000 (the backend refuses proxied calls as well)
+    # directly on its socket (the backend refuses proxied calls as well)
     location = /api/auth/init {
         return 404;
     }
@@ -444,7 +496,20 @@ server {
         include snippets/madmin-proxy.conf;
     }
 
-    # API reverse proxy. Some calls take minutes (certbot, easy-rsa, a backup
+    # FastAPI's docs pages use inline bootstrap scripts and load UI bundles
+    # from CDNs. Scope this exception to docs; keep the global CSP strict.
+    location ~ ^/api/(docs|redoc)$ {
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        include snippets/madmin-proxy.conf;
+
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdn.redoc.ly; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+    }
+
+    # API reverse proxy. Some calls take minutes (certbot, a backup
     # upload to the remote server): nginx's 60s default would cut them off
     location /api {
         proxy_read_timeout 300s;
@@ -464,10 +529,10 @@ server {
 }
 EOF
 
-# Create uploads directory
-mkdir -p $INSTALL_DIR/uploads
-chown -R www-data:www-data $INSTALL_DIR/uploads
-chmod 755 $INSTALL_DIR/uploads
+# The user `madmin` the backend runs as, its directories, its socket's
+# directory and the upstream used above (madmin-prepare.service does the same
+# before every start)
+python3 $INSTALL_DIR/current/scripts/madmin-prepare
 
 # Enable site
 rm -f /etc/nginx/sites-enabled/default
@@ -483,56 +548,52 @@ log_success "Nginx configured."
 # --- Step 6: Systemd service ---
 log_info "Step 6/7: Configuring systemd service..."
 
-cat > /etc/systemd/system/madmin.service << EOF
-[Unit]
-Description=MADMIN Backend (FastAPI)
-Wants=network-online.target postgresql.service
-After=network-online.target postgresql.service
+# Units: shipped in the release (scripts/systemd/) so an update can change
+# them; madmin-update installs the ones of the release it switches to
+install -m 0644 "$INSTALL_DIR/current/scripts/systemd/"*.service "$INSTALL_DIR/current/scripts/systemd/"*.timer \
+    /etc/systemd/system/
+# Files for /etc shipped in the release (apt policy: never reboot by itself);
+# updates install them the same way
+if [ -d "$INSTALL_DIR/current/scripts/etc" ]; then
+    (cd "$INSTALL_DIR/current/scripts/etc" && find . -type f | while read -r f; do
+        install -D -m 0644 "$f" "/etc/${f#./}"; done)
+fi
 
-[Service]
-# READY=1 once startup is done; watchdog pings come from the event loop, so a
-# blocked loop (process alive, no request answered) gets the service restarted
-Type=notify
-NotifyAccess=main
-WatchdogSec=120
-TimeoutStartSec=300
-TimeoutStopSec=30
-User=root
-WorkingDirectory=$INSTALL_DIR/backend
-Environment="PATH=$INSTALL_DIR/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"
-# Exactly one worker: login limits, audit queue, locks, background tasks and
-# the module routers mounted at runtime all live in this process. Never add
-# --workers.
-ExecStart=$INSTALL_DIR/venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1
-Restart=always
-RestartSec=5
-LimitNOFILE=65536
-# Root is needed (iptables, /etc/*, systemctl), so only what the modules never
-# use is taken away. Not ProtectSystem/ProtectKernelTunables: modules write
-# /etc and net.ipv4.ip_forward
-NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectHome=read-only
-
-[Install]
-WantedBy=multi-user.target
-EOF
+# Boot entry chosen by grub-set-default/grub-reboot instead of always the
+# first one: a new kernel can then be booted once on trial, with the current
+# one still the default (ROADMAP 9.1). Nothing changes until that is used.
+# panic=10: a kernel that panics reboots by itself (into the default one)
+# instead of hanging until someone opens the hypervisor console.
+if command -v update-grub >/dev/null 2>&1 && [ -d /etc/default/grub.d ]; then
+    cat > /etc/default/grub.d/99-madmin.cfg << 'GRUBEOF'
+GRUB_DEFAULT=saved
+GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT panic=10"
+GRUBEOF
+    update-grub >/dev/null 2>&1 || log_warning "update-grub failed: GRUB_DEFAULT=saved not applied"
+fi
 
 # Enable IP forwarding
 log_info "Enabling IP forwarding..."
 echo "net.ipv4.ip_forward = 1" > /etc/sysctl.d/99-madmin.conf
 sysctl -p /etc/sysctl.d/99-madmin.conf
 
-# Fail-closed firewall boot guard: drops all inbound/forward traffic at boot
-# (before the network is up) until madmin loads the real ruleset from the DB.
-# Runs before netfilter-persistent and restores ipsets so the persisted rules.v4
-# loads consistently. Recovery if madmin never starts is via hypervisor console.
-cp "$SCRIPT_DIR/madmin-firewall-boot.service" /etc/systemd/system/
+# Fail-closed firewall boot guard (madmin-firewall-boot.service, installed
+# above): drops all inbound/forward traffic at boot (before the network is up)
+# until madmin loads the real ruleset from the DB. Recovery if madmin never
+# starts is via hypervisor console.
+# madmin-update-recover.service finishes or undoes an update interrupted by a
+# reboot before MADMIN starts. madmin-rescue.timer: every 5 minutes, when
+# MADMIN is down or not connected, reports to the manager and runs the one
+# action a superuser chose there (restart, rollback, install a signed release).
 
 # Don't start yet — install module dependencies first
 systemctl daemon-reload
+systemctl enable madmind.service
 systemctl enable madmin.service
 systemctl enable madmin-firewall-boot.service
+systemctl enable madmin-update-recover.service
+systemctl enable --now madmin-rescue.timer
+systemctl enable --now madmin-boot-check.timer
 
 log_success "Systemd service configured."
 
@@ -540,7 +601,7 @@ log_success "Systemd service configured."
 log_info "Step 7/7: Installing module dependencies..."
 
 MODULE_COUNT=0
-for manifest in $INSTALL_DIR/backend/modules/*/manifest.json; do
+for manifest in $INSTALL_DIR/current/backend/modules/*/manifest.json; do
     [ -f "$manifest" ] || continue
     MODULE_COUNT=$((MODULE_COUNT + 1))
 
@@ -566,29 +627,22 @@ print(' '.join(deps))
         fi
     fi
 
-    # pip dependencies
-    PIP_DEPS=$(python3 -c "
-import json
-m = json.load(open('$manifest'))
-deps = m.get('system_dependencies', {}).get('pip', [])
-print(' '.join(deps))
-" 2>/dev/null)
-
-    if [ -n "$PIP_DEPS" ]; then
-        log_info "  Installing pip packages: $PIP_DEPS"
-        $INSTALL_DIR/venv/bin/pip install $PIP_DEPS -c $INSTALL_DIR/backend/requirements.lock
-    fi
+    # pip dependencies: already in the release's venv (madmin-update bootstrap)
 
     log_success "  $MODULE_NAME — dependencies installed."
 done
 
 if [ $MODULE_COUNT -eq 0 ]; then
-    log_warning "No modules found in $INSTALL_DIR/backend/modules/"
+    log_warning "No modules found in $INSTALL_DIR/current/backend/modules/"
 else
     log_success "$MODULE_COUNT modules detected, dependencies installed (modules disabled by default)."
 fi
 
 # --- Start service ---
+# The backend's socket: root and nginx only (the installer talks to it directly)
+BACKEND_SOCKET="/run/madmin/uvicorn.sock"
+backend_curl() { curl --unix-socket "$BACKEND_SOCKET" "$@"; }
+
 log_info "Starting MADMIN service..."
 systemctl restart madmin.service 2>/dev/null || systemctl start madmin.service
 
@@ -597,7 +651,7 @@ systemctl restart madmin.service 2>/dev/null || systemctl start madmin.service
 log_info "Waiting for backend to start..."
 BACKEND_READY="false"
 for _ in $(seq 1 90); do
-    if curl -sf -o /dev/null http://localhost:8000/api/health; then
+    if backend_curl -sf -o /dev/null http://localhost/api/health; then
         BACKEND_READY="true"
         break
     fi
@@ -615,10 +669,10 @@ PROV_OUT=$(mktemp)
 trap 'rm -f "$INIT_OUT" "$PROV_OUT"; reenable_unattended_upgrades' EXIT
 
 # Create the initial administrator user. /init answers only to direct
-# loopback calls (not through nginx), and only while no user exists.
+# calls on its socket (not through nginx), and only while no user exists.
 log_info "Creating administrator user..."
 INIT_BODY=$(python3 -c "import json,sys; print(json.dumps({'username':sys.argv[1],'password':sys.argv[2]}))" "$ADMIN_USERNAME" "$ADMIN_PASSWORD")
-INIT_HTTP=$(curl -s -o "$INIT_OUT" -w "%{http_code}" -X POST http://localhost:8000/api/auth/init \
+INIT_HTTP=$(backend_curl -s -o "$INIT_OUT" -w "%{http_code}" -X POST http://localhost/api/auth/init \
     -H "Content-Type: application/json" \
     -d "$INIT_BODY")
 if [ "$INIT_HTTP" = "201" ]; then
@@ -635,14 +689,14 @@ fi
 # WAN = default route, LAN = other physical NICs). Names are NOT hardcoded.
 log_info "Applying default firewall rules (dynamic interface detection)..."
 LOGIN_BODY=$(python3 -c "import urllib.parse,sys; print(urllib.parse.urlencode({'username':sys.argv[1],'password':sys.argv[2],'grant_type':'password'}))" "$ADMIN_USERNAME" "$ADMIN_PASSWORD")
-TOKEN_RESPONSE=$(curl -s -X POST http://localhost:8000/api/auth/token \
+TOKEN_RESPONSE=$(backend_curl -s -X POST http://localhost/api/auth/token \
     -H "Content-Type: application/x-www-form-urlencoded" \
     -d "$LOGIN_BODY")
 JWT_TOKEN=$(python3 -c "import json,sys; print(json.loads(sys.argv[1]).get('access_token',''))" "$TOKEN_RESPONSE")
 
 if [ -n "$JWT_TOKEN" ]; then
-    DEF_HTTP=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
-        "http://localhost:8000/api/firewall/apply-defaults" \
+    DEF_HTTP=$(backend_curl -s -o /dev/null -w "%{http_code}" -X POST \
+        "http://localhost/api/firewall/apply-defaults" \
         -H "Authorization: Bearer $JWT_TOKEN")
     if [ "$DEF_HTTP" = "200" ]; then
         log_success "Default firewall rules applied."
@@ -653,7 +707,7 @@ else
     log_warning "JWT unavailable. Firewall defaults skipped."
 fi
 
-# Managed LAN auto-provisioning (opt-in, used by automations such as madmin-hub).
+# Managed LAN auto-provisioning (opt-in, used by automations such as madmin-manager).
 # Binds DHCP + NAT to the LAN interface so VMs behind the router get connectivity
 # right away. The interface IP is NOT set here: it is assigned externally by the
 # WAN-managing software, and DHCP derives its subnet/gateway from that live IP.
@@ -664,14 +718,14 @@ if [ "$PROVISION_LAN" = "true" ]; then
         # is the managed LAN (DHCP/NAT), all are locked read-only.
         if [ -n "$PROVISION_LAN_IFACES" ]; then
             PROV_BODY=$(python3 -c "import json,sys; print(json.dumps({'interfaces':[s for s in sys.argv[1].split(',') if s.strip()]}))" "$PROVISION_LAN_IFACES")
-            PROV_HTTP=$(curl -s -o "$PROV_OUT" -w "%{http_code}" -X POST \
-                "http://localhost:8000/api/provisioning/managed-lan/enable" \
+            PROV_HTTP=$(backend_curl -s -o "$PROV_OUT" -w "%{http_code}" -X POST \
+                "http://localhost/api/provisioning/managed-lan/enable" \
                 -H "Authorization: Bearer $JWT_TOKEN" \
                 -H "Content-Type: application/json" \
                 -d "$PROV_BODY")
         else
-            PROV_HTTP=$(curl -s -o "$PROV_OUT" -w "%{http_code}" -X POST \
-                "http://localhost:8000/api/provisioning/managed-lan/enable" \
+            PROV_HTTP=$(backend_curl -s -o "$PROV_OUT" -w "%{http_code}" -X POST \
+                "http://localhost/api/provisioning/managed-lan/enable" \
                 -H "Authorization: Bearer $JWT_TOKEN")
         fi
         if [ "$PROV_HTTP" = "200" ]; then
@@ -701,8 +755,8 @@ fi
 if [ "$FORCE_PW_CHANGE" = "true" ]; then
     if [ -n "$JWT_TOKEN" ]; then
         log_info "Enabling forced password change at first login..."
-        PW_HTTP=$(curl -s -o /dev/null -w "%{http_code}" -X PATCH \
-            "http://localhost:8000/api/auth/users/$ADMIN_USERNAME" \
+        PW_HTTP=$(backend_curl -s -o /dev/null -w "%{http_code}" -X PATCH \
+            "http://localhost/api/auth/users/$ADMIN_USERNAME" \
             -H "Authorization: Bearer $JWT_TOKEN" \
             -H "Content-Type: application/json" \
             -d '{"must_change_password": true}')
@@ -716,17 +770,17 @@ if [ "$FORCE_PW_CHANGE" = "true" ]; then
     fi
 fi
 
-# Enable WAN protection (eth0 editing read-only, opt-in used by automations).
+# Enable WAN protection (default-route interface read-only, opt-in used by automations).
 if [ "$PROTECT_WAN" = "true" ]; then
     if [ -n "$JWT_TOKEN" ]; then
-        log_info "Enabling WAN protection (eth0 editing read-only)..."
-        WAN_HTTP=$(curl -s -o /dev/null -w "%{http_code}" -X PATCH \
-            "http://localhost:8000/api/settings/system" \
+        log_info "Enabling WAN protection (WAN editing read-only)..."
+        WAN_HTTP=$(backend_curl -s -o /dev/null -w "%{http_code}" -X PATCH \
+            "http://localhost/api/settings/system" \
             -H "Authorization: Bearer $JWT_TOKEN" \
             -H "Content-Type: application/json" \
             -d '{"wan_protection_enabled": true}')
         if [ "$WAN_HTTP" = "200" ]; then
-            log_success "WAN protection enabled: eth0 editing blocked."
+            log_success "WAN protection enabled: WAN editing blocked."
         else
             log_warning "Could not enable WAN protection (HTTP $WAN_HTTP)."
         fi
@@ -735,8 +789,21 @@ if [ "$PROTECT_WAN" = "true" ]; then
     fi
 fi
 
+# The defaults and the managed LAN change access to the machine: as changes
+# made with the admin's token they are loaded on trial (commit-confirm) and
+# would be undone after FIREWALL_CONFIRM_TIMEOUT or at the next restart. The
+# installer is the one who knows they are right: confirm them.
+if [ -n "$JWT_TOKEN" ]; then
+    CONFIRM_HTTP=$(backend_curl -s -o /dev/null -w "%{http_code}" -X POST \
+        "http://localhost/api/firewall/commit/confirm" \
+        -H "Authorization: Bearer $JWT_TOKEN")
+    if [ "$CONFIRM_HTTP" != "200" ]; then
+        log_warning "Firewall changes not confirmed (HTTP $CONFIRM_HTTP): confirm them from the banner in the UI within 2 minutes."
+    fi
+fi
+
 # If LAN provisioning enabled the DHCP module, restart the service so the module's
-# router is mounted cleanly (the isc-dhcp-server service runs regardless).
+# router is mounted cleanly (Kea runs regardless: madmind starts it).
 if [ "$PROVISION_LAN" = "true" ]; then
     log_info "Restarting MADMIN to mount the DHCP module..."
     systemctl restart madmin.service
@@ -767,7 +834,7 @@ port_listening() {
     ss -ltnH "sport = :$1" 2>/dev/null | grep -q .
 }
 
-# Ubuntu 24.04 starts sshd from ssh.socket, whose listening ports are generated
+# Ubuntu starts sshd from ssh.socket, whose listening ports are generated
 # from sshd_config: restarting ssh.service alone keeps listening on the old port
 # (LP: #2069041). Older layouts run ssh.service directly.
 reload_sshd() {
@@ -838,6 +905,56 @@ configure_ssh_port() {
     return 0
 }
 
+# MADMIN Manager enrollment (opt-in). Done from the CLI as root, never over HTTP:
+# the private key is generated here; a token (immediate) pins the manager CA, the
+# manager URL alone (--manager-url) makes a request to approve on the manager. A failure
+# does not fail the install: it can be repeated with the same command.
+MANAGER_RESULT="none"
+if [ -n "$MANAGER_TOKEN_FILE" ] && [ -z "$MANAGER_TOKEN" ]; then
+    if [ -r "$MANAGER_TOKEN_FILE" ]; then
+        MANAGER_TOKEN="$(tr -d '[:space:]' < "$MANAGER_TOKEN_FILE")"
+    else
+        log_warning "Manager token file not readable: $MANAGER_TOKEN_FILE"
+    fi
+fi
+if [ -n "$MANAGER_TOKEN" ]; then
+    log_info "Enrolling this instance to the MADMIN Manager..."
+    if (cd $INSTALL_DIR/current/backend && MADMIN_MANAGER_TOKEN="$MANAGER_TOKEN" $INSTALL_DIR/current/venv/bin/python -m core.manager enroll); then
+        MANAGER_RESULT="enrolled"
+        log_success "Instance enrolled to the MADMIN Manager."
+        if [ -n "$MANAGER_RESTORE" ]; then
+            if [ "$MANAGER_RESTORE" = "latest" ]; then RESTORE_ARGS="--latest"; else RESTORE_ARGS="--id $MANAGER_RESTORE"; fi
+            log_info "Restoring the configuration from the manager's backup ($MANAGER_RESTORE)..."
+            # The service may still be starting: the backups list needs the enrollment in place
+            if (cd $INSTALL_DIR/current/backend && $INSTALL_DIR/current/venv/bin/python -m core.manager restore $RESTORE_ARGS --yes); then
+                log_success "Configuration restored from the manager: MADMIN restarts."
+            else
+                log_warning "Restore from the manager failed. Retry with:"
+                log_warning "  cd $INSTALL_DIR/current/backend && sudo $INSTALL_DIR/current/venv/bin/python -m core.manager restore $RESTORE_ARGS"
+            fi
+        fi
+    else
+        MANAGER_RESULT="failed"
+        log_warning "Manager enrollment failed. Retry with:"
+        log_warning "  cd $INSTALL_DIR/current/backend && sudo MADMIN_MANAGER_TOKEN='<token>' $INSTALL_DIR/current/venv/bin/python -m core.manager enroll"
+    fi
+    unset MANAGER_TOKEN MADMIN_MANAGER_TOKEN
+elif [ -n "$MANAGER_URL" ]; then
+    if [ -n "$MANAGER_RESTORE" ]; then
+        log_warning "--manager-restore needs a token: after the approval run python -m core.manager restore --latest"
+    fi
+    log_info "Requesting enrollment to the MADMIN Manager (approval on the manager)..."
+    if (cd $INSTALL_DIR/current/backend && MADMIN_MANAGER_URL="$MANAGER_URL" MADMIN_MANAGER_CA_SHA256="$MANAGER_CA_SHA256" \
+            $INSTALL_DIR/current/venv/bin/python -m core.manager register); then
+        MANAGER_RESULT="pending"
+        log_success "Enrollment requested: approve it on the manager (Enrollment > In attesa)."
+    else
+        MANAGER_RESULT="failed"
+        log_warning "Manager registration failed. Retry with:"
+        log_warning "  cd $INSTALL_DIR/current/backend && sudo $INSTALL_DIR/current/venv/bin/python -m core.manager register --url $MANAGER_URL"
+    fi
+fi
+
 log_info "Moving SSH to port $MADMIN_SSH_PORT..."
 configure_ssh_port
 
@@ -856,7 +973,7 @@ echo ""
 echo "Database:"
 echo "  Name:     $DB_NAME"
 echo "  User:     $DB_USER"
-echo "  Password: in $INSTALL_DIR/backend/.env (root only)"
+echo "  Password: in $INSTALL_DIR/etc/madmin.env (root only)"
 echo ""
 
 # SSH: always spelled out, the port is not the one the operator connected on
@@ -887,9 +1004,15 @@ if [ "$FORCE_PW_CHANGE" = "true" ] || [ "$PROVISION_LAN" = "true" ] || [ "$PROTE
     echo "Auto-provisioning options enabled:"
     [ "$FORCE_PW_CHANGE" = "true" ] && echo "  - Forced password change at first login"
     [ "$PROVISION_LAN" = "true" ]  && echo "  - Managed LAN (interface + DHCP + NAT)"
-    [ "$PROTECT_WAN" = "true" ]    && echo "  - WAN edit protection (eth0 config read-only)"
+    [ "$PROTECT_WAN" = "true" ]    && echo "  - WAN edit protection (WAN config read-only)"
     echo ""
 fi
+
+case "$MANAGER_RESULT" in
+    enrolled) echo "MADMIN Manager: enrolled (status: cd $INSTALL_DIR/current/backend && sudo $INSTALL_DIR/current/venv/bin/python -m core.manager status)"; echo "" ;;
+    pending)  echo "MADMIN Manager: waiting for approval on the manager (connects by itself once approved)"; echo "" ;;
+    failed)   echo "MADMIN Manager: enrollment FAILED (see the warning above)"; echo "" ;;
+esac
 
 # Password reminder: only meaningful when a change is not already forced
 if [ "$FORCE_PW_CHANGE" = "true" ]; then

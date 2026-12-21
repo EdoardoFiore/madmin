@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse
 import os
 
 from config import get_settings
+from core.timeutil import utcnow
 
 # Configure logging
 logging.basicConfig(
@@ -83,6 +84,14 @@ async def lifespan(app: FastAPI):
     async with async_session_maker() as session:
         await login_rate_limiter.load_from_db(session)
     
+    # madmind (MADMIN 2): nothing depends on it yet, its absence is logged
+    from core.madmind import MadmindError, get_client as get_madmind
+    try:
+        md = await get_madmind().call("hello", {"client": f"madmin {MADMIN_VERSION}", "protocol": 1})
+        logger.info(f"madmind {md.get('daemon')} connected (protocol {md.get('protocol')})")
+    except MadmindError as e:
+        logger.warning(f"madmind not available: {e.message}")
+
     # Initialize firewall chains
     logger.info("Initializing firewall chains...")
     await firewall_orchestrator.initialize()
@@ -165,14 +174,33 @@ async def lifespan(app: FastAPI):
             await session.rollback()
             logger.error(f"Legacy geo: migration failed: {e}", exc_info=True)
 
+    # Commit-confirm: a change still unconfirmed when MADMIN stopped. If
+    # madmind went back to the confirmed ruleset meanwhile, the database
+    # goes back too before anything is loaded from it.
+    from core.firewall import commit as fw_commit
+    async with async_session_maker() as session:
+        try:
+            outcome = await fw_commit.recover(session)
+            if outcome:
+                logger.info(f"Firewall commit at startup: {outcome}")
+        except Exception as e:
+            logger.error(f"Firewall commit recovery failed on startup: {e}", exc_info=True)
+
     # Apply firewall rules from database
     async with async_session_maker() as session:
         try:
-            await firewall_orchestrator.apply_rules(session)
+            await firewall_orchestrator.apply_rules(session, version_kind="boot")
             # apply_rules keeps the forward section table in sync with the rules
             await session.commit()
         except Exception as e:
             logger.error(f"Firewall apply_rules failed on startup: {e}", exc_info=True)
+
+    # Reconcile worker: commits to module tables (core.firewall.triggers) and
+    # every minute rebuild the ruleset from the database; started before the
+    # modules' startup hooks
+    from core.firewall import nft_engine
+    nft_engine.start()
+    fw_commit.start()
 
     # Restore services that were UP before the last restart (non-blocking).
     # Runs each module's on_startup hook after firewall rules are applied, so
@@ -211,9 +239,15 @@ async def lifespan(app: FastAPI):
                             disk_used=stats["disk"]["used"],
                             disk_total=stats["disk"]["total"]
                         )
+                        from core.events import service as events
+                        events.check_usage("disk", stats["disk"]["percent"])
+                        events.check_usage("ram", stats["memory"]["percent"])
                     
                     # Collect network traffic
                     await save_network_traffic(session)
+                    # Firewall activity (dashboard)
+                    from core.system.service import save_firewall_stats
+                    await save_firewall_stats(session)
             except Exception:
                 logger.exception("Background stats collection error")
             
@@ -244,7 +278,7 @@ async def lifespan(app: FastAPI):
                         logger.info(f"Starting scheduled backup (frequency: {settings.frequency})")
                         # Marked before running: a backup that crashes the task
                         # must not be retried every minute
-                        settings.last_run_time = datetime.utcnow()
+                        settings.last_run_time = utcnow()
                         settings.last_run_status = "running"
                         session.add(settings)
                         await session.commit()
@@ -264,10 +298,16 @@ async def lifespan(app: FastAPI):
                         session.add(settings)
                         await session.commit()
 
+                        from core.events import service as events
                         if backup_result.get("success"):
                             logger.info(f"Scheduled backup completed: {backup_result.get('archive')}")
+                            events.system("backup.scheduled_done", "scheduled backup completed",
+                                          data={"archive": backup_result.get("archive")})
                         else:
                             logger.error(f"Scheduled backup failed: {backup_result.get('errors')}")
+                            events.system("backup.scheduled_failed", "scheduled backup failed", level="error",
+                                          data={"status": settings.last_run_status,
+                                                "errors": "; ".join(map(str, backup_result.get("errors") or []))})
 
             except Exception:
                 logger.exception("Scheduled backup task error")
@@ -297,6 +337,13 @@ async def lifespan(app: FastAPI):
                 async with async_session_maker() as session:
                     await cleanup_old_logs(session)
                     await login_rate_limiter.cleanup_stale(session)
+                async with async_session_maker() as session:
+                    await events_service.cleanup(session)
+                    await events_service.check_expiring(session)
+                async with async_session_maker() as session:
+                    await blocked_service.cleanup(session)
+                async with async_session_maker() as session:
+                    await traffic_service.cleanup(session)
             except asyncio.CancelledError:
                 break
             except Exception:
@@ -305,8 +352,29 @@ async def lifespan(app: FastAPI):
     audit_task = asyncio.create_task(audit_cleanup_task())
     logger.info("Audit log cleanup task started (every 24h)")
 
+    # Events (2.28.0): madmind's read every few seconds; MADMIN's start
+    # recorded, with the version change when there was one (update, rollback)
+    from core.blocked import service as blocked_service
+    from core.traffic import service as traffic_service
+    from core.events import service as events_service
+    events_running = True
+    events_task = asyncio.create_task(events_service.ingest_loop(lambda: not events_running), name="events-ingest")
+    # Blocked packets (2.29.0): madmind's NFLOG reader, read the same way
+    blocked_task = asyncio.create_task(blocked_service.ingest_loop(lambda: not events_running),
+                                       name="blocked-ingest")
+    # Traffic log (2.30.0): connections of logging rules, when they end
+    traffic_ingest_task = asyncio.create_task(traffic_service.ingest_loop(lambda: not events_running),
+                                              name="traffic-ingest")
+    # Size cap of the traffic + blocked logs (oldest days dropped first)
+    logs_cap_task = asyncio.create_task(traffic_service.cap_loop(lambda: not events_running), name="logs-cap")
+    try:
+        async with async_session_maker() as session:
+            await events_service.record_start(session, MADMIN_VERSION)
+    except Exception:
+        logger.exception("Start event not recorded")
+
     # Start address-object dynamic refresh task (daily at midnight): re-resolve
-    # fqdn objects and re-download geo country lists, rebuilding their ipsets.
+    # fqdn objects and re-download geo country lists, then reload the ruleset.
     import json as _json
     from core.firewall import addresses as fw_addresses
     from core.firewall.models import AddressObject
@@ -321,7 +389,7 @@ async def lifespan(app: FastAPI):
         return (next_midnight - now).total_seconds()
 
     async def address_refresh_task():
-        """Refresh fqdn/geo address-object ipsets every day at midnight."""
+        """Refresh fqdn/geo address objects every day at midnight."""
         while address_refresh_running:
             try:
                 await asyncio.sleep(_seconds_until_midnight())
@@ -349,14 +417,18 @@ async def lifespan(app: FastAPI):
                         })
                     fresh = await asyncio.to_thread(fw_addresses.refresh_dynamic, obj_dicts)
                     if fresh:
-                        now = datetime.utcnow()
+                        now = utcnow()
                         for o in objs:
                             if o.ref_key in fresh:
                                 o.resolved_ips = _json.dumps(fresh[o.ref_key])
                                 o.resolved_at = now
                                 session.add(o)
                         await session.commit()
+                    nft_engine.request_reconcile()
                     logger.info(f"Address: refreshed {len(objs)} dynamic objects (fqdn/geo)")
+                    from core.events import service as events
+                    events.system("firewall.addresses_refreshed", f"{len(objs)} fqdn/geo address object(s) refreshed",
+                                  data={"objects": len(objs), "changed": len(fresh or {})})
             except asyncio.CancelledError:
                 break
             except Exception:
@@ -377,7 +449,7 @@ async def lifespan(app: FastAPI):
                 async with async_session_maker() as session:
                     await firewall_orchestrator.snapshot_counters(session)
                     await session.execute(sa_delete(RuleTrafficSample).where(
-                        RuleTrafficSample.ts < datetime.utcnow() - timedelta(days=7)))
+                        RuleTrafficSample.ts < utcnow() - timedelta(days=7)))
                     await session.commit()
             except asyncio.CancelledError:
                 break
@@ -385,6 +457,10 @@ async def lifespan(app: FastAPI):
                 logger.exception("Firewall traffic sampling error")
 
     traffic_task = spawn_background(traffic_sample_task(), "firewall-traffic-sampling")
+
+    # The panel's certificate where madmind keeps it (once, after the update)
+    from core.settings.service import network_service
+    spawn_background(network_service.setup(), "panel-setup")
 
     # Traffic captures: none survives a restart; the pcap of an ended one is
     # removed once its download window is over
@@ -395,7 +471,7 @@ async def lifespan(app: FastAPI):
         while True:
             try:
                 await asyncio.sleep(300)
-                fw_capture.cleanup_expired()   # on the loop: it edits the session registry
+                await fw_capture.cleanup_expired()
             except asyncio.CancelledError:
                 break
             except Exception:
@@ -410,6 +486,21 @@ async def lifespan(app: FastAPI):
     syslog_task = spawn_background(syslog_forwarder.run(), "syslog-forwarder")
     logger.info("Syslog forwarder task started")
 
+    # MADMIN Manager agent (idle until the instance is enrolled) and the expiry of
+    # manager support accesses
+    from core.manager.client import manager_agent, load_command_handlers
+    from core.manager.support import sweeper as manager_support_sweeper
+    load_command_handlers()
+    manager_task = spawn_background(manager_agent.run(), "manager-agent")
+    manager_sweeper_task = spawn_background(manager_support_sweeper(), "manager-support-sweeper")
+    from core.manager import updates as manager_updates
+    manager_updates_task = spawn_background(manager_updates.run(), "manager-release-index")
+    from core.manager import autoupdate as manager_autoupdate
+    manager_autoupdate_task = spawn_background(manager_autoupdate.run(), "manager-autoupdate")
+    # A kernel on trial on an instance without a manager is confirmed here
+    from core.manager.osactions import local_kernel_confirm
+    kernel_confirm_task = spawn_background(local_kernel_confirm(), "kernel-local-confirm")
+
     logger.info("MADMIN ready!")
     sdnotify.notify("READY=1")
     
@@ -417,6 +508,17 @@ async def lifespan(app: FastAPI):
     
     # Shutdown
     logger.info("MADMIN shutting down...")
+    events_running = False
+    events_service.system("madmin.stopping", f"MADMIN {MADMIN_VERSION} stopping", data={"version": MADMIN_VERSION})
+    try:
+        from core.audit.writer import event_writer
+        await asyncio.wait_for(event_writer.stop(), timeout=5)
+    except Exception:
+        pass
+    events_task.cancel()
+    blocked_task.cancel()
+    traffic_ingest_task.cancel()
+    logs_cap_task.cancel()
     sdnotify.notify("STOPPING=1")
     watchdog_task.cancel()
     stats_task_running = False
@@ -428,9 +530,16 @@ async def lifespan(app: FastAPI):
     audit_task.cancel()
     address_task.cancel()
     syslog_task.cancel()
+    manager_task.cancel()
+    manager_sweeper_task.cancel()
+    manager_updates_task.cancel()
+    manager_autoupdate_task.cancel()
+    kernel_confirm_task.cancel()
     traffic_task.cancel()
     capture_task.cancel()
     restore_task.cancel()
+    await nft_engine.stop()
+    await fw_commit.stop()
     await fw_capture.stop_all()
     try:
         await restore_task
@@ -456,6 +565,12 @@ async def lifespan(app: FastAPI):
         await syslog_task
     except asyncio.CancelledError:
         pass
+    for task in (manager_task, manager_sweeper_task, manager_updates_task, manager_autoupdate_task,
+                 kernel_confirm_task):
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
     # Write the audit entries still queued
     from core.audit.writer import audit_writer
@@ -524,11 +639,16 @@ def create_app() -> FastAPI:
     from core.files.router import router as files_router
     from core.backup.router import router as backup_router
     from core.system.router import router as system_router
+    from core.versions.router import router as versions_router
     from core.services.router import router as services_router
     from core.network.router import router as network_router
     from core.cron.router import router as cron_router
     from core.audit.router import router as audit_router
+    from core.events.router import router as events_router
+    from core.blocked.router import router as blocked_router
+    from core.traffic.router import router as traffic_router
     from core.provisioning.router import router as provisioning_router
+    from core.manager.router import router as manager_router
     
     app.include_router(auth_router)
     app.include_router(firewall_router)
@@ -538,11 +658,16 @@ def create_app() -> FastAPI:
     app.include_router(files_router)
     app.include_router(backup_router)
     app.include_router(system_router)
+    app.include_router(versions_router)
     app.include_router(services_router)
     app.include_router(network_router)
     app.include_router(cron_router)
     app.include_router(audit_router)
+    app.include_router(events_router)
+    app.include_router(blocked_router)
+    app.include_router(traffic_router)
     app.include_router(provisioning_router)
+    app.include_router(manager_router)
     
     # UI Router for frontend
     from core.auth.dependencies import get_current_user
@@ -626,11 +751,4 @@ def create_app() -> FastAPI:
 app = create_app()
 
 
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run(
-        "main:app",
-        host="0.0.0.0",
-        port=8000,
-        reload=settings.debug
-    )
+

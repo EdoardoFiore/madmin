@@ -10,6 +10,7 @@ from typing import Optional, List, Set, TYPE_CHECKING
 from datetime import datetime
 import re
 import uuid
+from core.timeutil import utcnow
 
 if TYPE_CHECKING:
     from core.modules.models import InstalledModule
@@ -81,8 +82,14 @@ class User(SQLModel, table=True):
     # clean up, nothing to "unrevoke", and a new login is never affected.
     tokens_valid_after: Optional[datetime] = Field(default=None)
 
+    # Temporary support account opened by the MADMIN Manager (core/manager/support.py):
+    # hidden from user management and backups, no password login (only a
+    # one-time ticket), removed when it expires
+    is_manager_support: bool = Field(default=False)
+    expires_at: Optional[datetime] = Field(default=None)  # None = permanent account
+
     # Metadata
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
     last_login: Optional[datetime] = Field(default=None)
 
     # What to grant this user on modules activated *later*. A module's slugs do
@@ -151,7 +158,7 @@ class LoginAttempt(SQLModel, table=True):
     attempts: int = Field(default=0)
     block_count: int = Field(default=0)
     blocked_until: Optional[datetime] = Field(default=None)
-    last_attempt: datetime = Field(default_factory=datetime.utcnow)
+    last_attempt: datetime = Field(default_factory=utcnow)
 
 
 # --- Pydantic Schemas for API ---
@@ -212,6 +219,8 @@ class UserResponse(SQLModel):
     is_active: bool
     is_superuser: bool
     is_protected: bool = False
+    # A manager operator's support account (core/manager/support.py)
+    is_manager_support: bool = False
     totp_enabled: bool = False
     totp_enforced: bool = False
     totp_locked: bool = False

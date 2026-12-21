@@ -1,70 +1,44 @@
 """
 WireGuard post_restore hook.
 
-Regenerates all WireGuard .conf files from DB data.
-Uses existing WireGuardService functions — no code duplication.
+The restored rows become the desired interfaces: sync.apply builds them
+from the database checking every value again (rows come from the archive
+without the API validators: an instance or client that fails is left out),
+and madmind checks them once more. Nothing is written as a file.
 """
 import logging
-from pathlib import Path
-from ipaddress import ip_network
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from core.fsutil import atomic_write
 
 logger = logging.getLogger("hook_post_restore")
 
-WG_CONFIG_DIR = Path("/etc/wireguard")
-
 
 async def run(session: AsyncSession):
-    """Regenerate WireGuard configs from imported DB data."""
-    from modules.wireguard.models import WgInstance, WgClient
-    from modules.wireguard.service import WireGuardService
-    
-    logger.info("Running WireGuard post_restore hook")
-    
-    WG_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    
-    # Get all instances
-    result = await session.execute(select(WgInstance))
-    instances = result.scalars().all()
-    
-    for instance in instances:
-        # Compute server address from subnet (first host IP + prefix length)
-        network = ip_network(instance.subnet, strict=False)
-        server_ip = str(list(network.hosts())[0])
-        address = f"{server_ip}/{network.prefixlen}"
-        
-        # Generate server [Interface] section
-        config = WireGuardService.create_server_config(
-            interface=instance.interface,
-            port=instance.port,
-            private_key=instance.private_key,
-            address=address
-        )
-        
-        # Add [Peer] sections for all clients
-        clients_result = await session.execute(
-            select(WgClient).where(WgClient.instance_id == instance.id)
-        )
-        clients = clients_result.scalars().all()
-        
-        for client in clients:
-            peer_section = f"\n[Peer]\n"
-            peer_section += f"# {client.name}\n"
-            peer_section += f"PublicKey = {client.public_key}\n"
-            
-            if client.preshared_key:
-                peer_section += f"PresharedKey = {client.preshared_key}\n"
-            
-            # AllowedIPs for server side is always client's allocated IP
-            peer_section += f"AllowedIPs = {client.allocated_ip}\n"
-            config += peer_section
-        
-        # Write config file
-        config_path = WG_CONFIG_DIR / f"{instance.interface}.conf"
-        atomic_write(config_path, config, mode=0o600)
-        
-        logger.info(f"Regenerated {instance.interface}.conf with {len(clients)} peers")
-    
-    logger.info(f"WireGuard post_restore complete: {len(instances)} instances regenerated")
+    from modules.wireguard.models import WgInstance
+    from modules.wireguard import sync
+
+    # The NAT an instance from before 2.32.0 had becomes its nat_lan
+    try:
+        await sync.settle_nat_lan(session)
+    except Exception as e:
+        logger.error(f"WireGuard post_restore: NAT towards the LANs not settled: {e}", exc_info=True)
+        await session.rollback()
+
+    # Keys still plain (before 2.26.0, an old archive) sealed by madmind
+    from core import vault
+    try:
+        await sync.seal_existing(session)
+    except vault.VaultError as e:
+        await session.rollback()
+        logger.error(f"WireGuard post_restore: keys not sealed: {e}")
+    try:
+        reply = await sync.apply(session)
+    except sync.WgSyncError as e:
+        logger.error(f"WireGuard post_restore: madmind did not take the interfaces: {e}")
+        return
+    live = await sync.status()
+    for instance in (await session.execute(select(WgInstance))).scalars().all():
+        instance.status = "running" if instance.enabled and instance.interface in live else "stopped"
+    await session.commit()
+    logger.info(f"WireGuard post_restore: created {reply.get('created')}, updated {reply.get('updated')}, "
+                f"removed {reply.get('removed')}, left out {list(reply.get('skipped', {}))}")

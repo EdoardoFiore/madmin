@@ -8,7 +8,7 @@
 import {
     apiPost, apiPatch, showToast, escapeHtml, isValidIP,
     CRYPTO_OPTIONS, getEncryptionOptions, getDhGroups,
-    buildProposal, parseProposal, selectOptions
+    buildProposal, parseProposal, selectOptions, pqKeOptions
 } from '/static/modules/strongswan/views/utils.js';
 import { t } from '/static/js/i18n.js';
 
@@ -270,6 +270,13 @@ export function showTunnelForm(tunnel, onSave) {
                                         ${renderDhCheckboxes(ikeVersion, proposal.dh || ['modp2048'])}
                                     </div>
                                 </div>
+
+                                <!-- Additional post-quantum key exchange (IKEv2, RFC 9370) -->
+                                <div class="mb-3" id="pq-ke-container" style="${String(ikeVersion) === '1' ? 'display:none' : ''}">
+                                    <label class="form-label">${t('strongswan.pqKeLabel')}</label>
+                                    <select class="form-select" id="tunnel-pq-ke">${pqKeOptions(proposal.pqKe)}</select>
+                                    <small class="form-hint">${t('strongswan.pqKeHint')}</small>
+                                </div>
                                 
                                 <div class="row">
                                     <div class="col-md-6 mb-3">
@@ -354,6 +361,11 @@ function updateIkeVersionOptions(version) {
     const modeContainer = document.getElementById('ikev1-mode-container');
     if (modeContainer) {
         modeContainer.style.display = version === '1' ? '' : 'none';
+    }
+    // The additional key exchanges exist only in IKEv2
+    const pqContainer = document.getElementById('pq-ke-container');
+    if (pqContainer) {
+        pqContainer.style.display = version === '1' ? 'none' : '';
     }
 
     // Update all encryption dropdowns in proposal pairs
@@ -441,16 +453,17 @@ async function saveTunnel() {
 
     // Build proposal string: enc-integ-dh,enc-integ-dh,...
     // For multiple DH, append each DH to first proposal pair
+    const pqKe = ikeVersion === '2' ? (document.getElementById('tunnel-pq-ke')?.value || '') : '';
     const proposals = [];
     proposalPairs.forEach((pair, idx) => {
         if (idx === 0) {
             // First pair gets all DH groups
             dhGroups.forEach(dh => {
-                proposals.push(buildProposal(pair.enc, pair.integ, dh));
+                proposals.push(buildProposal(pair.enc, pair.integ, dh, pqKe));
             });
         } else {
             // Other pairs use first DH group
-            proposals.push(buildProposal(pair.enc, pair.integ, dhGroups[0]));
+            proposals.push(buildProposal(pair.enc, pair.integ, dhGroups[0], pqKe));
         }
     });
     const proposal = proposals.join(',');

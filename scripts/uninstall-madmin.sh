@@ -7,13 +7,13 @@
 # version can be installed cleanly. Reverses, in order:
 #   - systemd services (madmin.service, madmin-firewall-boot.service)
 #   - Nginx site config (restores the default site if present)
-#   - firewall persistence + fail-closed DROP policy (RESET to ACCEPT)
+#   - the firewall (table inet madmin + boot copy: no fail-closed DROP left)
 #   - PostgreSQL database and user
 #   - IP-forwarding sysctl drop-in
 #   - the /opt/madmin install directory (code, venv, data, SSL, uploads)
 #
 # By design it does NOT:
-#   - uninstall apt packages (postgres, nginx, python, iptables, module
+#   - uninstall apt packages (postgres, nginx, python, nftables, module
 #     dependencies like bind9/openvpn/...). Use --purge-packages for that.
 #   - touch any host data outside the MADMIN footprint.
 #
@@ -64,13 +64,14 @@ fi
 # --- Confirmation ---
 echo ""
 log_warning "This will REMOVE the MADMIN installation:"
-echo "  - systemd services: madmin.service, madmin-firewall-boot.service,"
+echo "  - systemd services: madmin, madmin-firewall-boot, madmin-update-recover, madmin-rescue,"
 echo "    nginx-revproxy.service (reverse proxy module instance, if present)"
-echo "  - Nginx site: /etc/nginx/sites-available/madmin.conf"
+echo "  - Nginx site: /etc/nginx/sites-available/madmin.conf and the way to the backend"
+echo "  - system user: madmin"
 echo "  - reverse proxy instance config: /etc/nginx-revproxy and its certbot"
 echo "    renewal hook (logs and certificates are kept)"
-echo "  - firewall persistence in /etc/iptables (rules.v4, ipsets.conf) and"
-echo "    the running ruleset will be FLUSHED and policies reset to ACCEPT"
+echo "  - the firewall: nftables table inet madmin and its boot copy"
+echo "    (/var/lib/madmind/firewall.nft); other rules are left alone"
 echo "  - sysctl drop-in: /etc/sysctl.d/99-madmin.conf"
 if [ "$KEEP_DB" = "true" ]; then
     echo "  - PostgreSQL DB/user: KEPT (--keep-db)"
@@ -94,11 +95,22 @@ fi
 # --- Step 1: Stop and remove systemd services ---
 log_info "Step 1/7: Removing systemd services..."
 
-for svc in madmin.service madmin-firewall-boot.service nginx-revproxy.service; do
+# Units of the installed release (an update may have added some) and the known ones
+RELEASE_UNITS=$(ls /opt/madmin/current/scripts/systemd/ 2>/dev/null | grep -E '\.(service|timer)$' || true)
+for svc in $RELEASE_UNITS madmin.service madmin-prepare.service madmin-firewall-boot.service madmin-update-recover.service \
+           madmin-rescue.timer madmin-rescue.service nginx-revproxy.service; do
     systemctl stop "$svc" 2>/dev/null || true
     systemctl disable "$svc" 2>/dev/null || true
     rm -f "/etc/systemd/system/$svc"
 done
+# Policy files shipped by the releases, and the update time set by the manager
+rm -f /etc/apt/apt.conf.d/99madmin-unattended-upgrades
+rm -rf /etc/systemd/system/apt-daily-upgrade.timer.d/50-madmin.conf
+systemctl daemon-reload 2>/dev/null || true
+if [ -f /etc/default/grub.d/99-madmin.cfg ]; then
+    rm -f /etc/default/grub.d/99-madmin.cfg
+    update-grub >/dev/null 2>&1 || true
+fi
 # Reverse proxy module: dedicated nginx instance (see modules/reverseproxy)
 rm -rf /etc/nginx-revproxy /var/lib/nginx-revproxy
 rm -f /etc/logrotate.d/nginx-revproxy
@@ -113,6 +125,8 @@ log_info "Step 2/7: Removing Nginx site configuration..."
 
 rm -f /etc/nginx/sites-enabled/madmin.conf
 rm -f /etc/nginx/sites-available/madmin.conf
+rm -f /etc/nginx/sites-enabled/madmin-public.conf /etc/nginx/sites-available/madmin-public.conf
+rm -f /etc/nginx/conf.d/madmin-backend.conf /etc/nginx/snippets/madmin-proxy.conf
 
 # setup-madmin.sh deletes the default site; restore it if the sample exists
 # and no other enabled site remains, so nginx still has something to serve.
@@ -131,36 +145,24 @@ fi
 log_success "Nginx site removed."
 
 # --- Step 3: Reset the firewall (CRITICAL) ---
-# The fail-closed boot guard persists an INPUT/FORWARD DROP policy in
-# /etc/iptables/rules.v4. Leaving it after removing madmin would lock the host
-# out on the next reboot (nothing rebuilds the ACCEPT ruleset). Flush now and
-# drop the persisted files.
+# MADMIN's whole firewall is table inet madmin (input/forward policy drop),
+# loaded at boot from madmind's copy by madmin-firewall-boot. Leaving either
+# after removing madmin would lock the host out (nothing rebuilds the
+# ruleset). Rules of others (other nft tables, iptables) are left alone.
 log_info "Step 3/7: Resetting firewall to a clean, open state..."
 
-if command -v iptables >/dev/null 2>&1; then
-    iptables -P INPUT ACCEPT
-    iptables -P FORWARD ACCEPT
-    iptables -P OUTPUT ACCEPT
-    iptables -t nat -F 2>/dev/null || true
-    iptables -t mangle -F 2>/dev/null || true
-    iptables -F 2>/dev/null || true
-    iptables -X 2>/dev/null || true
+if command -v nft >/dev/null 2>&1; then
+    nft delete table inet madmin 2>/dev/null || true
 fi
+rm -f /var/lib/madmind/firewall.nft
 
-# Destroy any MADMIN/module ipsets, then all remaining sets (best effort).
-if command -v ipset >/dev/null 2>&1; then
-    ipset flush 2>/dev/null || true
-    ipset destroy 2>/dev/null || true
+# Up to 2.10 MADMIN used iptables and ipset: what an older install may have
+# left persisted (rules.v4 only when it still holds MADMIN chains)
+rm -f /etc/iptables/ipsets.conf
+if grep -qs -e ':MADMIN_' -e ':MOD_' /etc/iptables/rules.v4; then
+    rm -f /etc/iptables/rules.v4
 fi
-
-rm -f /etc/iptables/rules.v4 /etc/iptables/ipsets.conf
-
-# Persist the clean state so a stray netfilter-persistent run can't reload stale
-# DROP rules (the file was just deleted, so save an explicit ACCEPT ruleset).
-if command -v netfilter-persistent >/dev/null 2>&1; then
-    netfilter-persistent save 2>/dev/null || true
-fi
-log_success "Firewall reset (policies ACCEPT, persisted rules removed)."
+log_success "Firewall reset (table inet madmin and its boot copy removed)."
 
 # --- Step 4: Remove PostgreSQL database and user ---
 if [ "$KEEP_DB" = "true" ]; then
@@ -189,9 +191,22 @@ rm -f /etc/sysctl.d/99-madmin.conf
 sysctl --system >/dev/null 2>&1 || true
 log_success "sysctl drop-in removed."
 
+# MADMIN Manager support SSH (core/manager/sshd.py). The manager is not told: a reinstall
+# (the upgrade path) re-enrolls with a re-enroll token and keeps the identity.
+if [ -f /etc/ssh/sshd_config.d/20-madmin-manager.conf ]; then
+    log_info "Removing MADMIN Manager SSH configuration..."
+    rm -f /etc/ssh/sshd_config.d/20-madmin-manager.conf /etc/ssh/madmin_manager_ca.pub
+    rm -rf /etc/ssh/madmin_principals
+    systemctl try-reload-or-restart ssh.service >/dev/null 2>&1 || true
+fi
+
 # --- Step 6: Remove the install directory ---
 log_info "Step 6/7: Removing $INSTALL_DIR..."
-rm -rf "$INSTALL_DIR"
+rm -rf "$INSTALL_DIR" /run/madmin
+# The backend's user (only the system account MADMIN created)
+if MADMIN_UID="$(id -u madmin 2>/dev/null)" && [ "$MADMIN_UID" -lt 1000 ]; then
+    userdel madmin 2>/dev/null || log_warning "Could not remove the user madmin."
+fi
 log_success "Install directory removed."
 
 # --- Step 7: Optionally purge apt packages ---
@@ -202,7 +217,7 @@ if [ "$PURGE_PACKAGES" = "true" ]; then
     DEBIAN_FRONTEND=noninteractive apt-get purge -y \
         postgresql postgresql-contrib \
         nginx \
-        iptables-persistent ipset conntrack \
+        conntrack \
         2>/dev/null || log_warning "Some packages could not be purged."
     apt-get autoremove -y 2>/dev/null || true
     log_success "Packages purged."

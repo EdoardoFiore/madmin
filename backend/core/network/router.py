@@ -59,7 +59,20 @@ async def _locked_interfaces(session: AsyncSession) -> Set[str]:
     result = await session.execute(select(SystemSettings).where(SystemSettings.id == 1))
     settings = result.scalar_one_or_none()
     if settings and getattr(settings, "wan_protection_enabled", False):
-        locked.add(get_default_interface() or WAN_INTERFACE_FALLBACK)
+        # The locked name is the one captured when protection was enabled, NOT the
+        # live default route (which a network.manage user can move to a LAN).
+        wan = getattr(settings, "wan_protection_interface", None)
+        if not wan:
+            # Back-compat safety net for a row enabled before the name was stored:
+            # capture it now, while the default route is still the real WAN.
+            wan = get_default_interface() or WAN_INTERFACE_FALLBACK
+            try:
+                settings.wan_protection_interface = wan
+                session.add(settings)
+                await session.commit()
+            except Exception:
+                await session.rollback()
+        locked.add(wan)
 
     from core.provisioning.service import provisioning_service, parse_locked
     prov = await provisioning_service.get_or_create_settings(session)
@@ -153,8 +166,10 @@ async def get_network_interfaces(
     # The default-route interface (the WAN): the firewall editor turns NAT on
     # by default only for policies going out of it
     default_if = await asyncio.to_thread(get_default_interface)
+    netplan = await netplan_service.get_all_interface_configs()
     for iface in interfaces:
         iface["default_route"] = iface.get("name") == default_if
+        iface["netplan"] = netplan.get(iface.get("name"))
     return {"interfaces": interfaces}
 
 
@@ -165,7 +180,7 @@ async def get_interface_config(
 ):
     """Get netplan configuration for a specific interface."""
     _validate_interface_name(interface)
-    config = netplan_service.get_interface_config(interface)
+    config = await netplan_service.get_interface_config(interface)
     return {
         "interface": interface,
         "config": config,
@@ -193,8 +208,7 @@ async def set_interface_config(
             detail=f"Interface {interface} is externally managed and not modifiable."
         )
 
-    success, message = await asyncio.to_thread(
-        netplan_service.set_interface_config,
+    success, message = await netplan_service.set_interface_config(
         interface=interface,
         dhcp4=config.dhcp4,
         addresses=config.addresses,
@@ -228,7 +242,7 @@ async def delete_interface_config(
             detail=f"Interface {interface} is externally managed and not modifiable."
         )
 
-    success, message = netplan_service.delete_interface_config(interface)
+    success, message = await netplan_service.delete_interface_config(interface)
     
     if not success:
         raise HTTPException(status_code=404, detail=message)
@@ -248,7 +262,7 @@ async def apply_netplan(
     After apply, the firewall gateway protection is rebuilt to reflect the
     new network topology (new/removed/changed LAN interfaces).
     """
-    success, message = await asyncio.to_thread(netplan_service.apply_netplan)
+    success, message = await netplan_service.apply_netplan()
 
     if not success:
         raise HTTPException(status_code=500, detail=message)

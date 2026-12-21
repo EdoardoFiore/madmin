@@ -59,7 +59,7 @@ export function interfaceSelect(id, selected = '', opts = {}) {
     return `<select class="${className}" id="${id}">${options}</select>`;
 }
 
-/** IPv4 addresses of the interfaces an out-interface match covers (iptables "eth+" = prefix). */
+/** IPv4 addresses of the interfaces an out-interface match covers ("eth+" = prefix). */
 function addressesOf(outIf) {
     if (!outIf) return [];
     const ifaces = cachedInterfaces();

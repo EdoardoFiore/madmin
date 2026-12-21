@@ -13,6 +13,7 @@ from core.validation import ModuleRuleValidators, VpnInstanceValidators, check_c
 from sqlalchemy import Text
 from pydantic import field_validator
 import uuid
+from core.timeutil import utcnow
 
 
 class OvpnInstance(SQLModel, table=True):
@@ -42,17 +43,31 @@ class OvpnInstance(SQLModel, table=True):
     auth: str = Field(default="SHA256", max_length=20)  # HMAC algorithm
     tls_version_min: str = Field(default="1.2", max_length=10)
 
-    # PKI - stored paths, actual certs on filesystem
-    # /etc/openvpn/server/{id}/easy-rsa/pki/
+    # PKI (2.27.0): made by madmind; certificates and CRL as PEM, keys sealed
+    # (core.vault: ovpn_ca_key, ovpn_server_key, ovpn_tls_server)
     ca_cert_expiry: Optional[datetime] = None
     server_cert_expiry: Optional[datetime] = None
     cert_duration_days: int = Field(default=3650)  # Default 10 years
+    ca_cert: Optional[str] = Field(default=None, sa_column=Column(Text))
+    ca_key: Optional[str] = Field(default=None, sa_column=Column(Text))
+    server_cert: Optional[str] = Field(default=None, sa_column=Column(Text))
+    server_key: Optional[str] = Field(default=None, sa_column=Column(Text))
+    server_serial: Optional[str] = Field(default=None, max_length=64)
+    tls_server_key: Optional[str] = Field(default=None, sa_column=Column(Text))
+    crl: Optional[str] = Field(default=None, sa_column=Column(Text))
+    crl_next_update: Optional[datetime] = None
+    crl_number: int = Field(default=0)
+    # [{"serial": hex, "revoked_at": unix seconds}], kept in every new CRL
+    revoked_serials: List[Dict] = Field(default=[], sa_column=Column(JSON))
 
     # Firewall
     firewall_default_policy: str = Field(default="ACCEPT")
     # Server-only: enable bidirectional LAN<->VPN routing without MASQUERADE
     site_to_site: bool = Field(default=False)
     site_to_site_lans: List[str] = Field(default=[], sa_column=Column(JSON))
+    # Server-only: NAT of the VPN traffic towards the internal networks too, not
+    # just the WAN. None = row from before 2.32.0, settled at startup/restore
+    nat_lan: Optional[bool] = Field(default=None)
 
     # Status
     status: str = Field(default="stopped")  # "stopped", "running"
@@ -70,10 +85,11 @@ class OvpnInstance(SQLModel, table=True):
     auto_restart: bool = Field(default=True)
     auth_user_pass_required: bool = Field(default=False)
     auth_username: Optional[str] = Field(default=None, max_length=255)
-    auth_password: Optional[str] = Field(default=None, max_length=255)
+    # sealed by madmind (core.vault, 2.26.0): longer than the password
+    auth_password: Optional[str] = Field(default=None, sa_column=Column(Text))
 
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
     
     # Relationships
     clients: List["OvpnClient"] = Relationship(
@@ -100,6 +116,10 @@ class OvpnClient(SQLModel, table=True):
     # Certificate tracking
     cert_expiry: Optional[datetime] = None
     cert_fingerprint: Optional[str] = Field(default=None, max_length=100)
+    # 2.27.0: the certificate (PEM) and its key sealed by madmind (ovpn_client_key)
+    cert: Optional[str] = Field(default=None, sa_column=Column(Text))
+    key: Optional[str] = Field(default=None, sa_column=Column(Text))
+    cert_serial: Optional[str] = Field(default=None, max_length=64)
     
     # Site-to-site: LANs reachable behind this specific client
     remote_lans: List[str] = Field(default=[], sa_column=Column(JSON))
@@ -108,7 +128,7 @@ class OvpnClient(SQLModel, table=True):
     revoked: bool = Field(default=False)
     revoked_at: Optional[datetime] = None
 
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
     last_connection: Optional[datetime] = None
 
     # Relationships
@@ -127,7 +147,7 @@ class OvpnGroup(SQLModel, table=True):
     instance_id: str = Field(foreign_key="ovpn_instance.id", index=True)
     name: str = Field(max_length=100)
     description: str = Field(default="", max_length=500)
-    order: int = Field(default=0)  # Lower = higher priority in iptables
+    order: int = Field(default=0)  # Lower = evaluated first
     
     # Relationships
     instance: "OvpnInstance" = Relationship(back_populates="groups")
@@ -182,7 +202,7 @@ class OvpnMagicToken(SQLModel, table=True):
     
     token: str = Field(primary_key=True)
     client_id: uuid.UUID = Field(foreign_key="ovpn_client.id", index=True)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
     expires_at: datetime
 
 
@@ -199,6 +219,7 @@ class OvpnInstanceCreate(VpnInstanceValidators):
     cipher: str = "AES-256-GCM"
     cert_duration_days: int = 3650
     endpoint: Optional[str] = None
+    nat_lan: bool = False
 
 
 class OvpnInstanceRead(SQLModel):
@@ -217,6 +238,7 @@ class OvpnInstanceRead(SQLModel):
     firewall_default_policy: str
     site_to_site: bool = False
     site_to_site_lans: List[str] = []
+    nat_lan: Optional[bool] = None
     status: str
     endpoint: Optional[str] = None
     ca_cert_expiry: Optional[datetime] = None
@@ -298,9 +320,25 @@ class SendConfigRequest(SQLModel):
         return v
 
 
+def _validate_group_description(v):
+    """Reject control characters and over-long group descriptions. The
+    description is also HTML-escaped on render; this is defence in depth."""
+    v = v or ""
+    if len(v) > 500:
+        raise ValueError("Descrizione troppo lunga (massimo 500 caratteri)")
+    if any(ord(c) < 32 and c not in "\t" for c in v):
+        raise ValueError("La descrizione contiene caratteri di controllo non ammessi")
+    return v
+
+
 class OvpnGroupCreate(SQLModel):
     name: str
     description: str = ""
+
+    @field_validator("description")
+    @classmethod
+    def _v_description(cls, v):
+        return _validate_group_description(v)
 
 
 class OvpnGroupRead(SQLModel):

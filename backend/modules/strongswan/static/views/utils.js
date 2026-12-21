@@ -94,6 +94,14 @@ export const CRYPTO_OPTIONS = {
         { value: 'trap', label: t('strongswan.closeActionTrap') },
         { value: 'none', label: t('strongswan.closeActionNone') }
     ],
+    // Additional key exchange (IKEv2 only, RFC 9370, strongSwan 6): a
+    // post-quantum ML-KEM on top of the DH group, appended as -ke1_<kem>.
+    // Off by default; both peers must support it
+    pqKe: [
+        { value: 'mlkem768', label: 'ML-KEM-768' },
+        { value: 'mlkem1024', label: 'ML-KEM-1024' },
+        { value: 'mlkem512', label: 'ML-KEM-512' }
+    ],
     // DH groups for PFS (Phase 2) - more standard/common groups
     pfsGroups: [
         { value: 'modp1024', label: 'Group 2 (1024-bit)', number: 2, security: 2, legacy: true },
@@ -123,10 +131,18 @@ export function getDhGroups(ikeVersion) {
 }
 
 // Build proposal string from selections
-export function buildProposal(enc, integ, dhGroup) {
+export function buildProposal(enc, integ, dhGroup, pqKe = '') {
     // AEAD ciphers don't need integrity
     const isAead = CRYPTO_OPTIONS.encryption.ikev2Only.some(e => e.value === enc && e.aead);
-    return isAead ? `${enc}-${dhGroup}` : `${enc}-${integ}-${dhGroup}`;
+    const base = isAead ? `${enc}-${dhGroup}` : `${enc}-${integ}-${dhGroup}`;
+    return pqKe ? `${base}-ke1_${pqKe}` : base;
+}
+
+// Options of the additional (post-quantum) key exchange, "none" first
+export function pqKeOptions(selected = '') {
+    return [`<option value="" ${selected ? '' : 'selected'}>${escapeHtml(t('strongswan.pqKeNone'))}</option>`,
+        ...CRYPTO_OPTIONS.pqKe.map(k => `<option value="${escapeHtml(k.value)}" ${k.value === selected ? 'selected' : ''}>${escapeHtml(k.label)}</option>`)
+    ].join('');
 }
 
 // Parse proposal string to components (handling multiple proposals separated by comma)
@@ -135,6 +151,7 @@ export function parseProposal(proposal) {
         enc: ['aes256'],
         integ: ['sha256'],
         dh: ['modp2048'],
+        pqKe: '',   // additional key exchange (ke1_<kem>), '' = none
         pairs: [{ enc: 'aes256', integ: 'sha256' }]  // Array of enc+integ pairs
     };
 
@@ -175,6 +192,8 @@ export function parseProposal(proposal) {
                 if (!pairInteg) pairInteg = p;
             } else if (allDh.includes(p)) {
                 dhSet.add(p);
+            } else if (/^ke1_[a-z0-9]+$/.test(p)) {
+                result.pqKe = p.slice(4);
             } else if (p === 'aes256' || p === 'aes128' || p === '3des') {
                 encSet.add(p);
                 if (!pairEnc) pairEnc = p;

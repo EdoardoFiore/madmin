@@ -3,7 +3,6 @@ WireGuard Module - API Router
 
 FastAPI endpoints for WireGuard VPN management.
 """
-import asyncio
 import html
 import logging
 import io
@@ -32,11 +31,13 @@ from .models import (
     WgMagicToken, SendConfigRequest,
     WgInstanceDefaultsUpdate, WgClientUpdate
 )
-from core.validation import VpnInstanceValidators
+from core.validation import VpnInstanceValidators, iface_list
 import ipaddress
-from .service import wireguard_service, WIREGUARD_CONFIG_DIR, WireGuardService, get_public_ip
+from .service import wireguard_service, WireGuardService, get_public_ip, check_wg_interface
+from core.network.utils import get_public_ip_cached
+from . import sync as wgsync
 from core.network.service import NetworkService
-from core.fsutil import atomic_write
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -86,6 +87,14 @@ async def register_module_chains(
 
 # --- INSTANCES ---
 
+def _instance_read(inst: WgInstance, running: bool, client_count: int) -> WgInstanceRead:
+    """Every field WgInstanceRead declares, from the row (keys and the imported
+    profile are not among them); status is the live one."""
+    values = {name: value for name in WgInstanceRead.model_fields
+              if (value := getattr(inst, name, None)) is not None}
+    return WgInstanceRead(**{**values, "status": "running" if running else "stopped", "client_count": client_count})
+
+
 @router.get("/instances", response_model=List[WgInstanceRead])
 async def list_instances(
     db: AsyncSession = Depends(get_session),
@@ -94,22 +103,14 @@ async def list_instances(
     """List all WireGuard instances."""
     result = await db.execute(select(WgInstance))
     instances = result.scalars().all()
-    
+    live = await wgsync.status()
+
     response = []
     for inst in instances:
         count = await db.execute(
             select(func.count()).where(WgClient.instance_id == inst.id)
         )
-        response.append(WgInstanceRead(
-            id=inst.id, name=inst.name, port=inst.port, subnet=inst.subnet,
-            interface=inst.interface, public_key=inst.public_key,
-            tunnel_mode=inst.tunnel_mode, routes=inst.routes,
-            dns_servers=inst.dns_servers,
-            default_allowed_ips=inst.default_allowed_ips,
-            firewall_default_policy=inst.firewall_default_policy,
-            status="running" if wireguard_service.get_interface_status(inst.interface) else "stopped",
-            client_count=count.scalar() or 0
-        ))
+        response.append(_instance_read(inst, inst.interface in live, count.scalar() or 0))
     return response
 
 
@@ -121,7 +122,11 @@ async def create_instance(
 ):
     """Create new WireGuard instance."""
     interface_name = f"wg_{data.name.lower().replace(' ', '_')[:10]}"
-    
+    try:
+        check_wg_interface(interface_name)
+    except ValueError:
+        raise HTTPException(400, "Nome non valido: usare lettere, cifre, spazi, _ . -")
+
     existing = await db.execute(
         select(WgInstance).where(
             (WgInstance.port == data.port) | (WgInstance.interface == interface_name)
@@ -130,40 +135,24 @@ async def create_instance(
     if existing.scalar_one_or_none():
         raise HTTPException(400, "Porta o interfaccia già in uso")
     
-    private_key, public_key = wireguard_service.generate_keypair()
-    
+    private_key, public_key = await _sealed(wgsync.generate_keypair())
+
     try:
-        network = ipaddress.ip_network(data.subnet, strict=False)
+        ipaddress.ip_network(data.subnet, strict=False)
     except ValueError:
         raise HTTPException(400, "Subnet non valida")
-    server_ip = str(list(network.hosts())[0])
-    
     instance = WgInstance(
         id=interface_name, name=data.name, port=data.port,
         subnet=data.subnet, interface=interface_name,
         private_key=private_key, public_key=public_key,
         tunnel_mode=data.tunnel_mode, routes=data.routes,
-        dns_servers=data.dns_servers
+        dns_servers=data.dns_servers, nat_lan=data.nat_lan
     )
     db.add(instance)
-    
-    config = wireguard_service.create_server_config(
-        interface_name, data.port, private_key, f"{server_ip}/{network.prefixlen}"
-    )
-    config_path = WIREGUARD_CONFIG_DIR / f"{interface_name}.conf"
-    atomic_write(config_path, config, mode=0o600)
-    
+    # Brought up by /start (madmind, wg_apply): nothing on the system yet
     await db.commit()
     
-    return WgInstanceRead(
-        id=instance.id, name=instance.name, port=instance.port,
-        subnet=instance.subnet, interface=instance.interface,
-        public_key=instance.public_key, tunnel_mode=instance.tunnel_mode,
-        routes=instance.routes, dns_servers=instance.dns_servers,
-        default_allowed_ips=instance.default_allowed_ips,
-        firewall_default_policy=instance.firewall_default_policy,
-        status="stopped", client_count=0
-    )
+    return _instance_read(instance, running=False, client_count=0)
 
 
 @router.get("/instances/{instance_id}", response_model=WgInstanceRead)
@@ -182,22 +171,13 @@ async def get_instance(
         select(func.count()).where(WgClient.instance_id == instance.id)
     )
     
-    return WgInstanceRead(
-        id=instance.id, name=instance.name, port=instance.port,
-        subnet=instance.subnet, interface=instance.interface,
-        public_key=instance.public_key, tunnel_mode=instance.tunnel_mode,
-        routes=instance.routes, dns_servers=instance.dns_servers,
-        default_allowed_ips=instance.default_allowed_ips,
-        firewall_default_policy=instance.firewall_default_policy,
-        status="running" if wireguard_service.get_interface_status(instance.interface) else "stopped",
-        endpoint=instance.endpoint,
-        client_count=count.scalar() or 0
-    )
+    return _instance_read(instance, instance.interface in await wgsync.status(), count.scalar() or 0)
 
 
 class WgInstanceUpdate(VpnInstanceValidators):
     """Schema for updating instance settings."""
     endpoint: Optional[str] = None
+    nat_lan: Optional[bool] = None  # the firewall follows the commit
 
 
 @router.patch("/instances/{instance_id}")
@@ -216,8 +196,12 @@ async def update_instance(
     # Update endpoint if provided (allow setting to None)
     if "endpoint" in data.model_dump(exclude_unset=True):
         instance.endpoint = data.endpoint
+    if data.nat_lan is not None:
+        if instance.direction != "server":
+            raise HTTPException(400, "NAT verso le LAN valido solo per istanze in modalità server")
+        instance.nat_lan = data.nat_lan
     
-    instance.updated_at = datetime.utcnow()
+    instance.updated_at = utcnow()
     await db.commit()
     await db.refresh(instance)
     
@@ -255,28 +239,10 @@ async def update_instance_routing(
     instance.routes = data.routes if data.tunnel_mode == "split" else []
     if data.dns_servers is not None:
         instance.dns_servers = data.dns_servers
-    instance.updated_at = datetime.utcnow()
+    instance.updated_at = utcnow()
     
     await db.commit()
     await db.refresh(instance)
-    
-    # Apply firewall changes if interface is actually running
-    # Check real interface status, not just DB status
-    if wireguard_service.get_interface_status(instance.interface):
-        # Reapply firewall rules (this handles NAT and FORWARD changes)
-        wireguard_service.apply_instance_firewall_rules(
-            instance.id, instance.port, instance.interface, instance.subnet,
-            instance.tunnel_mode, instance.routes, instance.firewall_default_policy,
-            site_to_site=instance.site_to_site,
-            site_to_site_lans=instance.site_to_site_lans,
-        )
-        # Reapply group rules to maintain proper chain structure
-        await wireguard_service.apply_group_firewall_rules(instance.id, db)
-        # Reapply all client rules (routing mode affects efficient firewall rules)
-        await wireguard_service.apply_all_client_firewall_rules(instance.id, db)
-        logger.info(f"Firewall rules reapplied for instance {instance_id}")
-    else:
-        logger.info(f"Instance {instance_id} interface not running, firewall will be applied on start")
     
     # Count clients that will need reconfiguration
     client_count_result = await db.execute(
@@ -323,25 +289,13 @@ async def update_instance_site_to_site(
 
     instance.site_to_site = data.enabled
     instance.site_to_site_lans = validated_lans
-    instance.updated_at = datetime.utcnow()
+    instance.updated_at = utcnow()
 
     await db.commit()
     await db.refresh(instance)
 
-    # Reapply firewall + signal clients to re-fetch configs (AllowedIPs change)
-    if wireguard_service.get_interface_status(instance.interface):
-        wireguard_service.apply_instance_firewall_rules(
-            instance.id, instance.port, instance.interface, instance.subnet,
-            instance.tunnel_mode, instance.routes, instance.firewall_default_policy,
-            site_to_site=instance.site_to_site,
-            site_to_site_lans=instance.site_to_site_lans,
-        )
-        # apply_instance_firewall_rules flushes the instance chains, taking the
-        # group and per-client jumps with them: rebuild both, and let the client
-        # NAT chains pick up the new NAT-exempt LANs.
-        await wireguard_service.apply_group_firewall_rules(instance.id, db)
-        await wireguard_service.apply_all_client_firewall_rules(instance.id, db)
-
+    # Signal clients to re-fetch configs (AllowedIPs change); the firewall
+    # follows the commit (core.firewall.nft_engine)
     client_count_result = await db.execute(
         select(func.count()).select_from(WgClient).where(WgClient.instance_id == instance_id)
     )
@@ -379,15 +333,9 @@ async def update_instance_defaults(
     if data.dns_servers is not None:
         instance.dns_servers = data.dns_servers
     
-    instance.updated_at = datetime.utcnow()
+    instance.updated_at = utcnow()
     await db.commit()
     await db.refresh(instance)
-    
-    # Reapply firewall rules for all clients if interface is running
-    # This updates enforcement chains for clients without overrides
-    if wireguard_service.get_interface_status(instance.interface):
-        await WireGuardService.apply_all_client_firewall_rules(instance_id, db)
-        logger.info(f"Firewall rules reapplied for instance {instance_id} after defaults update")
     
     # Count affected clients (those without overrides)
     affected = await db.execute(
@@ -419,21 +367,6 @@ async def delete_instance(
     if not instance:
         raise HTTPException(404, "Istanza non trovata")
     
-    await asyncio.to_thread(wireguard_service.stop_interface, instance.interface)
-
-    if instance.direction == "client":
-        wireguard_service.remove_instance_firewall_rules(
-            instance.id, instance.interface,
-            client_lan_interfaces=instance.client_lan_interfaces,
-        )
-    else:
-        await WireGuardService.remove_all_group_chains(instance.id, db)
-        wireguard_service.remove_instance_firewall_rules(instance.id, instance.interface)
-
-    config_path = WIREGUARD_CONFIG_DIR / f"{instance.interface}.conf"
-    if config_path.exists():
-        config_path.unlink()
-
     # No cascade on the FK: the tokens would outlive the clients they point at
     await db.execute(
         delete(WgMagicToken).where(
@@ -445,6 +378,37 @@ async def delete_instance(
 
     await db.delete(instance)
     await db.commit()
+    # madmind removes the interface (no longer in the set)
+    try:
+        await wgsync.apply(db)
+    except wgsync.WgSyncError as e:
+        logger.error(f"WireGuard: interface of the deleted instance {instance_id} not removed: {e}")
+
+
+async def _sealed(pending):
+    """A key generated and sealed by madmind; 503 when madmind cannot."""
+    from core import vault
+    try:
+        return await pending
+    except vault.VaultError as e:
+        logger.error(f"WireGuard key generation: {e}")
+        raise HTTPException(503, f"madmind non ha generato la chiave: {e}")
+
+
+async def _bring_up(db: AsyncSession, instance: WgInstance) -> Optional[str]:
+    """Bring an instance up through madmind: None, or why it failed (then
+    the set is applied again without it, so nothing half-made stays)."""
+    try:
+        reply = await wgsync.apply(db, up=instance.id)
+    except wgsync.WgSyncError as e:
+        return str(e)
+    why = reply["skipped"].get(instance.id) or wgsync.failed(reply, instance.interface)
+    if why:
+        try:
+            await wgsync.apply(db)
+        except wgsync.WgSyncError:
+            pass
+    return why
 
 
 @router.post("/instances/{instance_id}/start")
@@ -459,13 +423,14 @@ async def start_instance(
     if not instance:
         raise HTTPException(404, "Istanza non trovata")
     
-    if await WireGuardService.bring_instance_up(instance, db):
-        # Persist desired state so it is restored on app startup
-        instance.enabled = True
-        instance.status = "running"
-        await db.commit()
-        return {"status": "running"}
-    raise HTTPException(500, "Impossibile avviare istanza")
+    why = await _bring_up(db, instance)
+    if why:
+        raise HTTPException(500, f"Impossibile avviare istanza: {why}")
+    # Desired state: madmind brings it up again at boot, the firewall follows
+    instance.enabled = True
+    instance.status = "running"
+    await db.commit()
+    return {"status": "running"}
 
 
 @router.post("/instances/{instance_id}/stop")
@@ -480,13 +445,17 @@ async def stop_instance(
     if not instance:
         raise HTTPException(404, "Istanza non trovata")
     
-    if await WireGuardService.bring_instance_down(instance, db):
-        # Persist desired state: must stay DOWN across restarts
+    try:
+        reply = await wgsync.apply(db, down=instance.id)
+    except wgsync.WgSyncError as e:
+        raise HTTPException(500, f"Impossibile fermare istanza: {e}")
+    if instance.interface in reply.get("removed", []) or not wgsync.failed(reply, instance.interface):
+        # Desired state: must stay DOWN across restarts
         instance.enabled = False
         instance.status = "stopped"
         await db.commit()
         return {"status": "stopped"}
-    raise HTTPException(500, "Impossibile fermare istanza")
+    raise HTTPException(500, f"Impossibile fermare istanza: {wgsync.failed(reply, instance.interface)}")
 
 
 # --- CLIENT MODE: import, upstream-status, reconnect ---
@@ -530,6 +499,10 @@ async def import_client_instance(
             raise ValueError
     except Exception:
         raise HTTPException(400, "client_lan_interfaces deve essere un JSON array")
+    try:
+        lan_ifaces = iface_list(lan_ifaces, "client_lan_interfaces")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
     sanitized = re.sub(r'[^a-zA-Z0-9_-]', '_', name.lower())[:20]
     instance_id = f"wcli_{sanitized}"
@@ -555,11 +528,14 @@ async def import_client_instance(
         if dup.scalar_one_or_none():
             raise HTTPException(400, f"Esiste già un'istanza client verso {parsed['peer_endpoint']}")
 
-    # Derive public key from private key
+    # Keys sealed by madmind (it derives the public key); the stored profile
+    # keeps no key
+    from core import vault
     try:
-        pub_key = wireguard_service._run_wg_command(["pubkey"], input_data=parsed["private_key"])
-    except Exception as e:
-        raise HTTPException(500, f"Impossibile derivare la chiave pubblica: {e}")
+        sealed_key, pub_key = await vault.seal_reply("wg_private", parsed["private_key"].strip())
+        sealed_psk = (await vault.seal("wg_psk", parsed["peer_psk"].strip())) if parsed.get("peer_psk") else None
+    except vault.VaultError as e:
+        raise HTTPException(400, f"PrivateKey o PresharedKey non valida: {e}")
 
     instance = WgInstance(
         id=instance_id,
@@ -567,15 +543,15 @@ async def import_client_instance(
         port=None,
         subnet=parsed.get("address"),
         interface=iface_name,
-        private_key=parsed["private_key"],
+        private_key=sealed_key,
         public_key=pub_key,
         direction="client",
         upstream_endpoint=parsed.get("peer_endpoint"),
         upstream_public_key=parsed["peer_public_key"],
-        upstream_preshared_key=parsed.get("peer_psk"),
+        upstream_preshared_key=sealed_psk,
         upstream_allowed_ips=parsed.get("peer_allowed_ips"),
         persistent_keepalive=parsed.get("persistent_keepalive") or 25,
-        imported_config=config_text,
+        imported_config=wgsync.strip_keys(config_text),
         client_lan_interfaces=lan_ifaces,
         tunnel_mode=tunnel_mode,
         auto_restart=True,
@@ -585,21 +561,14 @@ async def import_client_instance(
     await db.commit()
     await db.refresh(instance)
 
-    try:
-        wireguard_service.materialize_wg_client_instance(instance, parsed)
-    except Exception as e:
-        await db.delete(instance)
-        await db.commit()
-        raise HTTPException(500, f"Errore scrittura configurazione: {e}")
-
-    started = await asyncio.to_thread(wireguard_service.start_interface, instance.interface)
+    why = await _bring_up(db, instance)
+    started = why is None
     if started:
-        WireGuardService.apply_instance_firewall_rules(
-            instance.id, None, instance.interface, None,
-            instance.tunnel_mode, instance.routes,
-            direction="client",
-            client_lan_interfaces=instance.client_lan_interfaces,
-        )
+        instance.enabled = True
+        instance.status = "running"
+        await db.commit()
+    else:
+        parsed["warnings"].append(f"Avvio non riuscito: {why}")
 
     return {
         "id": instance.id,
@@ -625,18 +594,19 @@ async def get_upstream_status(
     if instance.direction != "client":
         raise HTTPException(400, "Endpoint disponibile solo per istanze client")
 
-    status = WireGuardService.get_wg_client_upstream_status(instance.interface)
+    iface = (await wgsync.status()).get(instance.interface)
+    status = wgsync.upstream_status(iface)
 
     instance.upstream_status = status["state"]
     if status["connected"] and status.get("last_handshake"):
         from datetime import datetime
-        instance.upstream_last_handshake = datetime.utcnow()
+        instance.upstream_last_handshake = utcnow()
     await db.commit()
 
     return {
         "instance_id": instance_id,
         "upstream_endpoint": instance.upstream_endpoint,
-        "interface_up": wireguard_service.get_interface_status(instance.interface),
+        "interface_up": bool(iface and iface.get("up")),
         **status,
     }
 
@@ -656,24 +626,15 @@ async def reconnect_instance(
     if instance.direction != "client":
         raise HTTPException(400, "Endpoint disponibile solo per istanze client")
 
-    await asyncio.to_thread(wireguard_service.stop_interface, instance.interface)
-    WireGuardService.remove_instance_firewall_rules(
-        instance.id, instance.interface, instance.client_lan_interfaces
-    )
-
-    if instance.imported_config:
-        parsed = wireguard_service.parse_imported_wg(instance.imported_config)
-        wireguard_service.materialize_wg_client_instance(instance, parsed)
-
-    started = await asyncio.to_thread(wireguard_service.start_interface, instance.interface)
+    # Down and up again: a new handshake, the endpoint's name resolved again
+    try:
+        await wgsync.apply(db, down=instance.id)
+    except wgsync.WgSyncError as e:
+        raise HTTPException(500, f"Riconnessione non riuscita: {e}")
+    started = await _bring_up(db, instance) is None
     if started:
-        WireGuardService.apply_instance_firewall_rules(
-            instance.id, None, instance.interface, None,
-            instance.tunnel_mode, instance.routes,
-            direction="client",
-            client_lan_interfaces=instance.client_lan_interfaces,
-        )
-
+        instance.enabled = True
+        instance.status = "running"
     instance.upstream_status = "unknown"
     await db.commit()
 
@@ -698,7 +659,7 @@ async def list_clients(
         raise HTTPException(404, "Istanza non trovata")
     
     # Get live peer status from wg show
-    peer_status = wireguard_service.get_peer_status(instance.interface)
+    peer_status = wgsync.peer_status((await wgsync.status()).get(instance.interface))
     
     # Get clients from database
     result = await db.execute(
@@ -759,9 +720,18 @@ async def create_client(
     if existing.scalar_one_or_none():
         raise HTTPException(400, "Nome client già esistente")
     
-    private_key, public_key = wireguard_service.generate_keypair()
-    psk = wireguard_service.generate_psk()
+    private_key, public_key = await _sealed(wgsync.generate_keypair("wg_client"))
+    psk = await _sealed(wgsync.generate_psk())
     allocated_ip = await wireguard_service.allocate_client_ip(db, instance)
+
+    # remote_lans becomes a forward ACCEPT ahead of the instance default policy,
+    # which only wireguard.manage may change. A .clients-only user must not widen
+    # the firewall through this API-only field (audit lead 8). The allowed_ips/dns
+    # overrides stay allowed for .clients (they are the client's own filter).
+    if data.remote_lans and not _user.has_permission("wireguard.manage"):
+        raise HTTPException(
+            403, "remote_lans ha effetto sul firewall: richiede il permesso wireguard.manage"
+        )
 
     # Validate remote_lans CIDRs
     remote_lans = []
@@ -782,32 +752,14 @@ async def create_client(
         remote_lans=remote_lans,
     )
     db.add(client)
-
-    # Server-side peer AllowedIPs: tunnel IP + client's remote LANs so WireGuard
-    # routes traffic destined for those subnets through this peer's tunnel.
-    peer_allowed_ips = allocated_ip
-    if remote_lans:
-        peer_allowed_ips = ", ".join([allocated_ip] + remote_lans)
-
-    config_path = WIREGUARD_CONFIG_DIR / f"{instance.interface}.conf"
-    wireguard_service.add_peer_to_config(config_path, public_key, psk, peer_allowed_ips, data.name)
-    
-    if wireguard_service.get_interface_status(instance.interface):
-        await asyncio.to_thread(wireguard_service.hot_reload_interface, instance.interface)
-        
-        # Apply per-client firewall rules
-        effective = WireGuardService.get_effective_client_config(client, instance)
-        WireGuardService.apply_client_firewall_rules(
-            instance_id, allocated_ip, data.name,
-            effective["effective_allowed_ips"],
-            instance_subnet=instance.subnet,
-            has_overrides=effective["has_overrides"],
-            remote_lans=remote_lans,
-            site_to_site_lans=instance.site_to_site_lans if instance.site_to_site else [],
-            interface=instance.interface,
-        )
-    
     await db.commit()
+    # The peer (tunnel IP + remote LANs, routed through it) on the running
+    # interface; the others peers keep their sessions
+    if instance.enabled:
+        try:
+            await wgsync.apply(db)
+        except wgsync.WgSyncError as e:
+            logger.error(f"WireGuard: peer {data.name} not added to {instance.interface}: {e}")
     
     # If group_id provided, add client to group
     if data.group_id:
@@ -821,8 +773,6 @@ async def create_client(
             member = WgGroupMember(group_id=data.group_id, client_id=client.id)
             db.add(member)
             await db.commit()
-            # Reapply group firewall rules
-            await wireguard_service.apply_group_firewall_rules(instance_id, db)
             logger.info(f"Client {data.name} assigned to group {group.name}")
     
     # Calculate effective values for response
@@ -863,14 +813,7 @@ async def delete_client(
     if not client:
         raise HTTPException(404, "Client non trovato")
     
-    config_path = WIREGUARD_CONFIG_DIR / f"{instance.interface}.conf"
-    wireguard_service.remove_peer_from_config(config_path, client.public_key)
-    
-    # Remove per-client firewall rules
-    WireGuardService.remove_client_firewall_rules(instance_id, client.allocated_ip, client.name,
-                                                   remote_lans=client.remote_lans or [])
-    
-    # Remove client from any groups and refresh group firewall rules
+    # Remove client from any groups
     from .models import WgGroupMember
     await db.execute(
         delete(WgGroupMember).where(WgGroupMember.client_id == client.id)
@@ -880,13 +823,13 @@ async def delete_client(
         delete(WgMagicToken).where(WgMagicToken.client_id == client.id)
     )
     
-    if wireguard_service.get_interface_status(instance.interface):
-        await asyncio.to_thread(wireguard_service.hot_reload_interface, instance.interface)
-        # Reapply group rules to remove orphan jump rules
-        await WireGuardService.apply_group_firewall_rules(instance_id, db)
-    
     await db.delete(client)
     await db.commit()
+    if instance.enabled:
+        try:
+            await wgsync.apply(db)
+        except wgsync.WgSyncError as e:
+            logger.error(f"WireGuard: peer {client_name} not removed from {instance.interface}: {e}")
 
 
 @router.get("/instances/{instance_id}/clients/{client_name}", response_model=WgClientRead)
@@ -912,7 +855,7 @@ async def get_client_detail(
         raise HTTPException(404, "Client non trovato")
     
     # Get live status
-    peer_status = wireguard_service.get_peer_status(instance.interface)
+    peer_status = wgsync.peer_status((await wgsync.status()).get(instance.interface))
     status = peer_status.get(client.public_key, {})
     
     # Calculate effective values
@@ -974,19 +917,6 @@ async def update_client(
     await db.commit()
     await db.refresh(client)
     
-    # Reapply firewall if interface is running
-    if wireguard_service.get_interface_status(instance.interface):
-        effective = WireGuardService.get_effective_client_config(client, instance)
-        WireGuardService.apply_client_firewall_rules(
-            instance_id, client.allocated_ip, client.name,
-            effective["effective_allowed_ips"],
-            instance_subnet=instance.subnet,
-            has_overrides=effective["has_overrides"],
-            remote_lans=client.remote_lans or [],
-            site_to_site_lans=instance.site_to_site_lans if instance.site_to_site else [],
-            interface=instance.interface,
-        )
-
     # Get effective values for response
     effective = WireGuardService.get_effective_client_config(client, instance)
     
@@ -1024,9 +954,9 @@ async def get_client_config(
         raise HTTPException(404, "Client non trovato")
     
     # Get endpoint: instance-specific > auto-detect > fallback
-    endpoint = instance.endpoint or get_public_ip() or "YOUR_SERVER_IP"
+    endpoint = instance.endpoint or await get_public_ip_cached() or "YOUR_SERVER_IP"
     
-    config = wireguard_service.generate_client_config(instance, client, endpoint)
+    config = await _client_profile(instance, client, endpoint)
     
     return Response(
         content=config, media_type="text/plain",
@@ -1057,9 +987,9 @@ async def get_client_qr(
         raise HTTPException(404, "Client non trovato")
     
     # Get endpoint: instance-specific > auto-detect > fallback
-    endpoint = instance.endpoint or get_public_ip() or "YOUR_SERVER_IP"
+    endpoint = instance.endpoint or await get_public_ip_cached() or "YOUR_SERVER_IP"
     
-    config = wireguard_service.generate_client_config(instance, client, endpoint)
+    config = await _client_profile(instance, client, endpoint)
     qr_bytes = wireguard_service.generate_qr_code(config)
     
     return StreamingResponse(io.BytesIO(qr_bytes), media_type="image/png")
@@ -1114,11 +1044,11 @@ async def send_client_config_email(
     # every re-send left another live token behind.
     await db.execute(delete(WgMagicToken).where(
         (WgMagicToken.client_id == client.id)
-        | (WgMagicToken.expires_at < datetime.utcnow())  # opportunistic purge
+        | (WgMagicToken.expires_at < utcnow())  # opportunistic purge
     ))
 
     token = secrets.token_urlsafe(32)
-    expires_at = datetime.utcnow() + timedelta(hours=MAGIC_TOKEN_TTL_HOURS)
+    expires_at = utcnow() + timedelta(hours=MAGIC_TOKEN_TTL_HOURS)
 
     magic_token = WgMagicToken(
         token=token,
@@ -1179,6 +1109,17 @@ async def send_client_config_email(
     return {"success": True, "message": f"Email inviata a {data.email}"}
 
 
+async def _client_profile(instance: WgInstance, client: WgClient, endpoint: str) -> str:
+    """The client's .conf, composed by madmind with its sealed keys."""
+    from core import vault
+    try:
+        return await wireguard_service.generate_client_config(instance, client, endpoint)
+    except vault.VaultError as e:
+        logger.error(f"WireGuard profile of {client.name!r}: {e}")
+        raise HTTPException(503, "Profilo non disponibile: chiavi del client non leggibili (ripristino senza "
+                                 "passphrase?). Rigenerare il client.")
+
+
 async def _validate_token(token: str, db: AsyncSession):
     """
     Validate magic token and return (magic_token, client, instance, error) tuple.
@@ -1192,7 +1133,7 @@ async def _validate_token(token: str, db: AsyncSession):
     if not magic_token:
         return None, None, None, ("Link non valido", "Questo link di download non esiste o è stato rimosso.")
     
-    if magic_token.expires_at < datetime.utcnow():
+    if magic_token.expires_at < utcnow():
         return None, None, None, ("Link scaduto", "Questo link di download è scaduto. Richiedi un nuovo link all'amministratore.")
     
     result = await db.execute(select(WgClient).where(WgClient.id == magic_token.client_id))
@@ -1205,7 +1146,7 @@ async def _validate_token(token: str, db: AsyncSession):
     if not instance:
         return None, None, None, ("Istanza non trovata", "L'istanza VPN associata non esiste più.")
     
-    grace = datetime.utcnow() + timedelta(minutes=MAGIC_TOKEN_GRACE_MINUTES)
+    grace = utcnow() + timedelta(minutes=MAGIC_TOKEN_GRACE_MINUTES)
     if magic_token.expires_at > grace:
         magic_token.expires_at = grace
         db.add(magic_token)
@@ -1276,8 +1217,8 @@ async def download_config_file(
         return HTMLResponse(content=html_content, status_code=410)
     
     # Generate config
-    endpoint = instance.endpoint or get_public_ip() or "YOUR_SERVER_IP"
-    config = wireguard_service.generate_client_config(instance, client, endpoint)
+    endpoint = instance.endpoint or await get_public_ip_cached() or "YOUR_SERVER_IP"
+    config = await _client_profile(instance, client, endpoint)
     
     return Response(
         content=config,
@@ -1303,8 +1244,8 @@ async def download_qr_code(
         raise HTTPException(410, error[1])
     
     # Generate config and QR
-    endpoint = instance.endpoint or get_public_ip() or "YOUR_SERVER_IP"
-    config = wireguard_service.generate_client_config(instance, client, endpoint)
+    endpoint = instance.endpoint or await get_public_ip_cached() or "YOUR_SERVER_IP"
+    config = await _client_profile(instance, client, endpoint)
     qr_bytes = wireguard_service.generate_qr_code(config)
     
     return StreamingResponse(io.BytesIO(qr_bytes), media_type="image/png")
@@ -1365,7 +1306,7 @@ async def create_group(
         raise HTTPException(400, "Gruppo già esistente")
     
     # No truncation guard needed: chain names carry a hash of the full name
-    # (iptables.hashed_chain_name), so two groups sharing a prefix stay distinct.
+    # (naming.hashed_chain_name), so two groups sharing a prefix stay distinct.
 
     # Get next order value for this instance
     max_order_result = await db.execute(
@@ -1396,12 +1337,6 @@ async def delete_group(
     if not group:
         raise HTTPException(404, "Gruppo non trovato")
     
-    # IMPORTANT: Remove firewall rules BEFORE deleting from DB
-    # so we still have member info to remove jump rules
-    # Use sanitized name from group.id (same as creation) to ensure chain name matches
-    sanitized_group_name = group.id.replace(instance_id + '_', '')
-    await wireguard_service.remove_group_firewall_rules(instance_id, group_id, sanitized_group_name, db)
-    
     await db.delete(group)
     await db.commit()
 
@@ -1419,7 +1354,7 @@ async def reorder_groups(
     db: AsyncSession = Depends(get_session),
     _user: User = Depends(require_permission("wireguard.groups"))
 ):
-    """Update group order for an instance. Lower order = higher priority in iptables."""
+    """Update group order for an instance. Lower order = evaluated first."""
     for item in orders:
         result = await db.execute(
             select(WgGroup).where(
@@ -1430,10 +1365,6 @@ async def reorder_groups(
         if group:
             group.order = item.order
     await db.commit()
-    
-    # Re-apply firewall rules to reflect new order
-    await WireGuardService.apply_group_firewall_rules(instance_id, db)
-    
     return {"status": "ok"}
 
 
@@ -1496,10 +1427,6 @@ async def add_member(
     member = WgGroupMember(group_id=group_id, client_id=client_uuid)
     db.add(member)
     await db.commit()
-    
-    # Apply firewall rules for this instance
-    await wireguard_service.apply_group_firewall_rules(instance_id, db)
-    
     return {"status": "added"}
 
 
@@ -1526,9 +1453,6 @@ async def remove_member(
     
     await db.delete(member)
     await db.commit()
-    
-    # Reapply firewall rules
-    await wireguard_service.apply_group_firewall_rules(instance_id, db)
 
 
 # --- RULES ---
@@ -1581,10 +1505,6 @@ async def create_rule(
     db.add(rule)
     await db.commit()
     await db.refresh(rule)
-    
-    # Apply firewall rules
-    await wireguard_service.apply_group_firewall_rules(instance_id, db)
-    
     return WgGroupRuleRead(
         id=rule.id, action=rule.action, protocol=rule.protocol, port=rule.port,
         destination=rule.destination, description=rule.description, order=rule.order
@@ -1618,10 +1538,6 @@ async def update_rule(
     db.add(rule)
     await db.commit()
     await db.refresh(rule)
-    
-    # Apply firewall rules
-    await wireguard_service.apply_group_firewall_rules(instance_id, db)
-    
     return WgGroupRuleRead(
         id=rule.id, action=rule.action, protocol=rule.protocol, port=rule.port,
         destination=rule.destination, description=rule.description, order=rule.order
@@ -1650,9 +1566,6 @@ async def delete_rule(
     
     await db.delete(rule)
     await db.commit()
-    
-    # Reapply firewall rules
-    await wireguard_service.apply_group_firewall_rules(instance_id, db)
 
 
 @router.put("/instances/{instance_id}/groups/{group_id}/rules/order")
@@ -1676,10 +1589,6 @@ async def reorder_rules(
             db.add(rule)
     
     await db.commit()
-    
-    # Reapply firewall rules with new order
-    await wireguard_service.apply_group_firewall_rules(instance_id, db)
-    
     return {"status": "updated"}
 
 
@@ -1704,8 +1613,4 @@ async def update_firewall_policy(
     instance.firewall_default_policy = data.policy
     db.add(instance)
     await db.commit()
-    
-    # Reapply firewall rules with new policy
-    await wireguard_service.apply_group_firewall_rules(instance_id, db)
-    
     return {"status": "updated", "policy": data.policy}

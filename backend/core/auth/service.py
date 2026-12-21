@@ -25,6 +25,7 @@ import logging
 from config import get_settings
 from core import secrets as data_secrets
 from .models import User, Permission, UserPermission, UserCreate, UserUpdate, CORE_PERMISSIONS
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -34,18 +35,24 @@ settings = get_settings()
 ALGORITHM = "HS256"
 
 
+def bcrypt_input(password: str) -> bytes:
+    """The bytes bcrypt hashes: at most 72. bcrypt < 5 truncated silently,
+    bcrypt 5 raises instead: cutting here keeps every existing hash valid."""
+    return password.encode()[:72]
+
+
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verify a password against its hash."""
     # bcrypt directly (passlib is unmaintained); hashes are the same $2b$ format
     try:
-        return bcrypt.checkpw(plain_password.encode(), hashed_password.encode())
+        return bcrypt.checkpw(bcrypt_input(plain_password), hashed_password.encode())
     except ValueError:  # not a bcrypt hash
         return False
 
 
 def get_password_hash(password: str) -> str:
     """Hash a password for storage."""
-    return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+    return bcrypt.hashpw(bcrypt_input(password), bcrypt.gensalt()).decode()
 
 
 _DUMMY_HASH: Optional[str] = None
@@ -61,7 +68,7 @@ def _dummy_hash() -> str:
 
 def is_password_expired(user: User) -> bool:
     """True if the user has an expiry date that is already in the past."""
-    return user.password_expires_at is not None and datetime.utcnow() > user.password_expires_at
+    return user.password_expires_at is not None and utcnow() > user.password_expires_at
 
 
 def password_change_required(user: User) -> bool:
@@ -107,8 +114,8 @@ def validate_password_strength(password: str) -> Tuple[bool, str]:
     Returns:
         (True, "") if valid, (False, error_message) if invalid.
     """
-    if len(password) < 8:
-        return False, "La password deve essere di almeno 8 caratteri"
+    if len(password) < 12:
+        return False, "La password deve essere di almeno 12 caratteri"
     if not re.search(r'[A-Z]', password):
         return False, "La password deve contenere almeno una lettera maiuscola"
     if not re.search(r'[0-9]', password):
@@ -142,9 +149,9 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     to_encode = data.copy()
 
     if expires_delta:
-        expire = datetime.utcnow() + expires_delta
+        expire = utcnow() + expires_delta
     else:
-        expire = datetime.utcnow() + timedelta(minutes=settings.access_token_expire_minutes)
+        expire = utcnow() + timedelta(minutes=settings.access_token_expire_minutes)
 
     # iat to sub-second precision: a login right after a revocation must not
     # land in the same whole second and be refused (see token_is_current)
@@ -155,7 +162,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
 
 def revoke_sessions(user: User) -> None:
     """Invalidate every token issued to the user until now. Caller commits."""
-    user.tokens_valid_after = datetime.utcnow()
+    user.tokens_valid_after = utcnow()
 
 
 def token_is_current(payload: dict, user: User) -> bool:
@@ -204,7 +211,7 @@ async def authenticate_user(session: AsyncSession, username: str, password: str)
     hashed = user.hashed_password if user else _dummy_hash()
     if not await asyncio.to_thread(verify_password, password, hashed) or not user:
         return None
-    if not user.is_active:
+    if not user.is_active or user.is_manager_support:
         return None
 
     return user
@@ -220,21 +227,28 @@ async def get_user_by_id(session: AsyncSession, user_id: uuid.UUID) -> Optional[
     return result.scalar_one_or_none()
 
 
-async def get_user_by_username(session: AsyncSession, username: str) -> Optional[User]:
-    """Get a user by username, including permissions."""
-    result = await session.execute(
+async def get_user_by_username(
+    session: AsyncSession, username: str, include_manager_support: bool = False
+) -> Optional[User]:
+    """Get a user by username, including permissions. Manager support accounts
+    are not visible to user management unless asked for."""
+    query = (
         select(User)
         .options(selectinload(User.permissions))
         .where(User.username == username)
     )
+    if not include_manager_support:
+        query = query.where(User.is_manager_support == False)  # noqa: E712
+    result = await session.execute(query)
     return result.scalar_one_or_none()
 
 
 async def get_all_users(session: AsyncSession) -> List[User]:
-    """Get all users with their permissions."""
+    """Get all users with their permissions (manager support accounts excluded)."""
     result = await session.execute(
         select(User)
         .options(selectinload(User.permissions))
+        .where(User.is_manager_support == False)  # noqa: E712
         .order_by(User.username)
     )
     return result.scalars().all()
@@ -255,11 +269,11 @@ async def create_user(session: AsyncSession, user_data: UserCreate) -> User:
     if not ok:
         raise ValueError(msg)
 
-    existing = await get_user_by_username(session, user_data.username)
+    existing = await get_user_by_username(session, user_data.username, include_manager_support=True)
     if existing:
         raise ValueError(f"Username '{user_data.username}' already exists")
 
-    now = datetime.utcnow()
+    now = utcnow()
     user = User(
         username=user_data.username,
         email=user_data.email,
@@ -302,7 +316,7 @@ async def update_user(session: AsyncSession, user_id: uuid.UUID, user_data: User
             raise ValueError(msg)
         user.hashed_password = get_password_hash(user_data.password)
         # Password changed: reset force-change flag and recompute expiry from policy
-        now = datetime.utcnow()
+        now = utcnow()
         user.password_changed_at = now
         user.must_change_password = False
         user.password_expires_at = await _compute_password_expiry(session, now)
@@ -346,10 +360,14 @@ async def delete_user(session: AsyncSession, user_id: uuid.UUID) -> bool:
     return True
 
 
-async def update_last_login(session: AsyncSession, user: User) -> None:
-    """Update user's last login timestamp."""
-    user.last_login = datetime.utcnow()
+async def update_last_login(session: AsyncSession, user: User, client_ip: Optional[str] = None,
+                            how: str = "password") -> None:
+    """Update user's last login timestamp (a login completed: an event too)."""
+    user.last_login = utcnow()
     session.add(user)
+    from core.events import service as events
+    events.user("auth.login", f"{user.username} logged in", actor=user.username, client_ip=client_ip,
+                data={"method": how})
 
 
 # --- Permission Management ---
@@ -408,7 +426,7 @@ async def apply_password_expiry_policy(session: AsyncSession, max_age_days: int)
     if max_age_days <= 0:
         return 0
 
-    now = datetime.utcnow()
+    now = utcnow()
     delta = timedelta(days=max_age_days)
 
     result = await session.execute(select(User).where(User.password_expires_at == None))
@@ -494,7 +512,7 @@ async def create_first_user(
     if result.scalar_one_or_none() is not None:
         raise ValueError("Setup already completed: users already exist")
 
-    now = datetime.utcnow()
+    now = utcnow()
     user = User(
         username=username,
         email=f"{username}@localhost",

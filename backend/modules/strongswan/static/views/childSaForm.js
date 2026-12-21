@@ -6,7 +6,7 @@
 
 import {
     apiPost, apiPut, showToast, escapeHtml,
-    CRYPTO_OPTIONS, selectOptions, parseProposal
+    CRYPTO_OPTIONS, selectOptions, parseProposal, pqKeOptions
 } from '/static/modules/strongswan/views/utils.js';
 import { t } from '/static/js/i18n.js';
 
@@ -214,6 +214,13 @@ export function renderChildSaForm(tunnelId, onSave, initialData = null) {
                                 ${renderPfsCheckboxes(proposal.dh || [])}
                             </div>
                         </div>
+
+                        <!-- Additional post-quantum key exchange (IKEv2, RFC 9370): only with a PFS group -->
+                        <div class="mb-3">
+                            <label class="form-label small mb-1">${t('strongswan.pqKeLabel')}</label>
+                            <select class="form-select form-select-sm" id="phase2-pq-ke">${pqKeOptions(proposal.pqKe)}</select>
+                            <small class="form-hint">${t('strongswan.pqKeHintEsp')}</small>
+                        </div>
                         
                         <div class="row g-2 mb-3">
                             <div class="col-md-6">
@@ -281,6 +288,9 @@ export function setupChildSaFormEvents(tunnelId, onSave) {
         // Build ESP proposal from all pairs
         const pairs = document.querySelectorAll('.proposal-pair');
         const pfsGroups = getSelectedPfsGroups().filter(g => g !== ''); // Exclude empty (No PFS)
+        // An additional key exchange rides on the PFS group: none without PFS
+        const pqKe = pfsGroups.length ? (document.getElementById('phase2-pq-ke')?.value || '') : '';
+        const ke = pqKe ? `-ke1_${pqKe}` : '';
         const proposals = [];
 
         pairs.forEach((pair, pairIdx) => {
@@ -293,11 +303,11 @@ export function setupChildSaFormEvents(tunnelId, onSave) {
             } else if (pairIdx === 0) {
                 // First pair gets all PFS groups
                 pfsGroups.forEach(pfs => {
-                    proposals.push(`${enc}-${integ}-${pfs}`);
+                    proposals.push(`${enc}-${integ}-${pfs}${ke}`);
                 });
             } else {
                 // Other pairs use first PFS group
-                proposals.push(`${enc}-${integ}-${pfsGroups[0]}`);
+                proposals.push(`${enc}-${integ}-${pfsGroups[0]}${ke}`);
             }
         });
 

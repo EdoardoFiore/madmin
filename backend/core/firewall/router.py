@@ -6,7 +6,6 @@ API endpoints for machine firewall management.
 import asyncio
 import ipaddress
 import logging
-import subprocess
 from typing import List, Optional
 import json
 import re
@@ -16,7 +15,7 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import SQLModel
 import uuid
-from pydantic import ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from core.database import get_session
 from core.http import get_client_ip
@@ -58,10 +57,10 @@ from .orchestrator import (
     redirect_input_fields, dnat_input_fields, effective_to_destination, section_key, RULE_ORDER,
     IMPLICIT_DENY_COMMENT,
 )
-from .iptables import IptablesError
-from . import flowmatch
+from .naming import FirewallError
 from .protected_ports import validate_protected_port_collision, port_specs_overlap
-from . import addresses, geoip, natpool
+from . import addresses, geoip, natpool, surface
+from core.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -74,28 +73,21 @@ router = APIRouter(prefix="/api/firewall", tags=["Firewall"])
 # Denylist applicata DOPO la validazione table/chain/action: blocca solo le
 # combinazioni note-incompatibili, lasciando passare quelle non elencate.
 _IN_IFACE_VALID = {"PREROUTING", "INPUT", "FORWARD"}
-_OUT_IFACE_VALID = {"POSTROUTING", "OUTPUT", "FORWARD"}
+_OUT_IFACE_VALID = {"POSTROUTING", "FORWARD"}
 _NAT_TARGET_HOOK = {
-    "DNAT": {"PREROUTING", "OUTPUT"},
-    "REDIRECT": {"PREROUTING", "OUTPUT"},
+    "DNAT": {"PREROUTING"},
+    "REDIRECT": {"PREROUTING"},
     "SNAT": {"POSTROUTING"},
     "MASQUERADE": {"POSTROUTING"},
 }
 
 # Chain e azioni valide per tabella (GW_EXCEPTIONS è la chain virtuale filter).
-_TABLE_CHAINS = {
-    "filter": ("INPUT", "OUTPUT", "FORWARD", "GW_EXCEPTIONS"),
-    "nat": ("PREROUTING", "POSTROUTING", "OUTPUT"),
-    "mangle": ("PREROUTING", "INPUT", "FORWARD", "OUTPUT", "POSTROUTING"),
-    "raw": ("PREROUTING", "OUTPUT"),
-}
+# Solo le catene gestite (surface.MANAGED_CHAINS): filter OUTPUT, nat OUTPUT,
+# mangle e raw sono state ritirate nella 2.7.0.
+_TABLE_CHAINS = surface.MANAGED_CHAINS
 _TABLE_ACTIONS = {
     "filter": ("ACCEPT", "DROP", "REJECT", "LOG", "RETURN"),
     "nat": ("SNAT", "DNAT", "MASQUERADE", "REDIRECT", "ACCEPT", "RETURN"),
-    # No MARK/TOS/TTL: the rule model has no field for their value and
-    # iptables-restore rejects them without one (see build_rule_args)
-    "mangle": ("ACCEPT", "RETURN"),
-    "raw": ("NOTRACK", "ACCEPT", "RETURN"),
 }
 
 # Fields the duplicate port-forward check depends on (enabled included: re-
@@ -167,7 +159,7 @@ async def _validate_rule_payload(
         raise HTTPException(status_code=400, detail="Il NAT si applica solo alle policy che accettano il traffico.")
 
     # Where a policy's NAT applies: its outgoing interface, or the
-    # default-route interface when it names none (see build_ruleset)
+    # default-route interface when it names none (see ir.py)
     nat_checks = touched is None or {"to_source", "nat_pool_id", "out_interface", "policy_nat", "enabled"} & touched
     nat_out = rule.get("out_interface")
     if table == "filter" and rule.get("policy_nat") and nat_checks and not nat_out:
@@ -239,8 +231,8 @@ async def _validate_rule_payload(
             SimpleNamespace(to_destination_port=rule.get("to_destination_port")), obj_value
         )
 
-    # A DNAT rewrites to something: without a target iptables-restore rejects
-    # the whole ruleset. A disabled one may stay incomplete (it is never built).
+    # A DNAT rewrites to something: without a target there is no rule to
+    # build. A disabled one may stay incomplete (it is never built).
     if table == "nat" and action == "DNAT" and rule.get("enabled", True) and not effective_dest:
         raise HTTPException(
             status_code=400,
@@ -253,6 +245,19 @@ async def _validate_rule_payload(
         raise HTTPException(
             status_code=400,
             detail="hairpin è disponibile solo su regole DNAT in nat/PREROUTING con destinazione interna."
+        )
+
+    if rule.get("log_traffic") and not ((table == "filter" and action == "ACCEPT")
+                                        or (table == "nat" and chain == "PREROUTING" and action == "DNAT")):
+        raise HTTPException(
+            status_code=400,
+            detail="Il log del traffico è disponibile solo su regole ACCEPT o port forwarding (DNAT).",
+        )
+
+    if rule.get("log_blocked") and not (table == "filter" and action in ("DROP", "REJECT")):
+        raise HTTPException(
+            status_code=400,
+            detail="Il log dei pacchetti bloccati è disponibile solo su regole DROP o REJECT.",
         )
 
     if (table == "nat" and chain == "PREROUTING" and action in ("DNAT", "REDIRECT")
@@ -422,7 +427,7 @@ def _validate_rule_constraints(table: str, chain: str, action: str,
         raise HTTPException(
             status_code=400,
             detail=f"Interfaccia di uscita (-o) non valida nella catena {chain}: "
-                   f"disponibile solo in POSTROUTING, OUTPUT, FORWARD."
+                   f"disponibile solo in POSTROUTING, FORWARD."
         )
     if action in _NAT_TARGET_HOOK and chain not in _NAT_TARGET_HOOK[action]:
         raise HTTPException(
@@ -432,8 +437,8 @@ def _validate_rule_constraints(table: str, chain: str, action: str,
 
 
 def _validate_port_protocol(protocol: Optional[str], port: Optional[str]) -> None:
-    """Reject a port match without a tcp/udp protocol: build_rule_args only
-    emits --dport for protocol in (tcp, udp) (iptables.py), so a port stored
+    """Reject a port match without a tcp/udp protocol: the ruleset only
+    matches a port for protocol in (tcp, udp) (ir.py), so a port stored
     against any other protocol (or none) is silently ignored by the engine —
     the rule ends up matching far more traffic than its port suggests."""
     if port and protocol not in ("tcp", "udp"):
@@ -459,12 +464,12 @@ async def _validate_duplicate_port_forward(
 ) -> None:
     """
     Reject a nat/PREROUTING DNAT|REDIRECT that would silently shadow (or be
-    shadowed by) another enabled port-forward rule: iptables evaluates in
+    shadowed by) another enabled port-forward rule: netfilter evaluates in
     order and only the first match wins, so an identical-enough duplicate
     is dead code that never fires.
 
     A rule using address-object/group refs for source or destination is
-    opaque here (its effective match depends on ipset contents resolved at
+    opaque here (its effective match depends on set contents resolved at
     apply time) — such rules are skipped entirely rather than risk a false
     positive/negative. Literal comparison is strict string equality, so
     "1.2.3.4" and "1.2.3.4/32" are treated as different (a real, if unusual,
@@ -600,6 +605,9 @@ def _rule_to_response(rule, refs_map=None, dnat_obj_names=None, pool_names=None)
         enabled=rule.enabled,
         policy_nat=rule.policy_nat,
         hairpin=rule.hairpin,
+        log_blocked=bool(rule.log_blocked),
+        log_traffic=bool(rule.log_traffic),
+        log_traffic_until=rule.log_traffic_until,
         created_at=rule.created_at,
         updated_at=rule.updated_at
     )
@@ -736,8 +744,8 @@ def _auto_forward_response(dnat, to_destination: Optional[str] = None, refs_map=
     caller (falls back to dnat.to_destination when not given).
 
     Must mirror the DNAT's own source object/group refs (not just its literal
-    `source` column) — apply_rules() already honors them for the real iptables
-    rule via eff_map, but this display-only row previously showed the literal
+    `source` column) — the ruleset already honors them for the real rule
+    via eff_map, but this display-only row previously showed the literal
     column, which is None whenever the source is an address object/group.
     """
     refs_map = refs_map or {}
@@ -812,16 +820,18 @@ def _auto_input_response(rule, fields: dict, label: str) -> MachineFirewallRuleR
     )
 
 
-def _implicit_deny_response() -> MachineFirewallRuleResponse:
+def _implicit_deny_response(chain: str = "FORWARD") -> MachineFirewallRuleResponse:
     """
-    Read-only synthetic row for the always-last FORWARD implicit deny appended
-    by apply_rules(). Informational only: not a DB rule, cannot be edited (the
-    'auto-' id prefix locks it in both views).
+    Read-only synthetic row for the always-last FORWARD / INPUT implicit deny
+    appended by apply_rules(). Informational only: not a DB rule, cannot be
+    edited (the 'auto-' id prefix locks it in both views). The INPUT loopback
+    accept is not listed: it is the application's own, nothing to decide on.
     """
-    now = datetime.utcnow()
+    now = utcnow()
+    is_input = chain == "INPUT"
     return MachineFirewallRuleResponse(
-        id="auto-implicit-deny",
-        chain="FORWARD",
+        id="auto-input-implicit-deny" if is_input else "auto-implicit-deny",
+        chain=chain,
         action="DROP",
         protocol=None,
         source=None,
@@ -838,7 +848,7 @@ def _implicit_deny_response() -> MachineFirewallRuleResponse:
         log_prefix=None,
         log_level=None,
         reject_with=None,
-        comment=IMPLICIT_DENY_COMMENT,
+        comment=surface.INPUT_DENY_COMMENT if is_input else IMPLICIT_DENY_COMMENT,
         table_name="filter",
         order=999_999,  # always last
         enabled=True,
@@ -848,13 +858,10 @@ def _implicit_deny_response() -> MachineFirewallRuleResponse:
     )
 
 
-async def _annotate_sequence_and_shadow(session: AsyncSession, rules, responses) -> None:
-    """Evaluation sequence and shadowed/duplicate rules, per filter chain, nat/POSTROUTING and nat/PREROUTING."""
-    from . import shadow
-
+async def _annotate_sequence(session: AsyncSession, rules, responses) -> None:
+    """Evaluation sequence per filter chain, nat/POSTROUTING and nat/PREROUTING."""
     sections = (await session.execute(select(ForwardSection))).scalars().all()
     pos = {(x.in_interface, x.out_interface): x.position for x in sections}
-    by_id = {str(r.id): resp for r, resp in zip(rules, responses)}
     chains: dict = {}
     for r, resp in zip(rules, responses):
         if r.table_name == "filter" or (r.table_name == "nat" and r.chain in ("POSTROUTING", "PREROUTING")):
@@ -866,65 +873,78 @@ async def _annotate_sequence_and_shadow(session: AsyncSession, rules, responses)
             items.sort(key=lambda it: it[0].order)
         for i, (_, resp) in enumerate(items, start=1):
             resp.seq = i
-        for rid, info in shadow.analyze([resp for _, resp in items], nat=table == "nat",
-                                        prerouting=table == "nat" and chain == "PREROUTING").items():
-            resp = by_id[rid]
-            resp.shadowed_by = info["by"]
-            resp.shadowed_by_seq = by_id[info["by"]].seq
-            resp.shadow_kind = info["kind"]
 
 
-def _annotate_blocked_forwards(responses) -> None:
+# Rows of GET /rules by the comment their line carries in the IR (ir.py)
+_COMPANION_ROWS = {
+    ("forward", "MADMIN_AUTO_DNAT_"): "auto-dnat-",
+    ("forward", "MADMIN_AUTO_HAIRPIN_"): "auto-hairpin-fwd-",
+    ("postrouting", "MADMIN_AUTO_NAT_"): "auto-nat-",
+}
+
+
+def _finding_row(hook: str, comment: Optional[str]) -> Optional[str]:
+    rid = _comment_id(comment, "ID_")
+    if rid:
+        return rid
+    for (h, prefix), row in _COMPANION_ROWS.items():
+        if h == hook and comment and comment.startswith(prefix):
+            return row + comment[len(prefix):]
+    return None
+
+
+async def _annotate_shadow(session: AsyncSession, responses, full: bool) -> None:
     """
-    The FORWARD accepts of the port forwards (and of their hairpin) come after
-    every policy: a DROP/REJECT policy matching all of a companion's traffic
-    decides it first and the forward never works. Flag the companion row and,
-    for the main companion, the port forward itself. Same conservative
-    coverage as the shadow analysis: an earlier ACCEPT covering it, or a
-    policy that only partly overlaps it, is not reported.
+    Rules an earlier rule makes useless, as madmind finds them on the IR of
+    the current configuration (firewall_shadow: jumps, forward groups and
+    module chains followed; sets compared by name; conservative). On the rows:
+    - a rule: shadowed_by / shadow_kind (shadowed, shadowed_nat, duplicate,
+      redundant), by an earlier rule of the panel;
+    - a port forward companion a DROP/REJECT policy decides first: the
+      companion is shadowed and the port forward forward_blocked_by;
+    - a policy's NAT line an Advanced nat/POSTROUTING rule NATs differently
+      first: the policy is nat_overridden_by it (full listing only).
+    madmind unreachable: no annotation.
     """
-    from . import shadow
-    policies = sorted(
-        (r for r in responses if r.table_name == "filter" and r.chain == "FORWARD"
-         and not r.auto_generated and r.enabled and r.seq is not None),
-        key=lambda r: r.seq,
-    )
+    from core.madmind.client import MadmindError, MadmindUnavailable, get_client
+    from . import ir
+    try:
+        ruleset = await ir.build_ir(session, firewall_orchestrator)
+        res = await get_client().call("firewall_shadow", {"ruleset": ruleset}, timeout=15.0)
+    except (MadmindUnavailable, MadmindError) as e:
+        logger.warning(f"Shadow analysis unavailable: {e}")
+        return
     by_id = {r.id: r for r in responses}
-    for comp in responses:
-        if not (comp.auto_generated and comp.chain == "FORWARD"
-                and comp.id.startswith(("auto-dnat-", "auto-hairpin-fwd-"))):
+    for f in res.get("findings", []):
+        hook = f.get("hook", "")
+        row = by_id.get(_finding_row(hook, (f.get("rule") or {}).get("comment")) or "")
+        by = by_id.get(_comment_id((f.get("by") or {}).get("comment"), "ID_") or "")
+        kind = f.get("kind")
+        if row is None or by is None or row.shadow_kind:
             continue
-        for policy in policies:
-            if policy.action not in shadow.TERMINAL or not shadow.covers(policy, comp):
-                continue
-            if policy.action != "ACCEPT":
-                comp.shadowed_by, comp.shadowed_by_seq, comp.shadow_kind = policy.id, policy.seq, "shadowed"
-                owner = by_id.get(comp.id[-36:]) if comp.id.startswith("auto-dnat-") else None
-                if owner is not None:
-                    owner.forward_blocked_by, owner.forward_blocked_by_seq = policy.id, policy.seq
-            break
+        if row.id.startswith("auto-nat-"):
+            if kind == "shadowed" and full:
+                policy = by_id.get(row.id[len("auto-nat-"):])
+                if policy is not None:
+                    policy.nat_overridden_by, policy.nat_overridden_by_seq = by.id, by.seq
+            continue
+        if row.auto_generated and kind != "shadowed":
+            continue
+        row.shadowed_by, row.shadowed_by_seq, row.shadow_kind = by.id, by.seq, kind
+        if row.id.startswith("auto-dnat-"):
+            owner = by_id.get(row.id[len("auto-dnat-"):])
+            if owner is not None:
+                owner.forward_blocked_by, owner.forward_blocked_by_seq = by.id, by.seq
 
 
-def _policy_nat_decision(resp) -> tuple:
-    """A policy's NAT in shadow.nat_decision's terms (comparable to an SNAT rule)."""
-    if resp.to_source or resp.nat_pool_id:
-        return ("SNAT", resp.to_source, resp.nat_pool_id)
-    return ("MASQUERADE", None, None)
-
-
-async def _annotate_nat(rules, responses, default_if: Optional[str], full: bool) -> None:
+async def _annotate_nat(rules, responses, default_if: Optional[str]) -> None:
     """
     For every forward policy with NAT:
     - nat_via: where its NAT applies when it names no outgoing interface
       (the default-route interface: the companion carries -o <it>);
-    - nat_warning ip_not_local: its address is no longer on that interface;
-    - nat_overridden_by: an enabled nat/POSTROUTING rule of Advanced that
-      matches all of its traffic and NATs it differently. Those rules are
-      evaluated first, so the policy's NAT never applies: Standard and
-      Advanced disagree. Only with the full listing (full=True).
+    - nat_warning ip_not_local: its address is no longer on that interface.
+    An Advanced NAT rule overriding it: _annotate_shadow (nat_overridden_by).
     """
-    from types import SimpleNamespace
-    from . import shadow
     policies = [(r, resp) for r, resp in zip(rules, responses)
                 if r.table_name == "filter" and r.chain == "FORWARD" and r.policy_nat and r.action == "ACCEPT"]
     if not policies:
@@ -935,25 +955,12 @@ async def _annotate_nat(rules, responses, default_if: Optional[str], full: bool)
             addrs = await asyncio.to_thread(natpool.interface_addresses)
         except Exception:
             logger.exception("Interface addresses unavailable for the NAT check")
-    advanced = sorted((resp for r, resp in zip(rules, responses)
-                       if r.table_name == "nat" and r.chain == "POSTROUTING" and r.enabled),
-                      key=lambda x: x.order)
     for rule, resp in policies:
         out = rule.out_interface or default_if
         if not rule.out_interface:
             resp.nat_via = default_if
         if rule.to_source and addrs is not None and not natpool.nat_ip_is_local(rule.to_source, out, addrs):
             resp.nat_warning = "ip_not_local"
-        if not (full and rule.enabled):
-            continue
-        # the policy's traffic as POSTROUTING sees it
-        view = SimpleNamespace(**{**resp.model_dump(), "out_interface": out})
-        for adv in advanced:
-            if shadow.covers(adv, view):
-                if shadow.nat_decision(adv) != _policy_nat_decision(resp):
-                    resp.nat_overridden_by = adv.id
-                    resp.nat_overridden_by_seq = adv.seq
-                break
 
 
 @router.get("/rules", response_model=List[MachineFirewallRuleResponse])
@@ -969,9 +976,9 @@ async def list_rules(
     pools = {p.id: p for p in (await session.execute(select(NatPool))).scalars().all()}
     pool_names = {pid: p.name for pid, p in pools.items()}
     responses = [_rule_to_response(r, refs_map, dnat_obj_names, pool_names) for r in rules]
-    await _annotate_sequence_and_shadow(session, rules, responses)
+    await _annotate_sequence(session, rules, responses)
     default_if = await asyncio.to_thread(get_default_interface)
-    await _annotate_nat(rules, responses, default_if, full=chain is None)
+    await _annotate_nat(rules, responses, default_if)
     # Surface auto-generated DNAT forward companions on the FORWARD (filter) chain
     if chain in (None, "FORWARD"):
         dnat_rules = await firewall_orchestrator.get_enabled_dnat_rules(session)
@@ -991,7 +998,8 @@ async def list_rules(
             _auto_hairpin_forward_response(d, hairpin_fwd_targets.get(d.id)) for d in hairpin_fwd_rules
         )
         responses.append(_implicit_deny_response())
-        _annotate_blocked_forwards(responses)
+    if chain in (None, "INPUT"):
+        responses.append(_implicit_deny_response("INPUT"))
     for r, resp in zip(rules, responses):
         if (r.table_name == "nat" and r.chain == "PREROUTING" and r.action in ("DNAT", "REDIRECT")
                 and not port_forward_scoped(r.in_interface, r.destination, bool(resp.destination_refs))):
@@ -1024,51 +1032,99 @@ async def list_rules(
             target = dnat_self_targets.get(r.id)
             fields = dnat_input_fields(r, target)
             responses.append(_auto_input_response(r, fields, f"→ DNAT self {target}"))
+    await _annotate_shadow(session, responses, full=chain is None)
     return responses
 
 
-@router.get("/preview")
-async def preview_ruleset(
-    rule_id: Optional[str] = None,
+@router.get("/preview/nft")
+async def preview_nft(
+    include_ir: bool = False,
     current_user: User = Depends(require_permission("firewall.view")),
     session: AsyncSession = Depends(get_session),
 ):
     """
-    The ruleset an apply would load, in iptables-restore format, without
-    changing anything. With rule_id: only the lines of that rule, its
-    companions included (DNAT FORWARD accept, hairpin, policy-NAT mark and
-    masquerade), all tagged with its id.
+    The same ruleset as nftables: the typed IR (core/firewall/ir.py) compiled
+    by madmind into the script `nft -f` would load (table inet madmin).
+    Changes nothing. include_ir: the IR too, as sent to madmind.
     """
-    from .iptables import _RESTORE_TABLE_ORDER
-    chain_rules, subchains, _rules, _topo = await firewall_orchestrator.build_ruleset(session, side_effects=False)
-    chain_rules["filter"].update(subchains)
-    lines = []
-    for table in _RESTORE_TABLE_ORDER:
-        for chain, body in chain_rules.get(table, {}).items():
-            for line in body:
-                lines.append({"table": table, "chain": chain, "line": line})
-    if rule_id:
-        lines = [x for x in lines if rule_id in x["line"]]
-    text_parts = []
-    tables = []
-    for table in _RESTORE_TABLE_ORDER:
-        chains = chain_rules.get(table, {})
-        if not chains:
-            continue
-        block = [f"*{table}"]
-        block.extend(f":{c} - [0:0]" for c in chains)
-        table_lines = [x["line"] for x in lines if x["table"] == table]
-        block.extend(table_lines)
-        block.append("COMMIT")
-        text_parts.extend(block)
-        # One block per table for the Advanced preview tabs
-        tables.append({
-            "table": table,
-            "chains": len(chains),
-            "rules": len(table_lines),
-            "text": "\n".join(block) + "\n",
-        })
-    return {"lines": lines, "tables": tables, "text": "\n".join(text_parts) + "\n"}
+    from core.madmind.client import MadmindError, MadmindUnavailable, get_client
+    from . import ir
+    ruleset = await ir.build_ir(session, firewall_orchestrator)
+    try:
+        compiled = await get_client().firewall_compile(ruleset)
+    except MadmindUnavailable as e:
+        raise HTTPException(status_code=503, detail=f"madmind non raggiungibile: {e.message}")
+    except MadmindError as e:
+        # A ruleset madmind refuses is a bug of the IR builder, not of the user
+        logger.error(f"madmind refused the firewall IR: {e}")
+        raise HTTPException(status_code=500, detail=f"Ruleset rifiutato da madmind: {e.message}")
+    out = {"engine": "nftables", **compiled}
+    if include_ir:
+        out["ir"] = ruleset
+    return out
+
+
+@router.get("/commit")
+async def commit_state(
+    current_user: User = Depends(require_permission("firewall.view")),
+    session: AsyncSession = Depends(get_session),
+):
+    """Commit-confirm: whether a firewall change waits for its confirmation,
+    until when, which configuration versions it holds, how the last one ended."""
+    from . import commit
+    return await commit.state(session)
+
+
+class CommitConfirmRequest(BaseModel):
+    """force: confirm even if the client asking would lose the panel."""
+    model_config = ConfigDict(extra="forbid")
+    force: bool = False
+
+
+@router.post("/commit/confirm")
+async def commit_confirm(
+    request: Request,
+    data: Optional[CommitConfirmRequest] = Body(None),
+    current_user: User = Depends(require_permission("firewall.manage")),
+):
+    """Keep the pending firewall change (it becomes the boot ruleset). 409
+    when the client asking could not open the panel again, or that cannot be
+    known: the change stays on trial, `force` confirms it anyway."""
+    from . import commit
+    try:
+        return await commit.confirm(get_client_ip(request), force=bool(data and data.force))
+    except commit.ConfirmRefused as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except FirewallError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+
+@router.post("/commit/rollback")
+async def commit_rollback(
+    current_user: User = Depends(require_permission("firewall.manage")),
+):
+    """Undo the pending firewall change now: the last confirmed ruleset is
+    loaded and the firewall configuration goes back to it."""
+    from . import commit
+    try:
+        return await commit.rollback()
+    except FirewallError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+
+@router.get("/engine")
+async def firewall_engine_status(
+    current_user: User = Depends(require_permission("firewall.view")),
+):
+    """What madmind reports about the loaded ruleset: table loaded, last
+    apply, repairs, last error."""
+    from core.madmind.client import MadmindError, get_client
+    out = {"engine": "nftables", "nftables": None}
+    try:
+        out["nftables"] = await get_client().call("firewall_status")
+    except MadmindError as e:
+        out["nftables"] = {"error": e.message}
+    return out
 
 
 @router.get("/sections", response_model=List[ForwardSectionResponse])
@@ -1122,7 +1178,7 @@ async def update_forward_section_order(
     try:
         await firewall_orchestrator.apply_rules(session)
         await session.commit()
-    except IptablesError as e:
+    except FirewallError as e:
         await session.rollback()
         raise HTTPException(status_code=400, detail=str(e))
     return {"status": "ok"}
@@ -1139,7 +1195,7 @@ async def get_rule_traffic_history(
     Bytes per rule over the last `hours`, in `buckets` equal slots (oldest
     first), for the sparklines. Rules without traffic in the window are left out.
     """
-    since = datetime.utcnow() - timedelta(hours=hours)
+    since = utcnow() - timedelta(hours=hours)
     rows = (await session.execute(
         select(RuleTrafficSample.rule_id, RuleTrafficSample.ts, RuleTrafficSample.bytes)
         .where(RuleTrafficSample.ts >= since)
@@ -1160,7 +1216,7 @@ async def get_rule_counters(
 ):
     """
     Durable per-rule hit-count/traffic totals (see models.RuleCounter — kernel
-    iptables counters are zeroed on every apply, so these accumulate deltas
+    counters are zeroed every time the table is loaded, so these accumulate deltas
     across applies/reboots). Snapshots the live kernel state on every call so
     totals are fresh; the Standard view fetches this once on page load
     (fire-and-forget, no polling) and renders it as a per-rule hover popover.
@@ -1200,6 +1256,21 @@ async def get_rule(
     return _rule_to_response(rule, refs_map, dnat_obj_names, await _pool_names_map(session))
 
 
+WRITTEN_ADDRESS_REFUSED = (
+    "Sorgente e destinazione si indicano con oggetti indirizzo o gruppi "
+    "(source_refs / destination_refs): crea l'oggetto e usalo nella regola."
+)
+
+
+def _refuse_written_addresses(data, chain: Optional[str]) -> None:
+    """Addresses are objects (FortiGate style): no written source/destination."""
+    from .literals import SYSTEM_CHAINS
+    if chain in SYSTEM_CHAINS:
+        return
+    if getattr(data, "source", None) or getattr(data, "destination", None):
+        raise HTTPException(status_code=422, detail=WRITTEN_ADDRESS_REFUSED)
+
+
 @router.post("/rules", response_model=MachineFirewallRuleResponse, status_code=status.HTTP_201_CREATED)
 async def create_rule(
     rule_data: MachineFirewallRuleCreate,
@@ -1207,6 +1278,7 @@ async def create_rule(
     session: AsyncSession = Depends(get_session)
 ):
     """Create a new firewall rule."""
+    _refuse_written_addresses(rule_data, rule_data.chain)
     await _validate_rule_payload(
         session, rule_data.model_dump(),
         has_source_refs=bool(rule_data.source_refs),
@@ -1220,7 +1292,7 @@ async def create_rule(
         refs_map = await _rule_refs_map(session, [rule.id])
         dnat_obj_names = await _dnat_obj_names_map(session, [rule])
         return _rule_to_response(rule, refs_map, dnat_obj_names, await _pool_names_map(session))
-    except IptablesError as e:
+    except FirewallError as e:
         await session.rollback()
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -1252,6 +1324,7 @@ async def update_rule(
     existing = await firewall_orchestrator.get_rule_by_id(session, rule_uuid)
     if not existing:
         raise HTTPException(status_code=404, detail="Rule not found")
+    _refuse_written_addresses(rule_data, getattr(rule_data, "chain", None) or existing.chain)
 
     from core.provisioning.service import MANAGED_NAT_SENTINEL
     if existing.comment == MANAGED_NAT_SENTINEL:
@@ -1295,7 +1368,7 @@ async def update_rule(
         refs_map = await _rule_refs_map(session, [rule.id])
         dnat_obj_names = await _dnat_obj_names_map(session, [rule])
         return _rule_to_response(rule, refs_map, dnat_obj_names, await _pool_names_map(session))
-    except IptablesError as e:
+    except FirewallError as e:
         await session.rollback()
         raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
@@ -1334,7 +1407,7 @@ async def delete_rule(
             raise HTTPException(status_code=404, detail="Rule not found")
 
         await session.commit()
-    except IptablesError as e:
+    except FirewallError as e:
         await session.rollback()
         raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
@@ -1349,92 +1422,6 @@ async def delete_rule(
 class FlushRequest(SQLModel):
     # Preview by default: closing sessions is only done on an explicit confirm
     dry_run: bool = True
-
-
-async def _rule_views(session: AsyncSession, chain: str, table: str = "filter") -> List[flowmatch.RuleView]:
-    """
-    Enabled rules of `table`/`chain` in evaluation order (filter FORWARD: groups in
-    ForwardSection order, then rule order), with address refs resolved to
-    networks. An FQDN object never resolved, or a country list not on disk,
-    makes that side "unknown": the matcher then keeps the connection.
-    """
-    rules = (await session.execute(
-        select(MachineFirewallRule).where(
-            MachineFirewallRule.table_name == table,
-            MachineFirewallRule.chain == chain,
-            MachineFirewallRule.enabled == True,  # noqa: E712
-        ).order_by(*RULE_ORDER)
-    )).scalars().all()
-    if table == "filter" and chain == "FORWARD":
-        sections = (await session.execute(select(ForwardSection))).scalars().all()
-        pos = {(x.in_interface, x.out_interface): x.position for x in sections}
-        rules = sorted(rules, key=lambda r: (pos.get(section_key(r), len(pos)), r.order))
-
-    refs = (await session.execute(
-        select(FirewallRuleAddress).where(FirewallRuleAddress.rule_id.in_([r.id for r in rules]))
-    )).scalars().all() if rules else []
-    side = await _address_side_resolver(session)
-
-    views = []
-    for r in rules:
-        try:
-            src = side(r.source, [x for x in refs if x.rule_id == r.id and x.direction == "source"])
-            dst = side(r.destination, [x for x in refs if x.rule_id == r.id and x.direction == "destination"])
-        except ValueError:
-            src = dst = "unknown"
-        views.append(flowmatch.RuleView(
-            id=str(r.id), action=r.action, protocol=r.protocol, port=r.port,
-            in_interface=r.in_interface, out_interface=r.out_interface,
-            src=src, dst=dst, state=r.state, limited=bool(r.limit_rate),
-        ))
-    return views
-
-
-async def _address_side_resolver(session: AsyncSession):
-    """
-    A function (literal, refs) -> the networks one side of a rule matches:
-    None = any, a list of networks, or "unknown" when an object cannot be
-    resolved (an FQDN never resolved, a country list not on disk). refs are
-    rows or dicts carrying object_id / group_id. Raises ValueError on a bad
-    literal.
-    """
-    objects = {o.id: o for o in (await session.execute(select(AddressObject))).scalars().all()}
-    members: dict = {}
-    for m in (await session.execute(select(AddressGroupMember))).scalars().all():
-        if m.member_object_id:
-            members.setdefault(m.group_id, []).append(m.member_object_id)
-
-    def obj_nets(obj):
-        if obj is None or not obj.enabled:
-            return []
-        if obj.type == "fqdn":
-            ips = json.loads(obj.resolved_ips) if obj.resolved_ips else None
-            return None if not ips else [ipaddress.ip_network(ip, strict=False) for ip in ips]
-        entries = geoip._read_cached_cidrs(obj.value) if obj.type == "geo" else addresses.resolve_entries(obj.type, obj.value)
-        if obj.type == "geo" and not entries:
-            return None
-        return [ipaddress.ip_network(e, strict=False) for e in entries]
-
-    def ref_ids(ref):
-        get = ref.get if isinstance(ref, dict) else (lambda k: getattr(ref, k, None))
-        oid, gid = get("object_id"), get("group_id")
-        if oid:
-            return [_uuid(oid)]
-        return members.get(_uuid(gid), []) if gid else []
-
-    def side(literal, refs):
-        if not refs:
-            return None if not literal else [ipaddress.ip_network(literal, strict=False)]
-        nets = []
-        for ref in refs:
-            for oid in ref_ids(ref):
-                n = obj_nets(objects.get(oid))
-                if n is None:
-                    return "unknown"
-                nets.extend(n)
-        return nets
-
-    return side
 
 
 class TraceRequest(SQLModel):
@@ -1495,69 +1482,154 @@ async def _seq_map(session: AsyncSession, chain: str, table: str = "filter") -> 
     return {str(r.id): i for i, r in enumerate(rules, start=1)}
 
 
-async def _trace_snat(session: AsyncSession, flow, topo, decision: dict) -> dict:
-    """
-    The address a forwarded connection leaves with. The nat/POSTROUTING rules
-    of Advanced come first, in order (the first match decides); then the NAT
-    of the policy that accepted the connection (its connection mark).
-    kind: none | masquerade | snat | pool | netmap | unknown.
-    """
+_PROTO_NUM = {"tcp": 6, "udp": 17, "icmp": 1}
+_RESULT = {"match": "match", "no_match": "no", "unknown": "unknown"}
+# Chains of MADMIN's own ruleset (core/firewall/ir.py); any other is a module's
+_CORE_CHAINS = {"input", "forward", "prerouting", "postrouting", "gw_excepts", "gw_protect"}
+
+
+def _is_module_chain(chain: str) -> bool:
+    return chain not in _CORE_CHAINS and not chain.startswith("mfwd_")
+
+
+def _comment_id(comment: Optional[str], prefix: str) -> Optional[str]:
+    if comment and comment.startswith(prefix):
+        return comment[len(prefix):]
+    return None
+
+
+async def _trace_view(session: AsyncSession, res: dict, src: str) -> dict:
+    """madmind's trace (rule comments, IR chains) as the tracer panel shows
+    it: rule ids and positions, automatic rules by kind, module chains."""
     from .orchestrator import rule_nat_target
-    pools = {p.id: p for p in (await session.execute(select(NatPool))).scalars().all()}
-    out_dev = topo.dev_for(flow.reply_src)
-    try:
-        addrs = await asyncio.to_thread(natpool.interface_addresses)
-    except Exception:
-        addrs = {}
 
-    def describe(action, args, pool):
-        if action == "MASQUERADE":
-            ips = addrs.get(out_dev) or []
-            return {"kind": "masquerade", "ip": ips[0] if ips else None, "interface": out_dev}
-        if action == "NETMAP":
-            # NETMAP keeps the host part of the source
-            net = ipaddress.IPv4Network(args["netmap_to"])
-            host = int(ipaddress.IPv4Address(flow.src)) & int(net.hostmask)
-            return {"kind": "netmap", "ip": str(net.network_address + host), "pool": pool.name if pool else None}
-        return {"kind": "pool" if pool else "snat", "ip": args.get("to_source"),
-                "pool": pool.name if pool else None}
+    v = res.get("decision") or {}
+    # A drop in prerouting decides before input/forward: its hook is the verdict's
+    hook = res.get("hook") or v.get("hook")
+    chain = {"input": "INPUT", "forward": "FORWARD", "prerouting": "PREROUTING"}.get(hook, "OUTPUT")
+    seqs = {
+        "INPUT": await _seq_map(session, "INPUT"),
+        "FORWARD": await _seq_map(session, "FORWARD"),
+        "PREROUTING": await _seq_map(session, "PREROUTING", table="nat"),
+        "POSTROUTING": await _seq_map(session, "POSTROUTING", table="nat"),
+    }
+    seq_of = {rid: n for m in seqs.values() for rid, n in m.items()}
+    ids = set()
+    for item in [*res.get("steps", []), res.get("decision") or {}, res.get("dnat") or {},
+                 res.get("nat_exception") or {}, res.get("snat") or {}]:
+        for prefix in ("ID_", "MADMIN_AUTO_NAT_"):
+            rid = _comment_id(item.get("comment") or item.get("rule"), prefix)
+            if rid:
+                ids.add(rid)
+    rows = {}
+    for rid in ids:
+        try:
+            row = await session.get(MachineFirewallRule, uuid.UUID(rid))
+        except ValueError:
+            row = None
+        if row is not None:
+            rows[rid] = row
 
-    rows = {str(r.id): r for r in (await session.execute(
-        select(MachineFirewallRule).where(
-            MachineFirewallRule.table_name == "nat", MachineFirewallRule.chain == "POSTROUTING")
-    )).scalars().all()}
-    seq = await _seq_map(session, "POSTROUTING", table="nat")
-    for view in await _rule_views(session, "POSTROUTING", table="nat"):
-        m = flowmatch.match(view, flow, "POSTROUTING", topo)
-        if m is False:
+    steps = []
+    for st in res.get("steps", []):
+        if st.get("hook") != hook:
             continue
-        where = {"rule_id": view.id, "seq": seq.get(view.id), "advanced": True}
-        if m is None:
-            return {"kind": "unknown", **where}
-        rule = rows[view.id]
-        if rule.action in ("ACCEPT", "RETURN"):
-            return {"kind": "none", **where}
-        try:
-            action, args = rule_nat_target(rule, pools) or (rule.action, {"to_source": rule.to_source})
-        except ValueError:
-            return {"kind": "unknown", **where}
-        return {**describe(action, args, pools.get(rule.nat_pool_id)), **where}
+        rid = _comment_id(st.get("comment"), "ID_")
+        result = _RESULT.get(st.get("result"), "unknown")
+        if rid and rid in rows:
+            steps.append({"rule_id": rid, "seq": seq_of.get(rid), "action": rows[rid].action, "result": result})
+        elif _is_module_chain(st.get("chain", "")) and st.get("action") not in ("jump", "return", "mark", "log"):
+            steps.append({"module": st["chain"], "comment": st.get("comment"),
+                          "action": st.get("action", "").upper(), "result": result})
 
-    policy_id = decision.get("rule_id")
-    policy = await session.get(MachineFirewallRule, uuid.UUID(policy_id)) if policy_id else None
-    if policy is not None and policy.policy_nat and policy.action == "ACCEPT":
-        # Without an outgoing interface the NAT companion carries -o <default
-        # route interface> (build_ruleset): traffic leaving elsewhere keeps
-        # its source
-        if not policy.out_interface and out_dev != topo.default_dev:
-            return {"kind": "none"}
+    comment = v.get("rule") or ""
+    action = {"allowed": "ACCEPT", "denied": "DROP"}.get(v.get("decision"), "?")
+    rid = _comment_id(comment, "ID_")
+    if hook is None:
+        decision = {"auto": "local_output", "action": "ACCEPT"}
+    elif rid and rid in rows:
+        decision = {"rule_id": rid, "seq": seq_of.get(rid), "action": rows[rid].action}
+    elif comment == "MADMIN_BUILTIN_LOOPBACK":
+        decision = {"auto": "loopback", "action": "ACCEPT"}
+    elif comment in ("MADMIN_INPUT_IMPLICIT_DENY", "MADMIN_IMPLICIT_DENY"):
+        decision = {"auto": "implicit_deny", "action": "DROP"}
+    elif comment.startswith(("MADMIN_AUTO_DNAT_", "MADMIN_AUTO_HAIRPIN_")):
+        decision = {"auto": "dnat_companion", "action": "ACCEPT"}
+    elif comment.startswith("MADMIN_AUTO_RDR_"):
+        decision = {"auto": "redirect_companion", "action": "ACCEPT"}
+    elif v.get("chain") in ("gw_protect", "gw_excepts"):
+        decision = {"auto": "gateway_protection", "action": action}
+    elif v.get("chain") and _is_module_chain(v["chain"]):
+        decision = {"module": v["chain"], "comment": comment or None, "action": action}
+    elif not v.get("chain"):
+        decision = {"auto": "chain_policy", "action": "ACCEPT"}
+    else:
+        decision = {"auto": "uncertain" if v.get("decision") == "uncertain" else "engine", "action": action}
+
+    dnat = None
+    if res.get("dnat"):
+        d = res["dnat"]
+        drid = _comment_id(d.get("comment"), "ID_") or _comment_id(d.get("comment"), "MADMIN_AUTO_HAIRPIN_")
+        to = d.get("addr") or ""
+        if d.get("port"):
+            to = f"{to}:{d['port']}"
+        dnat = {"rule_id": drid, "action": d.get("action", "").upper(), "to": to or None}
+        if d.get("chain") and _is_module_chain(d["chain"]):
+            dnat["module"] = d["chain"]
+    nat_exception = None
+    if res.get("nat_exception"):
+        nrid = _comment_id(res["nat_exception"].get("comment"), "ID_")
+        nat_exception = {"rule_id": nrid, "seq": seq_of.get(nrid), "action": "ACCEPT"}
+
+    snat = None
+    if chain == "FORWARD" and decision.get("action") == "ACCEPT":
+        snat = await _snat_view(session, res.get("snat"), res.get("oif"), src, rows, seq_of, decision,
+                                rule_nat_target)
+    return {
+        "chain": chain,
+        "in_interface": res.get("iif"),
+        "out_interface": res.get("oif") if chain == "FORWARD" else None,
+        "dnat": dnat, "nat_exception": nat_exception, "steps": steps, "decision": decision, "snat": snat,
+        "notes": res.get("notes", []),
+    }
+
+
+async def _snat_view(session, s, out_dev, src, rows, seq_of, decision, rule_nat_target) -> dict:
+    """The address a forwarded connection leaves with. kind: none |
+    masquerade | snat | pool | netmap | unknown; the deciding rule (an
+    Advanced nat/POSTROUTING rule, or the policy whose NAT it is)."""
+    if not s:
+        return {"kind": "none"}
+    comment = s.get("comment") or ""
+    adv = _comment_id(comment, "ID_")
+    policy = _comment_id(comment, "MADMIN_AUTO_NAT_")
+    where = {}
+    if adv:
+        where = {"rule_id": adv, "seq": seq_of.get(adv), "advanced": True}
+    elif policy:
+        where = {"rule_id": policy, "seq": decision.get("seq") or seq_of.get(policy)}
+    if s.get("action") == "accept":
+        return {"kind": "none", **where}
+    row = rows.get(adv or policy or "")
+    pool = None
+    if row is not None and row.nat_pool_id:
+        pool = await session.get(NatPool, row.nat_pool_id)
+    if s.get("action") == "masquerade":
         try:
-            action, args = policy_nat_target(policy, pools)
+            addrs = await asyncio.to_thread(natpool.interface_addresses)
+        except Exception:
+            addrs = {}
+        ips = addrs.get(out_dev) or []
+        return {"kind": "masquerade", "ip": ips[0] if ips else None, "interface": out_dev, **where}
+    if s.get("action") == "netmap":
+        try:
+            net = ipaddress.IPv4Network(s.get("addr"))
+            host = int(ipaddress.IPv4Address(src)) & int(net.hostmask)
+            ip = str(net.network_address + host)
         except ValueError:
-            return {"kind": "unknown", "rule_id": policy_id, "seq": decision.get("seq")}
-        return {**describe(action, args, pools.get(policy.nat_pool_id)),
-                "rule_id": policy_id, "seq": decision.get("seq")}
-    return {"kind": "none"}
+            ip = None
+        return {"kind": "netmap", "ip": ip, "pool": pool.name if pool else None, **where}
+    return {"kind": "pool" if pool else "snat", "ip": s.get("addr"), "pool": pool.name if pool else None, **where}
 
 
 @router.post("/trace")
@@ -1569,94 +1641,87 @@ async def trace_packet(
     """
     Which rule decides a packet (the first one of a new connection)?
 
-    Simulates the MADMIN rules in engine order: port forwards (nat PREROUTING
-    DNAT) rewrite the destination first, then INPUT (to this machine) or
-    FORWARD. Interfaces not given are inferred from the routing table.
-    Module chains (VPN, IPsec, DNS) run before MADMIN's and are not simulated.
-    A forwarded connection that is accepted also gets `snat`: the address it
-    leaves with (see _trace_snat).
+    madmind evaluates the ruleset of the current configuration (the IR of
+    ir.py, module chains included) as the kernel would: port forwards and
+    exemptions in prerouting, the routing decision, INPUT (to this machine)
+    or FORWARD, then source NAT in postrouting for an accepted forwarded
+    packet. Interfaces not given come from the routing table. A rule whose
+    match cannot be known (a rate limit) is marked uncertain and passed over.
     """
-    import ipaddress
-    try:
-        topo = await asyncio.to_thread(flowmatch.Topology.from_system) if not settings.mock_iptables else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        topo = None
-    routes = []
+    from core.madmind.client import MadmindError, MadmindUnavailable, get_client
+    from . import ir
+    ruleset = await ir.build_ir(session, firewall_orchestrator)
+    proto = _PROTO_NUM.get(data.protocol)
+    packet = {"proto": proto if proto is not None else int(data.protocol), "src": data.source,
+              "dst": data.destination}
+    if data.dport is not None:
+        packet["dport"] = data.dport
     if data.in_interface:
-        routes.append((ipaddress.ip_network(f"{data.source}/32"), data.in_interface))
-    if topo is None:
-        topo = flowmatch.Topology([], set(), None)
-    notes = []
-
-    def flow_for(dst, reply_src):
-        return flowmatch.Flow(proto=data.protocol, src=data.source, dst=dst, sport=None,
-                              dport=data.dport, reply_src=reply_src)
-
-    # 1. Port forwards: first matching DNAT rewrites the destination
-    dnat = None
-    pre_topo = flowmatch.Topology(routes + topo.routes, topo.local_ips, topo.default_dev)
-    targets = await firewall_orchestrator.resolve_dnat_targets(
-        session, await firewall_orchestrator.get_enabled_dnat_rules(session))
-    # An exception of Advanced (ACCEPT/RETURN) matched first ends the chain
-    # without a rewrite: the port forwards below it never see the packet
-    nat_exception = None
-    pre_seq = await _seq_map(session, "PREROUTING", table="nat")
-    for view in await _rule_views(session, "PREROUTING", table="nat"):
-        if view.action not in ("DNAT", "REDIRECT", "ACCEPT", "RETURN"):
-            continue
-        m = flowmatch.match(view, flow_for(data.destination, data.destination), "PREROUTING", pre_topo)
-        if m is None:
-            notes.append("uncertain_dnat")
-            break
-        if m:
-            if view.action in ("ACCEPT", "RETURN"):
-                nat_exception = {"rule_id": view.id, "seq": pre_seq.get(view.id), "action": view.action}
-                break
-            to = targets.get(uuid.UUID(view.id)) if view.action == "DNAT" else None
-            dnat = {"rule_id": view.id, "action": view.action, "to": to}
-            break
-    # After a DNAT, FORWARD sees the internal target as destination
-    reply_src = dnat["to"].split(":")[0] if dnat and dnat.get("to") else data.destination
-
-    # 2. Chain: to this machine (not forwarded elsewhere) or through it
-    flow = flow_for(data.destination, reply_src)
+        packet["iif"] = data.in_interface
     if data.out_interface:
-        routes.append((ipaddress.ip_network(f"{reply_src}/32"), data.out_interface))
-    ttopo = flowmatch.Topology(routes + topo.routes, topo.local_ips, topo.default_dev)
-    # REDIRECT always delivers to this machine, whatever the original destination
-    chain = "INPUT" if dnat and dnat["action"] == "REDIRECT" else flowmatch.chain_of(flow, ttopo)
-    if not topo.local_ips:
-        notes.append("no_topology")
+        packet["oif"] = data.out_interface
+    try:
+        res = await get_client().call("firewall_trace", {"ruleset": ruleset, "packet": packet}, timeout=30.0)
+    except MadmindUnavailable as e:
+        raise HTTPException(status_code=503, detail=f"madmind non raggiungibile: {e.message}")
+    except MadmindError as e:
+        logger.error(f"madmind trace failed: {e}")
+        raise HTTPException(status_code=500, detail=f"Simulazione non riuscita: {e.message}")
+    return await _trace_view(session, res, data.source)
 
-    # 3. Rules in order: the first terminal match decides
-    seq = await _seq_map(session, chain)
-    steps = []
-    decision = None
-    for view in await _rule_views(session, chain):
-        m = flowmatch.match(view, flow, chain, ttopo)
-        steps.append({"rule_id": view.id, "seq": seq.get(view.id), "action": view.action,
-                      "result": "match" if m else ("unknown" if m is None else "no")})
-        if m is None and view.action in flowmatch.TERMINAL:
-            notes.append("uncertain_rule")
-        if m and view.action in flowmatch.TERMINAL and not view.limited:
-            decision = {"rule_id": view.id, "seq": seq.get(view.id), "action": view.action}
-            break
-    if decision is None:
-        if chain == "FORWARD" and dnat and dnat["action"] == "DNAT":
-            decision = {"auto": "dnat_companion", "action": "ACCEPT"}
-        elif chain == "FORWARD":
-            decision = {"auto": "implicit_deny", "action": "DROP"}
-        else:
-            decision = {"auto": "chain_policy", "action": "ACCEPT"}
-    snat = None
-    if chain == "FORWARD" and decision["action"] == "ACCEPT":
-        snat = await _trace_snat(session, flow, ttopo, decision)
+
+_PROTO_NAMES = {1: "icmp", 6: "tcp", 17: "udp"}
+
+
+def _describe_session(s: dict) -> dict:
+    """A madmind session as the sessions dialog shows it."""
+    orig, reply = s.get("orig") or {}, s.get("reply") or {}
+    d = {"proto": _PROTO_NAMES.get(s.get("proto"), str(s.get("proto"))),
+         "src": orig.get("src"), "dst": orig.get("dst"),
+         "sport": orig.get("sport"), "dport": orig.get("dport")}
+    if reply.get("src") and reply.get("src") != orig.get("dst"):
+        d["to"] = reply["src"]   # DNATed: where it really goes
+    return d
+
+
+def _protect(request: Request) -> list:
+    """The requesting client's address, when IPv4: its sessions are never closed."""
+    ip = get_client_ip(request)
+    try:
+        return [str(ipaddress.IPv4Address(ip))]
+    except ValueError:
+        return []
+
+
+async def _madmind_sessions(method: str, params: dict, timeout: float = 60.0):
+    from core.madmind.client import MadmindError, get_client
+    try:
+        return await get_client().call(method, params, timeout=timeout)
+    except MadmindError as e:
+        logger.warning(f"madmind {method} failed: {e}")
+        if e.code in ("invalid", "bad_request"):
+            raise HTTPException(status_code=400, detail=f"Sessioni: {e.message}")
+        raise HTTPException(status_code=503, detail=f"Sessioni attive non disponibili: {e.message}")
+
+
+async def _select_sessions(request: Request, dry_run: bool, *, decision: str = "denied",
+                           rule: Optional[str] = None) -> dict:
+    """Preview (dry_run) or close the sessions madmind's loaded ruleset
+    decides as `decision` (by `rule` only, when given): each open connection
+    is judged as if it started now, module chains included. Uncertain
+    verdicts and the client's own connections are counted, never closed."""
+    params = {"decision": decision, "protect": _protect(request), "close": not dry_run}
+    if rule:
+        params["rule"] = rule
+    reply = await _madmind_sessions("sessions_select", params)
     return {
-        "chain": chain,
-        "in_interface": ttopo.dev_for(data.source),
-        "out_interface": ttopo.dev_for(reply_src) if chain == "FORWARD" else None,
-        "dnat": dnat, "nat_exception": nat_exception, "steps": steps, "decision": decision, "snat": snat,
-        "notes": sorted(set(notes)),
+        "close": reply.get("selected", 0),
+        "shadowed": 0,
+        "kept": 0,
+        "uncertain": reply.get("uncertain", 0),
+        "protected": reply.get("protected", 0),
+        "samples": [_describe_session(x) for x in reply.get("samples", [])],
+        "deleted": reply.get("closed", 0),
     }
 
 
@@ -1674,11 +1739,11 @@ async def flush_rule_conntrack(
     connection is decided on its first packet, so open ones keep the old
     address until they are reopened.
 
-    Only connections whose first deciding rule — in the order the engine
-    evaluates the chain — is this one: a connection an earlier rule accepts is
-    left alone, and so is anything whose match depends on something unknown,
-    plus every connection of the requesting client. dry_run (default) returns
-    the preview; dry_run=false deletes exactly the listed entries.
+    madmind judges every tracked connection against the loaded ruleset and
+    picks those this rule is the one to decide: a connection an earlier rule
+    accepts is left alone, and so is anything uncertain (a rate limit, an
+    unknown interface) plus every connection of the requesting client.
+    dry_run (default) returns the preview; dry_run=false closes them.
     """
     dry_run = data.dry_run if data else True
     try:
@@ -1696,114 +1761,91 @@ async def flush_rule_conntrack(
     if not rule.enabled:
         raise HTTPException(status_code=400, detail="La regola è disattivata")
 
-    result = {"close": 0, "shadowed": 0, "uncertain": 0, "protected": 0, "samples": [], "deleted": 0}
-    if settings.mock_iptables:
-        return result
-
-    views = await _rule_views(session, rule.chain)
-    target = next((v for v in views if v.id == str(rule.id)), None)
-    if target is None:
-        return result
-    try:
-        topo = await asyncio.to_thread(flowmatch.Topology.from_system)
-        flows = await asyncio.to_thread(flowmatch.list_flows)
-    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as e:
-        logger.warning(f"conntrack preview failed: {e}")
-        raise HTTPException(status_code=503, detail="Impossibile leggere le sessioni attive (conntrack)")
-
-    sel = flowmatch.select_flows(flows, target, rule.chain, views, topo, {get_client_ip(request)})
-    result.update({k: len(v) for k, v in sel.items() if k != "close"})
-    result["close"] = len(sel["close"])
-    result["samples"] = [f.describe() for f in sel["close"][:10]]
-    if dry_run:
-        return result
-
-    to_close = sel["close"][:_FLUSH_MAX]
-    result["deleted"] = await asyncio.to_thread(lambda: sum(1 for f in to_close if flowmatch.delete_flow(f)))
-    logger.info(f"Closed {result['deleted']} sessions for rule {rule.id} "
-                f"(kept: {result['shadowed']} accepted earlier, {result['uncertain']} uncertain)")
+    decision = "allowed" if rule.action == "ACCEPT" else "denied"
+    result = await _select_sessions(request, dry_run, decision=decision, rule=f"ID_{rule.id}")
+    if not dry_run:
+        logger.info(f"Closed {result['deleted']} sessions for rule {rule.id} "
+                    f"({result['uncertain']} uncertain, {result['protected']} of the client kept)")
+        from core.events import service as events
+        events.user("firewall.sessions_closed", f"{result['deleted']} session(s) of rule {rule.id} closed",
+                    obj=f"rule {rule.id}", data={"closed": result["deleted"], "rule": rule.id})
     return result
 
 
-_FLUSH_MAX = 5000
-
-
-class RevokedSessionsRequest(SQLModel):
-    """The match an ACCEPT rule had before it was disabled, deleted or narrowed."""
-    chain: str
-    protocol: Optional[str] = None
-    port: Optional[str] = None
-    in_interface: Optional[str] = None
-    out_interface: Optional[str] = None
-    source: Optional[str] = None
-    destination: Optional[str] = None
-    source_refs: List[dict] = []
-    destination_refs: List[dict] = []
-    state: Optional[str] = None
+class RevokedSessionsRequest(BaseModel):
+    """Preview or close. Older clients also sent the rule as it was before
+    the change: ignored, the loaded ruleset is the judge."""
+    model_config = ConfigDict(extra="ignore")
     dry_run: bool = True
-
-    @field_validator("chain")
-    @classmethod
-    def _chain(cls, v):
-        if v not in ("INPUT", "FORWARD"):
-            raise ValueError("Catena non valida: INPUT o FORWARD")
-        return v
-
-    @field_validator("port")
-    @classmethod
-    def _port_spec(cls, v):
-        if v:
-            from .ports import parse_port_spec
-            parse_port_spec(v)
-        return v
 
 
 @router.post("/sessions/revoked")
 async def close_revoked_sessions(
-    data: RevokedSessionsRequest,
     request: Request,
+    data: Optional[RevokedSessionsRequest] = Body(None),
     current_user: User = Depends(require_permission("firewall.manage")),
-    session: AsyncSession = Depends(get_session),
 ):
     """
-    Connections an ACCEPT rule let through that the rules as they are now no
-    longer accept (the rule was disabled, deleted or narrowed): they keep
-    flowing only because ESTABLISHED is accepted first. dry_run (default)
-    returns the preview; dry_run=false deletes exactly the listed entries.
-    See flowmatch.select_revoked for what is kept.
+    Open connections the loaded ruleset no longer accepts (a rule disabled,
+    deleted or narrowed, a version restored, a change confirmed): they keep
+    flowing only because established connections are accepted first.
+    dry_run (default) returns the preview; dry_run=false closes them.
     """
-    result = {"close": 0, "kept": 0, "uncertain": 0, "protected": 0, "samples": [], "deleted": 0}
-    if settings.mock_iptables:
-        return result
-    side = await _address_side_resolver(session)
-    try:
-        former = flowmatch.RuleView(
-            id="former", action="ACCEPT", protocol=data.protocol, port=data.port,
-            in_interface=data.in_interface, out_interface=data.out_interface,
-            src=side(data.source, data.source_refs), dst=side(data.destination, data.destination_refs),
-            state=data.state,
-        )
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Indirizzo non valido")
-    views = await _rule_views(session, data.chain)
-    try:
-        topo = await asyncio.to_thread(flowmatch.Topology.from_system)
-        flows = await asyncio.to_thread(flowmatch.list_flows)
-    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as e:
-        logger.warning(f"conntrack preview failed: {e}")
-        raise HTTPException(status_code=503, detail="Impossibile leggere le sessioni attive (conntrack)")
-
-    sel = flowmatch.select_revoked(flows, former, data.chain, views, topo, {get_client_ip(request)})
-    result.update({k: len(v) for k, v in sel.items()})
-    result["samples"] = [f.describe() for f in sel["close"][:10]]
-    if data.dry_run:
-        return result
-
-    to_close = sel["close"][:_FLUSH_MAX]
-    result["deleted"] = await asyncio.to_thread(lambda: sum(1 for f in to_close if flowmatch.delete_flow(f)))
-    logger.info(f"Closed {result['deleted']} sessions no longer accepted in {data.chain} "
-                f"(kept: {result['kept']} accepted by another rule, {result['uncertain']} uncertain)")
+    dry_run = data.dry_run if data else True
+    result = await _select_sessions(request, dry_run)
+    if not dry_run:
+        logger.info(f"Closed {result['deleted']} sessions no longer accepted "
+                    f"({result['uncertain']} uncertain, {result['protected']} of the client kept)")
+        from core.events import service as events
+        events.user("firewall.sessions_closed", f"{result['deleted']} session(s) no longer accepted closed",
+                    data={"closed": result["deleted"]})
     return result
+
+
+@router.get("/sessions")
+async def list_sessions(
+    request: Request,
+    limit: int = Query(2000, ge=1, le=100000),
+    current_user: User = Depends(require_permission("firewall.view")),
+):
+    """The open connections (IPv4 conntrack), each with the loaded ruleset's
+    verdict on it as if it started now (decision, chain, rule)."""
+    reply = await _madmind_sessions("sessions_list", {"limit": limit, "verdicts": True})
+    reply["client_ip"] = get_client_ip(request)
+    return reply
+
+
+class SessionKeyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: int = Field(ge=0, le=0xFFFFFFFF)
+    proto: int = Field(ge=0, le=255)
+    orig: dict
+    zone: int = Field(default=0, ge=0, le=0xFFFF)
+
+
+class SessionsCloseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sessions: List[SessionKeyIn] = Field(min_length=1, max_length=5000)
+
+
+@router.post("/sessions/close")
+async def close_sessions(
+    data: SessionsCloseRequest,
+    request: Request,
+    current_user: User = Depends(require_permission("firewall.manage")),
+):
+    """Close the given connections (keys from GET /sessions). The client's
+    own connections are refused: closing them would cut this panel off."""
+    mine = set(_protect(request))
+    keys = [k.model_dump() for k in data.sessions]
+    if mine and any(str(k["orig"].get("src")) in mine or str(k["orig"].get("dst")) in mine for k in keys):
+        raise HTTPException(status_code=400, detail="Non è possibile chiudere le sessioni del proprio client")
+    reply = await _madmind_sessions("sessions_close", {"sessions": keys})
+    logger.info(f"Closed {reply.get('closed', 0)} sessions by hand ({reply.get('gone', 0)} already gone)")
+    from core.events import service as events
+    events.user("firewall.sessions_closed", f"{reply.get('closed', 0)} session(s) closed by hand",
+                data={"closed": reply.get("closed", 0)})
+    return reply
 
 
 @router.put("/rules/order")
@@ -1819,7 +1861,7 @@ async def update_rule_order(
         await firewall_orchestrator.reorder_rules(session, order_list)
         await session.commit()
         return {"status": "ok", "message": f"Updated order for {len(orders)} rules"}
-    except IptablesError as e:
+    except FirewallError as e:
         await session.rollback()
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -1870,14 +1912,14 @@ async def reorder_single_rule(
         await session.flush()
 
         # Re-apply rules BEFORE committing: if the kernel rejects the new
-        # ruleset, the except IptablesError below must roll back the order
+        # ruleset, the except FirewallError below must roll back the order
         # mutations too, or DB and kernel state permanently diverge.
         await firewall_orchestrator.apply_rules(session)
 
         await session.commit()
 
         return {"status": "ok", "message": f"Rule moved to position {new_order}"}
-    except IptablesError as e:
+    except FirewallError as e:
         await session.rollback()
         raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
@@ -1894,7 +1936,7 @@ async def apply_rules(
     current_user: User = Depends(require_permission("firewall.manage")),
     session: AsyncSession = Depends(get_session)
 ):
-    """Manually trigger rule application to iptables."""
+    """Manually trigger rule application (nftables, through madmind)."""
     try:
         success = await firewall_orchestrator.apply_rules(session)
         
@@ -1905,7 +1947,7 @@ async def apply_rules(
             )
         
         return {"status": "ok", "message": "Rules applied successfully"}
-    except IptablesError as e:
+    except FirewallError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
@@ -1964,7 +2006,7 @@ def _seed_fqdn_resolution(obj: AddressObject) -> None:
         ips = addresses._resolve_fqdn(obj.value)
         if ips:
             obj.resolved_ips = json.dumps(ips)
-            obj.resolved_at = datetime.utcnow()
+            obj.resolved_at = utcnow()
 
 
 def _object_to_response(o: AddressObject) -> AddressObjectResponse:
@@ -2168,7 +2210,7 @@ async def update_address_object(
     if "enabled" in data:
         obj.enabled = data["enabled"]
     value_changed = "type" in data or "value" in data
-    obj.updated_at = datetime.utcnow()
+    obj.updated_at = utcnow()
     session.add(obj)
     try:
         await session.flush()
@@ -2177,11 +2219,10 @@ async def update_address_object(
         raise HTTPException(status_code=409, detail="Nome oggetto già in uso")
     await session.refresh(obj)
 
-    # A DNAT-target object's value is baked into the chain as a literal
-    # --to-destination at apply time — unlike every other usage, it's never
-    # matched via its ipset. resync_addresses only refreshes ipset membership
-    # and would leave the DNAT rewriting to the now-stale value; a changed
-    # value on a referenced object needs a full apply_rules().
+    # A DNAT-target object's value is baked into the rule as a literal
+    # target at apply time — unlike every other usage, it's never matched via
+    # its set; a changed value on a referenced object needs a full
+    # apply_rules() (which also records a configuration version).
     if is_dnat_target and value_changed:
         await firewall_orchestrator.apply_rules(session)
     else:
@@ -2206,7 +2247,7 @@ async def refresh_address_object(
 ):
     """
     Force an immediate re-resolution of a dynamic (fqdn/geo) address object,
-    rebuilding its ipset out-of-band of the daily task. fqdn A records and the
+    rebuilding its set out-of-band of the daily task. fqdn A records and the
     fresh timestamp are persisted; geo re-downloads the country list (force) and
     only the timestamp is persisted (the CIDR list lives in the geoip disk cache,
     not the DB). Fail-soft: a failed DNS lookup keeps the last-good set.
@@ -2233,19 +2274,22 @@ async def refresh_address_object(
     if obj.type == "fqdn":
         if obj.ref_key in fresh:
             obj.resolved_ips = json.dumps(fresh[obj.ref_key])
-            obj.resolved_at = datetime.utcnow()
+            obj.resolved_at = utcnow()
         elif not obj.resolved_ips:
             # No fresh resolution and no last-good cache: surface the failure.
             raise HTTPException(
                 status_code=502,
                 detail=f"Risoluzione DNS fallita per '{obj.value}' e nessuna cache disponibile."
             )
-    else:  # geo: timestamp only (set rebuilt in-thread above via force_reload)
-        obj.resolved_at = datetime.utcnow()
+    else:  # geo: timestamp only (country list reloaded above via force_reload)
+        obj.resolved_at = utcnow()
 
     session.add(obj)
     await session.commit()
     await session.refresh(obj)
+    # The sets are in the table, loaded again with the new entries
+    from . import nft_engine
+    nft_engine.request_reconcile()
     return _object_to_response(obj)
 
 
@@ -2348,7 +2392,7 @@ async def update_address_group(
             )
     if "enabled" in data:
         g.enabled = data["enabled"]
-    g.updated_at = datetime.utcnow()
+    g.updated_at = utcnow()
     session.add(g)
     try:
         await session.flush()
@@ -2495,7 +2539,7 @@ async def update_nat_pool(
         )).scalars().all()) if users else set()
         for rule in users:
             _validate_one_to_one_source(pool, rule.source, rule.id in with_refs)
-    pool.updated_at = datetime.utcnow()
+    pool.updated_at = utcnow()
     session.add(pool)
     await session.flush()
     await firewall_orchestrator.apply_rules(session)
@@ -2623,6 +2667,21 @@ async def import_rules(
                     session, rule_dict.get("source_refs"), errors, f"Rule #{i+1} (source)")
                 clean_data["destination_refs"] = await _resolve_imported_refs(
                     session, rule_dict.get("destination_refs"), errors, f"Rule #{i+1} (destination)")
+
+                # Fail CLOSED, not open: a rule exported scoped by address objects
+                # has its literal source/destination nulled (literals.py). If every
+                # ref is unresolved on this system, creating the rule anyway would
+                # silently widen it to "any". Skip the whole rule instead.
+                if (rule_dict.get("source_refs") and not clean_data["source_refs"]
+                        and not clean_data.get("source")):
+                    errors.append(f"Rule #{i+1}: tutti i riferimenti di sorgente non risolti; "
+                                  f"regola saltata per non allargare la policy a 'any'")
+                    continue
+                if (rule_dict.get("destination_refs") and not clean_data["destination_refs"]
+                        and not clean_data.get("destination")):
+                    errors.append(f"Rule #{i+1}: tutti i riferimenti di destinazione non risolti; "
+                                  f"regola saltata per non allargare la policy a 'any'")
+                    continue
 
                 # to_destination_object_id is exported by name (see
                 # to_destination_object_name) — the raw id is meaningless
@@ -2798,19 +2857,9 @@ async def update_chain_order(
             chain.priority = item.priority
             session.add(chain)
     
+    # The jumps follow the new priorities at the reconcile that follows the
+    # commit (core.firewall.triggers)
     await session.commit()
-    
-    # Rebuild all chain jumps to reflect new priorities
-    # Get unique parent chains that need rebuilding
-    result = await session.execute(select(ModuleChain))
-    all_chains = result.scalars().all()
-    
-    rebuilt = set()
-    for chain in all_chains:
-        key = (chain.parent_chain, chain.table_name)
-        if key not in rebuilt:
-            await firewall_orchestrator.rebuild_chain_jumps(session, chain.parent_chain, chain.table_name)
-            rebuilt.add(key)
-    
+
     return {"status": "ok", "message": f"Updated priority for {len(orders)} chains"}
 

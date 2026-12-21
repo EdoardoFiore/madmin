@@ -327,9 +327,9 @@ function renderDetail(container, tunnelId) {
             </div>
         </div>
         
-        <!-- Traffic Statistics & Logs Row -->
+        <!-- Traffic Statistics -->
         <div class="row mt-3">
-            <div class="col-lg-6">
+            <div class="col-12">
                 <div class="card">
                     <div class="card-header d-flex justify-content-between align-items-center">
                         <h5 class="card-title mb-0">
@@ -357,30 +357,11 @@ function renderDetail(container, tunnelId) {
                     </div>
                 </div>
             </div>
-            <div class="col-lg-6">
-                <div class="card">
-                    <div class="card-header d-flex justify-content-between align-items-center">
-                        <h5 class="card-title mb-0">
-                            <i class="ti ti-file-text me-2"></i>${t('strongswan.logsAndDiagnostics')}
-                        </h5>
-                        <button class="btn btn-sm btn-outline-secondary" id="btn-refresh-logs">
-                            <i class="ti ti-refresh"></i>
-                        </button>
-                    </div>
-                    <div class="card-body p-0">
-                        <div id="log-errors"></div>
-                        <div id="log-container" class="p-2" style="max-height: 250px; overflow-y: auto; font-family: monospace; font-size: 11px; background: #f8f9fa;">
-                            <div class="text-muted text-center py-3">${t('strongswan.loadingLogs')}</div>
-                        </div>
-                    </div>
-                </div>
-            </div>
         </div>
     `;
 
     setupDetailEvents(tunnelId);
     loadTrafficStats(tunnelId);
-    loadLogs(tunnelId);
     loadFirewallManagement(tunnelId);
 }
 
@@ -520,11 +501,6 @@ function setupDetailEvents(tunnelId) {
         formContainer.innerHTML = renderChildSaForm(tunnelId);
         document.getElementById('btn-add-phase2').classList.add('d-none');
         setupChildSaFormEvents(tunnelId, () => refreshPhase2Section(tunnelId));
-    });
-
-    // Refresh logs button
-    document.getElementById('btn-refresh-logs')?.addEventListener('click', () => {
-        loadLogs(tunnelId);
     });
 
     // Traffic period selector
@@ -823,48 +799,6 @@ function renderTrafficChart(period = '24h') {
     } else {
         // Fallback if ApexCharts not loaded
         chartEl.innerHTML = `<div class="text-center text-muted py-4"><i class="ti ti-chart-line" style="font-size: 2rem;"></i><br>${t('strongswan.chartsUnavailable')}</div>`;
-    }
-}
-
-async function loadLogs(tunnelId) {
-    const container = document.getElementById('log-container');
-    const errorsContainer = document.getElementById('log-errors');
-
-    try {
-        container.innerHTML = '<div class="text-center py-3"><span class="spinner-border spinner-border-sm"></span></div>';
-
-        const data = await apiGet(`/modules/strongswan/tunnels/${tunnelId}/logs`);
-
-        // Display errors as alerts
-        if (data.errors && data.errors.length > 0) {
-            errorsContainer.innerHTML = data.errors.map(err => `
-                <div class="alert alert-danger alert-dismissible m-2 py-2 px-3" style="font-size: 12px;">
-                    <i class="ti ti-alert-circle me-1"></i>
-                    <strong>${escapeHtml(err.description)}</strong>
-                    ${err.log_line ? `<div class="text-muted small mt-1" style="font-family: monospace;">${escapeHtml(err.log_line.substring(0, 100))}...</div>` : ''}
-                </div>
-            `).join('');
-        } else {
-            errorsContainer.innerHTML = '';
-        }
-
-        // Display logs
-        if (data.logs && data.logs.length > 0) {
-            container.innerHTML = data.logs.map(line => {
-                // Highlight errors in red
-                const isError = /error|failed|timeout|refused/i.test(line);
-                return `<div class="${isError ? 'text-danger' : ''}" style="white-space: pre-wrap; word-break: break-all;">${escapeHtml(line)}</div>`;
-            }).join('');
-
-            // Scroll to bottom
-            container.scrollTop = container.scrollHeight;
-        } else {
-            container.innerHTML = `<div class="text-center text-muted py-3">${t('strongswan.noRecentLogs')}</div>`;
-        }
-
-    } catch (e) {
-        console.error('Failed to load logs', e);
-        container.innerHTML = `<div class="text-danger text-center py-3">${t('strongswan.logError').replace('{msg}', escapeHtml(e.message))}</div>`;
     }
 }
 

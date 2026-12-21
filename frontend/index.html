@@ -8,9 +8,9 @@
     <title>MADMIN - Dashboard</title>
 
     <!-- Tabler CSS (vendored: scripts/update-frontend-vendor.sh) -->
-    <link rel="stylesheet" href="/static/vendor/tabler-1.6.1/tabler.min.css">
-    <link rel="stylesheet" href="/static/vendor/tabler-1.6.1/tabler-themes.min.css">
-    <link rel="stylesheet" href="/static/vendor/tabler-icons-3.48.0/tabler-icons.min.css">
+    <link rel="stylesheet" href="/static/vendor/tabler-1.8.1/tabler.min.css">
+    <link rel="stylesheet" href="/static/vendor/tabler-1.8.1/tabler-themes.min.css">
+    <link rel="stylesheet" href="/static/vendor/tabler-icons-3.55.0/tabler-icons.min.css">
 
     <!-- Custom styles -->
     <link rel="stylesheet" href="/static/css/app.css">
@@ -106,6 +106,12 @@
 
         <!-- Main content wrapper -->
         <div class="page-wrapper">
+            <!-- Firewall change waiting for confirmation (commit-banner.js) -->
+            <div id="commit-banner" class="d-none sticky-top" aria-live="polite"></div>
+            <!-- Reboot needed after the nightly updates (reboot-banner.js) -->
+            <div id="reboot-banner" class="d-none" aria-live="polite"></div>
+            <!-- Manager support: an operator's request, the consent in force (manager-support.js) -->
+            <div id="manager-banner" class="d-none" aria-live="polite"></div>
             <!-- Page header -->
             <div class="page-header d-print-none">
                 <div class="container-xl">
@@ -155,7 +161,7 @@
                                         class="link-secondary" id="footer-brand">MADMIN</a>
                                 </li>
                                 <li class="list-inline-item">
-                                    <span id="version">v1.2.1</span>
+                                    <span id="version"></span>
                                 </li>
                                 <li class="list-inline-item" id="support-link-item" style="display: none;">
                                     <a href="#" id="support-link" class="link-secondary" target="_blank">
@@ -246,8 +252,8 @@
          register every data-bs-* handler twice. Views use the global bootstrap.* API,
          so expose the bundled copy under that name. -->
     <!-- Calendar engine of tabler.Datepicker (read as window.VanillaCalendarPro) -->
-    <script src="/static/vendor/vanilla-calendar-pro-3.3.2/index.js"></script>
-    <script src="/static/vendor/tabler-1.6.1/tabler.min.js"></script>
+    <script src="/static/vendor/vanilla-calendar-pro-3.4.0/index.js"></script>
+    <script src="/static/vendor/tabler-1.8.1/tabler.min.js"></script>
     <script src="/static/js/tabler-globals.js"></script>
 
     <!-- SortableJS for drag-drop sorting -->

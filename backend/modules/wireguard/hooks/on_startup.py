@@ -1,10 +1,10 @@
 """
 WireGuard on_startup hook.
 
-Restores instances that were UP before the last restart (desired-state
-reconciliation). Reuses WireGuardService.bring_instance_up so the firewall
-state matches the /start endpoint exactly. Idempotent: skips instances whose
-interface is already running.
+Sends the desired interfaces (enabled instances) to madmind, which has
+already brought up its last set at boot: normally nothing changes. On the
+first start after an upgrade from wg-quick, the interfaces wg-quick brought
+up are taken over first. The status column follows what is live.
 """
 import logging
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,30 +14,33 @@ logger = logging.getLogger("hook_on_startup")
 
 
 async def run(session: AsyncSession):
-    """Bring up all WireGuard instances marked enabled=True."""
     from modules.wireguard.models import WgInstance
-    from modules.wireguard.service import WireGuardService
+    from modules.wireguard import sync
 
-    result = await session.execute(
-        select(WgInstance).where(WgInstance.enabled == True)  # noqa: E712
-    )
-    instances = result.scalars().all()
+    instances = (await session.execute(select(WgInstance))).scalars().all()
+    await sync.migrate_from_wg_quick([i.interface for i in instances])
+    # The NAT an instance from before 2.32.0 had becomes its nat_lan
+    try:
+        await sync.settle_nat_lan(session)
+    except Exception as e:
+        logger.error(f"WireGuard on_startup: NAT towards the LANs not settled: {e}", exc_info=True)
+        await session.rollback()
 
-    restored = 0
+    # Keys still plain (before 2.26.0, an old archive) sealed by madmind
+    from core import vault
+    try:
+        await sync.seal_existing(session)
+    except vault.VaultError as e:
+        await session.rollback()
+        logger.error(f"WireGuard on_startup: keys not sealed: {e}")
+    try:
+        reply = await sync.apply(session)
+    except sync.WgSyncError as e:
+        logger.error(f"WireGuard on_startup: madmind did not take the interfaces: {e}")
+        return
+    live = await sync.status()
     for instance in instances:
-        try:
-            # Idempotent: skip if interface already up
-            if WireGuardService.get_interface_status(instance.interface):
-                instance.status = "running"
-                continue
-            if await WireGuardService.bring_instance_up(instance, session):
-                instance.status = "running"
-                restored += 1
-                logger.info(f"Restored WireGuard instance {instance.name} ({instance.interface})")
-            else:
-                logger.error(f"Failed to restore WireGuard instance {instance.name} ({instance.interface})")
-        except Exception as e:
-            logger.error(f"Error restoring WireGuard instance {instance.name}: {e}", exc_info=True)
-
+        instance.status = "running" if instance.enabled and instance.interface in live else "stopped"
     await session.commit()
-    logger.info(f"WireGuard on_startup: {restored} instance(s) restored ({len(instances)} enabled)")
+    logger.info(f"WireGuard on_startup: {len(live)} interface(s) up, created {reply.get('created')}, "
+                f"updated {reply.get('updated')}, {len(reply.get('errors', []))} error(s)")

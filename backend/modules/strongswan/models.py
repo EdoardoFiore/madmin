@@ -13,6 +13,7 @@ from sqlalchemy import Column, BigInteger
 from pydantic import computed_field, field_validator
 import uuid
 import ipaddress
+from core.timeutil import utcnow
 
 
 def validate_cidr(value: str) -> str:
@@ -77,8 +78,8 @@ class IpsecTunnel(SQLModel, table=True):
     status: str = Field(default="disconnected")  # disconnected, connecting, established
     
     # Timestamps
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
     
     # Relationships
     child_sas: List["IpsecChildSa"] = Relationship(
@@ -158,7 +159,7 @@ class IpsecTrafficStats(SQLModel, table=True):
     bytes_out_delta: int = Field(default=0, sa_column=Column(BigInteger))
     
     # Timestamp for this data point
-    timestamp: datetime = Field(default_factory=datetime.utcnow, index=True)
+    timestamp: datetime = Field(default_factory=utcnow, index=True)
     
     # Relationship
     tunnel: "IpsecTunnel" = Relationship(back_populates="traffic_stats")
@@ -169,7 +170,7 @@ class IpsecTunnelFirewallRule(SQLModel, table=True):
     Firewall rule for IPsec Child SA.
     
     Enables granular traffic control per Child SA with directional rules.
-    Rules are applied in order within dedicated iptables chains per Child SA.
+    Rules are applied in order within dedicated firewall chains per Child SA.
     """
     __tablename__ = "ipsec_tunnel_firewall_rule"
     
@@ -188,7 +189,7 @@ class IpsecTunnelFirewallRule(SQLModel, table=True):
     # Priority and state
     order: int = Field(default=0, index=True)
     enabled: bool = Field(default=True)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
     
     # Relationship
     child_sa: "IpsecChildSa" = Relationship(back_populates="firewall_rules")
@@ -197,8 +198,11 @@ class IpsecTunnelFirewallRule(SQLModel, table=True):
 # --- Pydantic Schemas for API ---
 
 _NAME_RE = re.compile(r'[a-zA-Z0-9._-]{1,64}')
-# One proposal is dash-joined algorithm keywords; several are comma-separated
-_PROPOSALS_RE = re.compile(r'[a-z0-9]+(-[a-z0-9]+)*(,[a-z0-9]+(-[a-z0-9]+)*)*')
+# One proposal is dash-joined algorithm keywords; several are comma-separated.
+# A keyword may have one underscore part: the additional key exchanges of
+# IKEv2 (RFC 9370, strongSwan 6), e.g. aes256-sha256-x25519-ke1_mlkem768
+_KW = r'[a-z0-9]+(?:_[a-z0-9]+)?'
+_PROPOSALS_RE = re.compile(rf'{_KW}(-{_KW})*(,{_KW}(-{_KW})*)*')
 # IKE identities: IP, FQDN, @fqdn, user@fqdn, keyid:…, or a DN ("C=IT, O=Acme")
 _IDENTITY_RE = re.compile(r'[A-Za-z0-9@._:=,+/*%\- ]{1,255}')
 
@@ -284,7 +288,7 @@ class _TunnelValidators(SQLModel):
     @classmethod
     def validate_ike_proposal(cls, v):
         if v is not None and not _PROPOSALS_RE.fullmatch(str(v)):
-            raise ValueError("Proposal IKE non valida (es. aes256-sha256-modp2048)")
+            raise ValueError("Proposal IKE non valida (es. aes256-sha256-modp2048, aes256-sha256-x25519-ke1_mlkem768)")
         return v
 
     @field_validator('psk', mode='before', check_fields=False)
@@ -392,7 +396,7 @@ class _ChildSaValidators(SQLModel):
     @classmethod
     def validate_esp_proposal(cls, v):
         if v is not None and not _PROPOSALS_RE.fullmatch(str(v)):
-            raise ValueError("Proposal ESP non valida (es. aes256-sha256-modp2048)")
+            raise ValueError("Proposal ESP non valida (es. aes256-sha256-modp2048, aes256-sha256-x25519-ke1_mlkem768)")
         return v
 
     @field_validator('pfs_group', mode='before', check_fields=False)

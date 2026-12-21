@@ -7,6 +7,7 @@ from sqlmodel import SQLModel, Field, Relationship
 from typing import Optional, List, Dict
 from datetime import datetime
 import uuid
+from core.timeutil import utcnow
 
 
 class InstalledModule(SQLModel, table=True):
@@ -22,7 +23,7 @@ class InstalledModule(SQLModel, table=True):
     author: Optional[str] = Field(default=None, max_length=100)
     
     # Installation info
-    installed_at: datetime = Field(default_factory=datetime.utcnow)
+    installed_at: datetime = Field(default_factory=utcnow)
     enabled: bool = Field(default=True)
     
     # Path to module directory
@@ -46,7 +47,7 @@ class ModuleDefaultGrant(SQLModel, table=True):
     user_id: uuid.UUID = Field(primary_key=True)
     permission_slug: str = Field(primary_key=True, max_length=100)
     module_id: str = Field(max_length=50)
-    granted_at: datetime = Field(default_factory=datetime.utcnow)
+    granted_at: datetime = Field(default_factory=utcnow)
 
 
 # --- Pydantic Schemas ---
@@ -104,7 +105,7 @@ class ModuleInstallHooks(SQLModel):
 class ModuleConfigExport(SQLModel):
     """Config export settings for a module."""
     tables: List[str] = []                    # DB tables to export (FK order)
-    irrecoverable_files: List[str] = []       # Filesystem paths that can't be regenerated
+    files: bool = False                       # Has certificates/keys madmind reads and writes (module_files_*)
     post_restore: Optional[str] = None        # Hook to regenerate config from DB
 
 
@@ -114,6 +115,11 @@ class ModuleDashboardWidget(SQLModel):
     title: str                        # e.g. "Client VPN Attivi"
     col: int = 6                      # Bootstrap column width (6 = half, 12 = full)
     permission: Optional[str] = None  # Permission required to see this widget
+
+
+class ModuleLicense(SQLModel):
+    """License a module needs (issued by the MADMIN Manager, core/manager/licenses.py)."""
+    feature: str
 
 
 class ModuleManifest(SQLModel):
@@ -144,6 +150,13 @@ class ModuleManifest(SQLModel):
     # of {"proto","port","name"}. Use this instead of 'service_ports' when ports are
     # only known at runtime (read from the module's own tables).
     service_ports_hook: Optional[str] = None
+
+    # Optional script giving the module's part of the firewall as typed IR
+    # (core/firewall/ir.py, nftables): 'async def run(session) -> dict' of
+    # {"chains": {<chain name>: [ir rules]}}, built from the module's own
+    # tables with no side effect. The core jumps to the chains declared in
+    # 'firewall_chains' at the same place as today.
+    firewall_ir_hook: Optional[str] = None
     
     # Dependencies (other module IDs)
     dependencies: List[str] = []
@@ -174,6 +187,9 @@ class ModuleManifest(SQLModel):
 
     # OpenAPI tag description (shown in Swagger UI under the module tag)
     openapi_tag_description: Optional[str] = None
+
+    # Activated and loaded only with a valid manager license for this feature
+    license: Optional[ModuleLicense] = None
 
 
 

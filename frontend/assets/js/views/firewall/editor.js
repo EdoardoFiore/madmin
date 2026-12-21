@@ -1,8 +1,8 @@
 /**
  * MADMIN - Firewall rule editor (side panel)
  *
- * FortiGate-style editor in a wide right-hand offcanvas over the rule list,
- * with the "Select Entries" panel as its right column. Clicking outside or
+ * FortiGate-style editor in a right-hand offcanvas over the rule list.
+ * Clicking outside or
  * Esc closes it when nothing changed and asks for confirmation otherwise;
  * onClose runs once it is gone. Two curated modes:
  *   policy      -> filter/FORWARD ACCEPT|DROP with optional NAT (policy_nat),
@@ -11,19 +11,19 @@
  *   portforward -> nat/PREROUTING DNAT
  * Outbound NAT has no mode of its own: it belongs to the policies.
  *
- * Source/Destination are combined fields: type a CIDR/IP (Enter) or pick/create
- * address objects via the entries panel. Mapping to the backend: a single typed
- * literal with no refs uses the rule's source/destination column; otherwise each
- * literal is materialised as an address object and everything goes through refs.
+ * Source/Destination take address objects and groups only (Tabler Combobox);
+ * a missing object is created from a modal stacked on the panel. The backend
+ * refuses written addresses (2.4.0: stored ones became objects).
  */
-import { apiGet, apiPost, apiPatch, apiDelete } from '../../api.js';
+import { apiGet, apiPost, apiPatch } from '../../api.js';
 import { showToast, escapeHtml, confirmDialog } from '../../utils.js';
 import { checkPermission, setNavigationGuard, clearNavigationGuard } from '../../app.js';
 import { t } from '../../i18n.js';
+import { combobox } from '../../combobox.js';
 import { loadInterfaces, interfaceSelect, cachedInterfaces, natSourceOptions, natSourceValue, natSourcePayload } from './interfaces.js';
 import { SERVICE_PRESETS, validateRuleConstraints, isLockedForMode, terminateSessions, closeRevokedSessions,
-    natChanged } from './shared.js';
-import { createEntriesPanel } from './entries-panel.js';
+    natChanged, trafficEndHtml, syncTrafficEnd, trafficEndPayload } from './shared.js';
+import { buildAddressPicker, rulePickerItems, objectPickerItem } from './addresses.js';
 
 let st = null;   // editor state
 
@@ -58,13 +58,13 @@ export async function openEditor({ container, mode, rule = null, duplicate = fal
         origAction: rule?.action || null,
         objects: [], groups: [], pools: [],
         duplicate, natTouched: false,
-        activeField: null,
-        panel: null,
         dirty: false,
+        // initial: composite ids ('obj:<id>' | 'grp:<id>') to preselect;
         fields: {
-            source: { refs: new Set(), literals: [] },
-            destination: { refs: new Set(), literals: [] },
+            source: { initial: new Set() },
+            destination: { initial: new Set() },
         },
+        pickers: {},
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     setNavigationGuard(() => !st?.dirty || confirmUnsaved());
@@ -161,16 +161,29 @@ function onBeforeUnload(e) {
 
 function markDirty() {
     if (st) st.dirty = true;
+    updateTrafficWarn();
+}
+
+/**
+ * Traffic log on a policy with neither port nor destination: one row per
+ * connection of everything the rule lets through (DNS, updates, browsing).
+ */
+function updateTrafficWarn() {
+    const c = st?.container;
+    const warn = c?.querySelector('#ed-traffic-warn');
+    if (!warn) return;
+    const on = !!c.querySelector('#ed-log-traffic')?.checked;
+    const proto = c.querySelector('#ed-proto')?.value || '';
+    const port = (proto === 'tcp' || proto === 'udp') ? c.querySelector('#ed-port')?.value.trim() : '';
+    const dst = (st.pickers.destination?.() || []).length > 0;
+    warn.classList.toggle('d-none', !(on && !port && !dst));
+    syncTrafficEnd(c.querySelector('#ed-traffic-hours'), on, !port && !dst);
 }
 
 function seedDirection(field, rule) {
     if (!rule) return;
-    const refs = rule[`${field}_refs`] || [];
-    if (refs.length) {
-        refs.forEach(r => st.fields[field].refs.add(r.object_id ? `obj:${r.object_id}` : `grp:${r.group_id}`));
-    } else if (rule[field]) {
-        st.fields[field].literals.push(rule[field]);
-    }
+    (rule[`${field}_refs`] || []).forEach(r =>
+        st.fields[field].initial.add(r.object_id ? `obj:${r.object_id}` : `grp:${r.group_id}`));
 }
 
 // ---------------------------------------------------------------------------
@@ -190,17 +203,7 @@ function renderLayout(rule, duplicate) {
             <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="${escapeHtml(t('common.cancel'))}"></button>
         </div>
         <div class="offcanvas-body">
-            <div class="row g-4">
-                <div class="col-lg-7">
-                    <div id="ed-form" class="row g-3">${formFields(rule)}</div>
-                </div>
-                <div class="col-lg-5 fw-editor-entries">
-                    <div class="text-uppercase text-muted small fw-bold mb-2">
-                        <i class="ti ti-box me-1"></i>${t('firewall.entries.title')}
-                    </div>
-                    <div id="ed-entries"></div>
-                </div>
-            </div>
+            <div id="ed-form" class="row g-3">${formFields(rule)}</div>
         </div>
         <div class="border-top p-3 d-flex justify-content-end gap-2">
             <button class="btn btn-link" id="ed-cancel">${t('common.cancel')}</button>
@@ -208,9 +211,8 @@ function renderLayout(rule, duplicate) {
         </div>`;
 
     bindForm();
-    mountEntriesPanel();
-    renderChips('source');
-    renderChips('destination');
+    mountAddressPickers();
+    updateTrafficWarn();
     updateIfaceExclusion();
     updatePortVisibility();
 }
@@ -219,13 +221,7 @@ function addrFieldHtml(field, label, hint = null) {
     return `
         <div class="col-12">
             <label class="form-label">${label}</label>
-            <div class="form-control fw-addr-field d-flex flex-wrap align-items-center gap-1"
-                 data-field="${field}" style="min-height:38px;cursor:text;height:auto">
-                <span class="fw-chips d-flex flex-wrap gap-1"></span>
-                <input type="text" class="fw-addr-input border-0 flex-grow-1"
-                       style="outline:none;min-width:120px;background:transparent"
-                       placeholder="${t('firewall.editor.addrPlaceholder')}">
-            </div>
+            <div class="ed-addr-picker" data-field="${field}"></div>
             <small class="form-hint">${hint ?? t('firewall.editor.addrHint')}</small>
         </div>`;
 }
@@ -314,6 +310,13 @@ function formFields(rule) {
                     <label class="btn btn-outline-danger" for="ed-act-deny"><i class="ti ti-ban me-1"></i>${t('firewall.editor.deny')}</label>
                 </div>
             </div>
+            <div class="col-md-6 ${deny ? '' : 'd-none'}" id="ed-log-wrap">
+                <label class="form-label d-block">${t('firewall.editor.logBlocked')}</label>
+                <label class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="ed-log-blocked" ${rule?.log_blocked ? 'checked' : ''}>
+                    <span class="form-check-label">${t('firewall.editor.logBlockedHint')}</span>
+                </label>
+            </div>
             <div class="col-md-6 ${deny ? 'd-none' : ''}" id="ed-nat-wrap">
                 <label class="form-label d-block">${t('firewall.std.colNat')}</label>
                 <label class="form-check form-switch">
@@ -321,7 +324,15 @@ function formFields(rule) {
                     <span class="form-check-label">${t('firewall.editor.natHint')}</span>
                 </label>
             </div>
-            <div class="col-md-6 offset-md-6 ${natOn && !deny ? '' : 'd-none'}" id="ed-natsrc-wrap">
+            <div class="col-md-6 ${deny ? 'd-none' : ''}" id="ed-traffic-wrap">
+                <label class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="ed-log-traffic" ${rule?.log_traffic ? 'checked' : ''}>
+                    <span class="form-check-label">${t('firewall.editor.logTraffic')}</span>
+                </label>
+                <small class="form-hint text-warning d-none" id="ed-traffic-warn"><i class="ti ti-alert-triangle me-1"></i>${t('firewall.editor.logTrafficBroad')}</small>
+                ${trafficEndHtml('ed-traffic-hours', rule)}
+            </div>
+            <div class="col-md-6 ${natOn && !deny ? '' : 'd-none'}" id="ed-natsrc-wrap">
                 <label class="form-label">${t('firewall.nat.sourceLabel')}</label>
                 <select class="form-select" id="ed-natsrc">${natSourceOptions(rule?.out_interface || '', natCurrent, { pools: st.pools })}</select>
                 <small class="form-hint" id="ed-natsrc-hint">${natSourceHint(rule?.out_interface || '')}</small>
@@ -366,7 +377,7 @@ function formFields(rule) {
             <div class="col-md-6">
                 <label class="form-label">${t('firewall.editor.intIp')}</label>
                 <input type="text" class="form-control" id="ed-intip" value="${escapeHtml(ip)}"
-                       placeholder="10.0.0.5" ${hasIntObj ? 'disabled' : ''}>
+                       placeholder="10.0.0.5">
             </div>
             <div class="col-md-6">
                 <label class="form-label">${t('firewall.editor.intPort')}</label>
@@ -374,9 +385,11 @@ function formFields(rule) {
             </div>
             <div class="col-12">
                 <label class="form-label">${t('firewall.editor.intObj')}</label>
-                <select class="form-select" id="ed-intobj">
-                    <option value="">—</option>
-                    ${intObjOptions.map(o => `<option value="${escapeHtml(o.id)}" ${hasIntObj && rule.to_destination_object_id === o.id ? 'selected' : ''}>${escapeHtml(o.name)} (${escapeHtml(o.value)})</option>`).join('')}
+                <select class="form-select" id="ed-intobj" data-placeholder="${escapeHtml(t('firewall.addr.pickerNone'))}">
+                    <option value=""></option>
+                    ${intObjOptions.map(o => `<option value="${escapeHtml(o.id)}" ${hasIntObj && rule.to_destination_object_id === o.id ? 'selected' : ''}
+                        data-custom-properties="<i class='ti ti-network text-secondary'></i>"
+                        data-hint="${escapeHtml(o.value)}">${escapeHtml(o.name)}</option>`).join('')}
                 </select>
                 <small class="form-hint">${t('firewall.editor.intObjHint')}</small>
             </div>
@@ -387,6 +400,12 @@ function formFields(rule) {
                     <span class="form-check-label">${t('firewall.editor.hairpin')}</span>
                 </label>
                 <small class="form-hint">${t('firewall.editor.hairpinHint')}</small>
+            </div>
+            <div class="col-12">
+                <label class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="ed-log-traffic" ${rule?.log_traffic ? 'checked' : ''}>
+                    <span class="form-check-label">${t('firewall.editor.logTraffic')}</span>
+                </label>
             </div>
             ${enabledHtml(rule)}`;
     }
@@ -400,6 +419,8 @@ function updateNatVisibility() {
     const accept = (c.querySelector('input[name="ed-action"]:checked')?.value || 'ACCEPT') === 'ACCEPT';
     const on = c.querySelector('#ed-nat')?.checked;
     c.querySelector('#ed-nat-wrap')?.classList.toggle('d-none', !accept);
+    c.querySelector('#ed-log-wrap')?.classList.toggle('d-none', accept);
+    c.querySelector('#ed-traffic-wrap')?.classList.toggle('d-none', !accept);
     c.querySelector('#ed-natsrc-wrap')?.classList.toggle('d-none', !(accept && on));
 }
 
@@ -415,12 +436,13 @@ function natSourceHint(outIf) {
 function bindForm() {
     const { container } = st;
     container.querySelector('#ed-cancel')?.addEventListener('click', close);
+    container.querySelector('#ed-traffic-hours')?.addEventListener('change', (e) => { e.target.dataset.touched = '1'; });
     container.querySelector('#ed-save')?.addEventListener('click', save);
 
-    // Unsaved-changes tracking (chip add/remove and panel toggles mark dirty
-    // where they mutate state)
+    // Unsaved-changes tracking (the address pickers mark dirty on change)
     const form = container.querySelector('#ed-form');
-    form?.addEventListener('input', markDirty);
+    // (typing in a combobox's search field changes nothing)
+    form?.addEventListener('input', (e) => { if (!e.target.closest('.dropdown-menu')) markDirty(); });
     form?.addEventListener('change', markDirty);
 
     // Service preset -> protocol/port
@@ -461,42 +483,18 @@ function bindForm() {
     });
 
     // Internal target: literal IP and address object are mutually exclusive.
+    // Typing an IP clears the object, choosing an object clears the IP.
+    combobox(container.querySelector('#ed-intobj'));
     container.querySelector('#ed-intobj')?.addEventListener('change', (e) => {
         const intIp = container.querySelector('#ed-intip');
-        if (!intIp) return;
-        if (e.target.value) { intIp.value = ''; intIp.disabled = true; }
-        else { intIp.disabled = false; }
+        if (intIp && e.target.value) intIp.value = '';
     });
     container.querySelector('#ed-intip')?.addEventListener('input', (e) => {
-        if (!e.target.value) return;
         const intObj = container.querySelector('#ed-intobj');
-        if (intObj) intObj.value = '';
+        if (!e.target.value || !intObj?.value) return;
+        intObj.value = '';
+        combobox(intObj);
     });
-
-    // Combined address fields
-    container.querySelectorAll('.fw-addr-field').forEach(fieldEl => {
-        const field = fieldEl.dataset.field;
-        const input = fieldEl.querySelector('.fw-addr-input');
-        fieldEl.addEventListener('click', (e) => {
-            if (e.target.closest('.fw-chip-x')) return;
-            setActive(field);
-            input.focus();
-        });
-        input.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                const v = input.value.trim();
-                if (v) { st.fields[field].literals.push(v); input.value = ''; renderChips(field); markDirty(); }
-            }
-        });
-    });
-}
-
-function setActive(field) {
-    st.activeField = field;
-    st.container.querySelectorAll('.fw-addr-field').forEach(el =>
-        el.classList.toggle('border-primary', el.dataset.field === field));
-    st.panel?.render();
 }
 
 /** Hide the port field when the protocol carries no port (anything but tcp/udp).
@@ -528,127 +526,40 @@ function updateIfaceExclusion() {
     apply(outSel, inSel.value);
 }
 
-function mountEntriesPanel() {
-    const panelEl = st.container.querySelector('#ed-entries');
-    if (!panelEl) return;
-    st.panel = createEntriesPanel(panelEl, {
-        objects: st.objects,
-        groups: st.groups,
-        isSelected: (c) => st.activeField ? st.fields[st.activeField].refs.has(c) : false,
-        onToggle: (c) => {
-            if (!st.activeField) return;
-            const set = st.fields[st.activeField].refs;
-            set.has(c) ? set.delete(c) : set.add(c);
-            renderChips(st.activeField);
-            markDirty();
-        },
-        onCreated: (obj) => {
-            st.objects.push(obj);
-            if (st.activeField) { st.fields[st.activeField].refs.add(`obj:${obj.id}`); renderChips(st.activeField); markDirty(); }
-        },
-        activeLabel: () => {
-            if (!st.activeField) return null;
-            return st.activeField === 'source' ? t('firewall.std.colSource') : t('firewall.std.colDest');
-        },
-    });
-}
-
-function renderChips(field) {
-    const fieldEl = st.container.querySelector(`.fw-addr-field[data-field="${field}"]`);
-    if (!fieldEl) return;
-    const chipsEl = fieldEl.querySelector('.fw-chips');
-    const stf = st.fields[field];
-
-    const refChips = [...stf.refs].map(c => {
-        const [k, id] = c.split(':');
-        const item = k === 'obj' ? st.objects.find(o => o.id === id) : st.groups.find(g => g.id === id);
-        const icon = k === 'grp' ? 'ti-stack-2' : 'ti-box';
-        return chip(c, `<i class="ti ${icon} me-1"></i>${escapeHtml(item ? item.name : id)}`);
-    });
-    const litChips = stf.literals.map((v, i) => chip(`lit:${i}`, `<code>${escapeHtml(v)}</code>`));
-    chipsEl.innerHTML = refChips.concat(litChips).join('');
-
-    chipsEl.querySelectorAll('.fw-chip-x').forEach(x => x.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const c = x.dataset.c;
-        if (c.startsWith('lit:')) stf.literals.splice(parseInt(c.slice(4)), 1);
-        else stf.refs.delete(c);
-        renderChips(field);
-        st.panel?.render();
-        markDirty();
-    }));
-}
-
-function chip(c, inner) {
-    return `<span class="badge bg-azure-lt d-inline-flex align-items-center gap-1">${inner}
-        <button type="button" class="fw-chip-x btn-close" data-c="${escapeHtml(c)}"
-                style="font-size:.6em;filter:none;opacity:.8;width:1em;height:1em"></button></span>`;
-}
-
-// ---------------------------------------------------------------------------
-// Save
-// ---------------------------------------------------------------------------
-
-/** Kind of a typed address: 'cidr' (an IP or IP/prefix), 'range' (a-b) or null. */
-function literalKind(value) {
-    const range = value.split('-');
-    if (range.length === 2) {
-        return IPV4_RE.test(range[0].trim()) && IPV4_RE.test(range[1].trim()) ? 'range' : null;
-    }
-    const [ip, prefix, extra] = value.split('/');
-    if (extra !== undefined || !IPV4_RE.test(ip)) return null;
-    if (prefix !== undefined && !(/^\d{1,2}$/.test(prefix) && Number(prefix) <= 32)) return null;
-    return 'cidr';
-}
-
-/** The first typed address that is not an IPv4 address, CIDR or range, or null. */
-function invalidLiteral() {
-    for (const field of ['source', 'destination']) {
-        const bad = st.fields[field].literals.find(v => !literalKind(v));
-        if (bad !== undefined) return bad;
-    }
-    return null;
-}
-
 /**
- * Resolve a direction to { literal, refs[] }. A single IP/CIDR with no refs
- * uses the rule's own column; anything else goes through address objects,
- * reusing an enabled one with the same value or creating it. Objects created
- * here are recorded in `created` so a failed save can remove them.
+ * Source / Destination: address objects and groups only (Tabler Combobox).
+ * The "+" button creates a missing object on top of the panel, without
+ * losing the rule being edited, and selects it.
  */
-async function resolveDirection(field, created) {
-    const stf = st.fields[field];
-    const refs = [...stf.refs].map(c => {
+function mountAddressPickers() {
+    const items = rulePickerItems(st.objects, st.groups);
+    st.container.querySelectorAll('.ed-addr-picker').forEach(el => {
+        const field = el.dataset.field;
+        st.pickers[field] = buildAddressPicker(el, items, st.fields[field].initial, markDirty, {
+            placeholder: t('firewall.editor.addrAny'),
+            create: {
+                toItem: (obj) => objectPickerItem(obj, 'obj:'),
+                onCreated: (obj, item) => objectCreated(field, obj, item),
+            },
+        });
+    });
+}
+
+/** A new object: listed in the other direction too; selected in its own. */
+function objectCreated(field, obj, item) {
+    st.objects.push(obj);
+    for (const [other, picker] of Object.entries(st.pickers)) {
+        if (other !== field) picker.add(item, false);
+    }
+    markDirty();
+}
+
+/** { refs[] } of a direction: the picked objects and groups. */
+function directionRefs(field) {
+    return (st.pickers[field]?.() || []).map(c => {
         const [k, id] = c.split(':');
         return k === 'obj' ? { object_id: id } : { group_id: id };
     });
-    if (refs.length === 0 && stf.literals.length <= 1
-            && (!stf.literals.length || literalKind(stf.literals[0]) === 'cidr')) {
-        return { literal: stf.literals[0] || null, refs: [] };
-    }
-    for (const value of stf.literals) {
-        const type = literalKind(value);
-        // the backend stores a host as /32
-        const norm = type === 'cidr' && !value.includes('/') ? `${value}/32` : value;
-        let obj = st.objects.find(o => o.enabled && o.type === type && (o.value === value || o.value === norm));
-        if (!obj) {
-            obj = await apiPost('/firewall/addresses', { name: value, type, value });
-            st.objects.push(obj);
-            created.push(obj);
-        }
-        refs.push({ object_id: obj.id });
-    }
-    return { literal: null, refs };
-}
-
-/** Remove the address objects a failed save created (best effort). */
-async function dropCreated(s, created) {
-    for (const obj of created) {
-        try {
-            await apiDelete(`/firewall/addresses/${obj.id}`);
-            s.objects = s.objects.filter(o => o.id !== obj.id);
-        } catch { /* left in place: visible under Objects */ }
-    }
 }
 
 async function save() {
@@ -657,10 +568,7 @@ async function save() {
     const name = container.querySelector('#ed-name')?.value.trim() || null;
     const enabled = container.querySelector('#ed-enabled')?.checked !== false;
 
-    // Phase 1: read and validate every field that doesn't need a network call.
-    // Must run BEFORE resolveDirection (phase 2), which materialises literal
-    // address chips as address objects via POST — if validation ran after,
-    // a rejected save left those objects orphaned.
+    // Read and validate the fields
     let plain;
     if (mode === 'policy') {
         // The Deny radio only ever represents DROP or REJECT (both render
@@ -682,6 +590,10 @@ async function save() {
             // any other protocol is dead data (see backend port/protocol guard).
             port: (proto === 'tcp' || proto === 'udp') ? (container.querySelector('#ed-port').value || null) : null,
             policy_nat: natOn,
+            log_blocked: action !== 'ACCEPT' && !!container.querySelector('#ed-log-blocked')?.checked,
+            log_traffic: action === 'ACCEPT' && !!container.querySelector('#ed-log-traffic')?.checked,
+            ...trafficEndPayload(container.querySelector('#ed-traffic-hours'),
+                action === 'ACCEPT' && !!container.querySelector('#ed-log-traffic')?.checked),
             // '' = the outgoing interface's address (MASQUERADE), 'ip:x' = SNAT
             // to x, 'pool:id' = an IP pool
             ...natSourcePayload(natOn ? natSrc : ''),
@@ -713,13 +625,13 @@ async function save() {
             to_destination_object_id: toDestinationObjectId,
             to_destination_port: toDestinationPort,
             hairpin: container.querySelector('#ed-hairpin')?.checked || false,
+            log_traffic: !!container.querySelector('#ed-log-traffic')?.checked,
             enabled,
         };
         if (!plain.port) { showToast(t('firewall.editor.extPortRequired'), 'error'); return; }
         // Neither an incoming interface nor an external IP: the DNAT would
         // also take the LAN's own traffic to the Internet on that port
-        const dstField = st.fields.destination;
-        if (!plain.in_interface && !dstField.refs.size && !dstField.literals.length) {
+        if (!plain.in_interface && !directionRefs('destination').length) {
             showToast(t('firewall.editor.pfScopeRequired'), 'error');
             return;
         }
@@ -727,32 +639,14 @@ async function save() {
 
     const constraintError = validateRuleConstraints(plain);
     if (constraintError) { showToast(constraintError, 'error'); return; }
-    const badLiteral = invalidLiteral();
-    if (badLiteral !== null) {
-        showToast(t('firewall.editor.invalidAddr', { value: badLiteral }), 'error');
-        return;
-    }
+    // Every mode carries both directions; written addresses are refused
+    const data = {
+        ...plain,
+        source: null, source_refs: directionRefs('source'),
+        destination: null, destination_refs: directionRefs('destination'),
+    };
 
-    // Phase 2: resolve address chips (may create address objects — only
-    // reached once every other field has already passed validation). Every
-    // mode carries both directions.
-    let data;
-    const created = [];
-    try {
-        const src = await resolveDirection('source', created);
-        const dst = await resolveDirection('destination', created);
-        data = {
-            ...plain,
-            source: src.literal, source_refs: src.refs,
-            destination: dst.literal, destination_refs: dst.refs,
-        };
-    } catch (err) {
-        await dropCreated(st0, created);
-        showToast(t('common.errorPrefix') + err.message, 'error');
-        return;
-    }
-
-    // Phase 3: submit.
+    // Submit
     let saved;
     try {
         if (st.isEdit) {
@@ -766,8 +660,6 @@ async function save() {
         st.closing = true;
         st.oc.hide();
     } catch (err) {
-        // the rule was rejected: the objects made for its typed addresses go too
-        await dropCreated(st0, created);
         showToast(t('common.errorPrefix') + err.message, 'error');
         return;
     }

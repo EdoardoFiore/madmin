@@ -2,17 +2,19 @@
  * MADMIN - Firewall View
  * 
  * Machine firewall management with multiple tables support.
- * Displays rules with drag-and-drop ordering and iptables preview.
+ * Displays rules with drag-and-drop ordering and nftables preview.
  */
 
 import { apiGet, apiPost, apiPatch, apiDelete, apiPut, apiFetch } from '../../api.js';
-import { showToast, confirmDialog, actionBadge, emptyState, escapeHtml } from '../../utils.js';
+import { showToast, confirmDialog, actionBadge, emptyState, escapeHtml, codeBlock } from '../../utils.js';
 import { setPageActions, checkPermission } from '../../app.js';
 import { t } from '../../i18n.js';
-import { buildAddressPicker } from './addresses.js';
+import { combobox } from '../../combobox.js';
+import { buildAddressPicker, rulePickerItems, objectPickerItem } from './addresses.js';
 import { MANAGED_NAT_SENTINEL, validateRuleConstraints, groupBySections, terminateSessions, closeRevokedSessions, shadowBadge, natBadge, portForwardWarnings,
-    natChanged } from './shared.js';
+    natChanged, trafficEndHtml, syncTrafficEnd, trafficEndPayload } from './shared.js';
 import { loadInterfaces, natSourceOptions, natSourcePayload } from './interfaces.js';
+import { nftIface, nftPorts, nftRate } from './nft-text.js';
 
 let rules = [];
 let natPools = [];  // GET /firewall/nat-pools, for the NAT address selects
@@ -50,26 +52,22 @@ const ALL_COLUMNS = {
 const DEFAULT_COLUMNS = {
     filter: ['protocol', 'source', 'destination', 'port', 'state', 'in_interface', 'out_interface', 'policy_nat', 'comment'],
     nat: ['protocol', 'source', 'destination', 'port', 'in_interface', 'out_interface', 'to_destination', 'to_source', 'comment'],
-    mangle: ['protocol', 'source', 'destination', 'port', 'state', 'in_interface', 'out_interface', 'comment'],
-    raw: ['protocol', 'source', 'destination', 'port', 'state', 'in_interface', 'out_interface', 'comment']
 };
 
-// Table definitions with their chains
+// Table definitions with their chains: only the managed ones (backend
+// surface.MANAGED_CHAINS; filter OUTPUT, nat OUTPUT, mangle and raw were
+// retired in 2.7.0). INPUT is the reachability of the machine itself; its
+// loopback accept and final drop are the engine's.
 const TABLES = {
-    filter: { label: 'Filter', chains: ['INPUT', 'OUTPUT', 'FORWARD'], icon: 'shield' },
-    nat: { label: 'NAT', chains: ['PREROUTING', 'POSTROUTING', 'OUTPUT'], icon: 'arrows-exchange' },
-    mangle: { label: 'Mangle', chains: ['PREROUTING', 'INPUT', 'FORWARD', 'OUTPUT', 'POSTROUTING'], icon: 'adjustments' },
-    raw: { label: 'Raw', chains: ['PREROUTING', 'OUTPUT'], icon: 'bolt' }
+    filter: { label: 'Filter', chains: ['INPUT', 'FORWARD'], icon: 'shield' },
+    nat: { label: 'NAT', chains: ['PREROUTING', 'POSTROUTING'], icon: 'arrows-exchange' },
 };
 
 // Actions available per table, mirrors the backend _TABLE_ACTIONS. No
-// MARK/TOS/TTL: the rule model has no field for their value, and iptables
-// rejects them without one.
+// MARK/TOS/TTL: the rule model has no field for their value.
 const TABLE_ACTIONS = {
     filter: ['ACCEPT', 'DROP', 'REJECT', 'LOG', 'RETURN'],
     nat: ['SNAT', 'DNAT', 'MASQUERADE', 'REDIRECT', 'ACCEPT', 'RETURN'],
-    mangle: ['ACCEPT', 'RETURN'],
-    raw: ['NOTRACK', 'ACCEPT', 'RETURN']
 };
 
 /**
@@ -101,18 +99,28 @@ export async function render(container) {
     if (checkPermission('firewall.manage')) {
         setPageActions(`
             <div class="btn-list">
-                <button class="btn btn-outline-secondary" id="btn-export">
-                    <i class="ti ti-download me-2"></i>${t('firewall.exportBtn')}
-                </button>
-                <button class="btn btn-outline-secondary" id="btn-import">
-                    <i class="ti ti-upload me-2"></i>${t('firewall.importBtn')}
-                </button>
-                <button class="btn btn-outline-secondary" id="btn-gw-access">
-                    <i class="ti ti-network me-2"></i>${t('firewall.gatewayAccess')}
-                </button>
                 <button class="btn btn-primary" id="btn-add-rule">
                     <i class="ti ti-plus me-2"></i>${t('firewall.newRule')}
                 </button>
+                <div class="dropdown">
+                    <button type="button" class="btn btn-outline-secondary btn-icon" id="btn-rules-menu"
+                            data-bs-toggle="dropdown" aria-expanded="false"
+                            title="${t('firewall.moreActions')}" aria-label="${t('firewall.moreActions')}">
+                        <i class="ti ti-dots-vertical"></i>
+                    </button>
+                    <div class="dropdown-menu dropdown-menu-end">
+                        <button type="button" class="dropdown-item" id="btn-gw-access">
+                            <i class="ti ti-network me-2"></i>${t('firewall.gatewayAccess')}
+                        </button>
+                        <div class="dropdown-divider"></div>
+                        <button type="button" class="dropdown-item" id="btn-export">
+                            <i class="ti ti-download me-2"></i>${t('firewall.exportBtn')}
+                        </button>
+                        <button type="button" class="dropdown-item" id="btn-import">
+                            <i class="ti ti-upload me-2"></i>${t('firewall.importBtn')}
+                        </button>
+                    </div>
+                </div>
             </div>
         `);
     }
@@ -206,27 +214,11 @@ export async function render(container) {
                                 </div>
                                 <div class="col-md-6">
                                     <label class="form-label">${t('firewall.source')}</label>
-                                    <div class="input-group mb-1">
-                                        <select class="form-select" id="rule-source-mode" style="max-width:170px;">
-                                            <option value="ip">IP / CIDR</option>
-                                            <option value="refs">Oggetti / Gruppi</option>
-                                        </select>
-                                        <input type="text" class="form-control" id="rule-source"
-                                               placeholder="es. 192.168.1.0/24">
-                                    </div>
-                                    <div id="rule-source-picker" style="display:none;"></div>
+                                    <div id="rule-source-picker"></div>
                                 </div>
                                 <div class="col-md-6">
                                     <label class="form-label">${t('firewall.destination')}</label>
-                                    <div class="input-group mb-1">
-                                        <select class="form-select" id="rule-destination-mode" style="max-width:170px;">
-                                            <option value="ip">IP / CIDR</option>
-                                            <option value="refs">Oggetti / Gruppi</option>
-                                        </select>
-                                        <input type="text" class="form-control" id="rule-destination"
-                                               placeholder="es. 10.0.0.0/8">
-                                    </div>
-                                    <div id="rule-destination-picker" style="display:none;"></div>
+                                    <div id="rule-destination-picker"></div>
                                 </div>
                                 <div class="col-md-6">
                                     <label class="form-label">${t('firewall.inInterface')}</label>
@@ -316,6 +308,22 @@ export async function render(container) {
                                         <option value="tcp-reset">tcp-reset</option>
                                     </select>
                                 </div>
+                                <div class="col-md-6 field-traffic" style="display:none">
+                                    <label class="form-label">${t('firewall.editor.logTrafficLabel')}</label>
+                                    <label class="form-check form-switch">
+                                        <input class="form-check-input" type="checkbox" id="rule-log-traffic">
+                                        <span class="form-check-label">${t('firewall.editor.logTraffic')}</span>
+                                    </label>
+                                    <small class="form-hint text-warning d-none" id="rule-traffic-warn"><i class="ti ti-alert-triangle me-1"></i>${t('firewall.editor.logTrafficBroad')}</small>
+                                    <div id="rule-traffic-end"></div>
+                                </div>
+                                <div class="col-md-6 field-blocking" style="display:none">
+                                    <label class="form-label">${t('firewall.editor.logBlocked')}</label>
+                                    <label class="form-check form-switch">
+                                        <input class="form-check-input" type="checkbox" id="rule-log-blocked">
+                                        <span class="form-check-label">${t('firewall.editor.logBlockedHint')}</span>
+                                    </label>
+                                </div>
                                 <div class="col-md-6">
                                     <label class="form-label">${t('firewall.connectionState')}</label>
                                     <select class="form-select" id="rule-state">
@@ -365,13 +373,10 @@ export async function render(container) {
                                     <input type="text" class="form-control" id="rule-comment"
                                            placeholder="${t('firewall.commentPlaceholder')}">
                                 </div>
-                                <!-- iptables Preview -->
+                                <!-- nftables preview of the rule -->
                                 <div class="col-12">
-                                    <label class="form-label">${t('firewall.iptablesPreview')}</label>
-                                    <pre class="bg-dark text-success p-3 rounded" id="iptables-preview" 
-                                         style="font-family: monospace; font-size: 0.85rem; overflow-x: auto;">
-iptables -t filter -A INPUT -j ACCEPT
-                                    </pre>
+                                    <label class="form-label">${t('firewall.rulePreview')}</label>
+                                    ${codeBlock({ id: 'rule-preview', title: 'nftables', lang: 'nft', wrap: true })}
                                 </div>
                             </div>
                             <div class="field-drop-info mt-3" style="display:none">
@@ -687,13 +692,6 @@ function setupEventListeners() {
     // Rule form submit
     document.getElementById('rule-form')?.addEventListener('submit', handleRuleSubmit);
 
-    // Source/destination mode toggles (literal IP/CIDR vs object/group refs)
-    ['source', 'destination'].forEach(field => {
-        document.getElementById(`rule-${field}-mode`)?.addEventListener('change', (e) => {
-            applyFieldMode(field, e.target.value);
-            updateIptablesPreview();
-        });
-    });
 
     // Table selection
     document.querySelectorAll('input[name="fw-table"]').forEach(radio => {
@@ -711,24 +709,25 @@ function setupEventListeners() {
         updateModalActions(e.target.value);
         toggleActionFields();
         togglePolicyNatField();
-        updateIptablesPreview();
+        updateRulePreview();
     });
 
     // Modal chain change - policy_nat is only meaningful on filter/FORWARD
     document.getElementById('rule-chain')?.addEventListener('change', () => {
         togglePolicyNatField();
+        toggleActionFields();
     });
     document.getElementById('rule-policy-nat')?.addEventListener('change', () => {
         togglePolicyNatField();
-        updateIptablesPreview();
+        updateRulePreview();
     });
     // The NAT address select offers the addresses of the outgoing interface
     document.getElementById('rule-out-interface')?.addEventListener('input', () => fillNatSource());
     document.getElementById('rule-nat-source')?.addEventListener('change', (e) => {
         document.getElementById('rule-nat-custom')?.classList.toggle('d-none', e.target.value !== 'custom');
-        updateIptablesPreview();
+        updateRulePreview();
     });
-    document.getElementById('rule-nat-custom')?.addEventListener('input', updateIptablesPreview);
+    document.getElementById('rule-nat-custom')?.addEventListener('input', updateRulePreview);
     // DNAT target: a literal ip[:port] or an address object (+ optional port),
     // never both (the object would win on the backend)
     document.getElementById('rule-to-destination-object')?.addEventListener('change', () => {
@@ -736,25 +735,27 @@ function setupEventListeners() {
             document.getElementById('rule-to-destination').value = '';
         }
         syncDnatTargetFields();
-        updateIptablesPreview();
+        updateRulePreview();
     });
     document.getElementById('rule-to-destination')?.addEventListener('input', (e) => {
-        if (e.target.value) {
-            document.getElementById('rule-to-destination-object').value = '';
+        const obj = document.getElementById('rule-to-destination-object');
+        if (e.target.value && obj?.value) {
+            obj.value = '';
+            combobox(obj);
             syncDnatTargetFields();
         }
     });
-    document.getElementById('rule-to-destination-port')?.addEventListener('input', updateIptablesPreview);
+    document.getElementById('rule-to-destination-port')?.addEventListener('input', updateRulePreview);
     document.getElementById('rule-snat-pool')?.addEventListener('change', (e) => {
         document.getElementById('rule-to-source').classList.toggle('d-none', !!e.target.value);
-        updateIptablesPreview();
+        updateRulePreview();
     });
 
     // Action change - show/hide specific fields
     document.getElementById('rule-action')?.addEventListener('change', () => {
         toggleActionFields();
         togglePolicyNatField();
-        updateIptablesPreview();
+        updateRulePreview();
     });
 
     // Protocol change - show/hide port field
@@ -766,17 +767,16 @@ function setupEventListeners() {
         if (proto !== 'tcp' && proto !== 'udp') {
             document.getElementById('rule-port').value = '';
         }
-        updateIptablesPreview();
+        updateRulePreview();
     });
 
     // Update preview on any field change
-    ['rule-chain', 'rule-action', 'rule-protocol', 'rule-port', 'rule-source',
-        'rule-destination', 'rule-in-interface', 'rule-out-interface', 'rule-state',
+    ['rule-log-traffic', 'rule-chain', 'rule-action', 'rule-protocol', 'rule-port', 'rule-in-interface', 'rule-out-interface', 'rule-state',
         'rule-limit-rate', 'rule-limit-burst', 'rule-to-destination', 'rule-to-source',
-        'rule-to-ports', 'rule-log-prefix', 'rule-log-level', 'rule-reject-with']
+        'rule-to-ports', 'rule-log-prefix', 'rule-log-level', 'rule-reject-with', 'rule-log-blocked']
         .forEach(id => {
-            document.getElementById(id)?.addEventListener('change', updateIptablesPreview);
-            document.getElementById(id)?.addEventListener('input', updateIptablesPreview);
+            document.getElementById(id)?.addEventListener('change', updateRulePreview);
+            document.getElementById(id)?.addEventListener('input', updateRulePreview);
         });
 }
 
@@ -820,7 +820,7 @@ function renderChainTabs() {
  */
 function updateModalChains(table) {
     const chainSelect = document.getElementById('rule-chain');
-    const chains = TABLES[table].chains;
+    const chains = (TABLES[table] || TABLES.filter).chains;
     chainSelect.innerHTML = chains.map(c => `<option value="${c}">${c}</option>`).join('');
 }
 
@@ -886,13 +886,18 @@ function fillDnatObject(current = '') {
     if (!sel) return;
     const opts = addressObjects.filter(o =>
         (o.enabled && o.type === 'cidr' && o.value.endsWith('/32')) || o.id === current);
-    sel.innerHTML = '<option value="">—</option>' + opts.map(o =>
-        `<option value="${escapeHtml(o.id)}" ${o.id === current ? 'selected' : ''}>${escapeHtml(`${o.name} (${o.value})`)}</option>`
+    sel.dataset.placeholder = t('firewall.addr.pickerNone');
+    sel.innerHTML = '<option value=""></option>' + opts.map(o =>
+        `<option value="${escapeHtml(o.id)}" ${o.id === current ? 'selected' : ''}
+            data-custom-properties="<i class='ti ti-network text-secondary'></i>"
+            data-hint="${escapeHtml(o.value)}">${escapeHtml(o.name)}</option>`
     ).join('');
+    sel.value = opts.some(o => o.id === current) ? current : '';
+    combobox(sel);
     syncDnatTargetFields();
 }
 
-/** The object's port only with an object; the literal field off with one. */
+/** The object's port only with an object (typing a literal target clears the object). */
 function syncDnatTargetFields() {
     const withObj = !!document.getElementById('rule-to-destination-object')?.value;
     const port = document.getElementById('rule-to-destination-port');
@@ -900,8 +905,6 @@ function syncDnatTargetFields() {
         port.disabled = !withObj;
         if (!withObj) port.value = '';
     }
-    const literal = document.getElementById('rule-to-destination');
-    if (literal) literal.disabled = withObj;
 }
 
 /** {to_destination, to_destination_object_id, to_destination_port} of a DNAT; all null otherwise. */
@@ -945,11 +948,11 @@ function fillSnatPool(current = '') {
 function previewNatTarget(payload) {
     if (payload.nat_pool_id) {
         const p = natPools.find(x => x.id === payload.nat_pool_id);
-        if (!p) return ' -j SNAT --to-source <pool>';
-        return p.type === 'one_to_one' ? ` -j NETMAP --to ${p.value}`
-            : ` -j SNAT --to-source ${p.value}${p.value.includes('-') ? ' --persistent' : ''}`;
+        if (!p) return ' snat ip to <pool>';
+        return p.type === 'one_to_one' ? ` snat ip prefix to ${p.value}`
+            : ` snat ip to ${p.value}${p.value.includes('-') ? ' persistent' : ''}`;
     }
-    return payload.to_source ? ` -j SNAT --to-source ${payload.to_source}` : ' -j MASQUERADE';
+    return payload.to_source ? ` snat ip to ${payload.to_source}` : ' masquerade';
 }
 
 /**
@@ -974,17 +977,25 @@ function toggleActionFields() {
     document.querySelectorAll('.field-drop-info').forEach(el => {
         el.style.display = isBlocking ? 'block' : 'none';
     });
+    const table = document.getElementById('rule-table')?.value || 'filter';
+    document.querySelectorAll('.field-blocking').forEach(el => {
+        el.style.display = isBlocking && table === 'filter' ? 'block' : 'none';
+    });
+    const chainNow = document.getElementById('rule-chain')?.value;
+    const traffic = (action === 'ACCEPT' && table === 'filter') || (action === 'DNAT' && table === 'nat' && chainNow === 'PREROUTING');
+    document.querySelectorAll('.field-traffic').forEach(el => {
+        el.style.display = traffic ? 'block' : 'none';
+    });
 }
 
 /**
- * Update iptables command preview
+ * Preview of the rule as nft (table inet madmin), as madmind compiles it.
  */
-function updateIptablesPreview() {
-    const preview = document.getElementById('iptables-preview');
+function updateRulePreview() {
+    const preview = document.getElementById('rule-preview');
     if (!preview) return;
 
-    const table = document.getElementById('rule-table')?.value || 'filter';
-    const chain = document.getElementById('rule-chain')?.value || 'INPUT';
+    const chain = (document.getElementById('rule-chain')?.value || 'INPUT').toLowerCase();
     const action = document.getElementById('rule-action')?.value || 'ACCEPT';
     const protocol = document.getElementById('rule-protocol')?.value;
     const port = document.getElementById('rule-port')?.value;
@@ -993,8 +1004,8 @@ function updateIptablesPreview() {
     const state = document.getElementById('rule-state')?.value;
     const limitRate = document.getElementById('rule-limit-rate')?.value;
     const limitBurst = document.getElementById('rule-limit-burst')?.value;
+    const table = document.getElementById('rule-table')?.value || 'filter';
 
-    // New fields
     const toDest = document.getElementById('rule-to-destination')?.value;
     const toSource = document.getElementById('rule-to-source')?.value;
     const toPorts = document.getElementById('rule-to-ports')?.value;
@@ -1002,58 +1013,78 @@ function updateIptablesPreview() {
     const logLevel = document.getElementById('rule-log-level')?.value;
     const rejectWith = document.getElementById('rule-reject-with')?.value;
 
-    let cmd = `iptables -t ${table} -A ${chain}`;
-
-    if (protocol) cmd += ` -p ${protocol}`;
-    cmd += directionPreview('source', 'src');
-    cmd += directionPreview('destination', 'dst');
-    if (inIface) cmd += ` -i ${inIface}`;
-    if (outIface) cmd += ` -o ${outIface}`;
-    if (state) cmd += ` -m state --state ${state}`;
-    if (port && (protocol === 'tcp' || protocol === 'udp')) {
-        if (port.includes(',')) {
-            cmd += ` -m multiport --dports ${port}`;
-        } else {
-            cmd += ` --dport ${port}`;
-        }
-    }
+    let cmd = `add rule inet madmin ${chain}`;
+    if (inIface) cmd += ` iifname ${nftIface(inIface)}`;
+    if (outIface) cmd += ` oifname ${nftIface(outIface)}`;
+    cmd += directionPreview('source', 'saddr');
+    cmd += directionPreview('destination', 'daddr');
+    const withPort = port && (protocol === 'tcp' || protocol === 'udp');
+    if (withPort) cmd += ` ${protocol} dport ${nftPorts(port)}`;
+    else if (protocol) cmd += ` meta l4proto ${protocol}`;
+    if (state) cmd += ` ct state ${state.toLowerCase()}`;
     if (limitRate) {
-        cmd += ` -m limit --limit ${limitRate}`;
-        if (limitBurst) cmd += ` --limit-burst ${limitBurst}`;
+        cmd += ` limit rate ${nftRate(limitRate)}`;
+        if (limitBurst) cmd += ` burst ${limitBurst} packets`;
     }
-    cmd += ` -j ${action}`;
 
-    // Append action arguments
+    // Blocked packets logged: a rate-limited NFLOG copy of the match goes first
+    const logLine = ['DROP', 'REJECT'].includes(action) && table === 'filter'
+        && document.getElementById('rule-log-blocked')?.checked
+        ? `${cmd.replace(/ limit rate .*$/, '')} limit rate <n>/second log prefix "MB ID_<regola> " group 1\n` : '';
+
     if (action === 'DNAT') {
         const objId = document.getElementById('rule-to-destination-object')?.value;
         const obj = objId ? addressObjects.find(o => o.id === objId) : null;
+        let target = toDest;
         if (obj) {
             const objPort = document.getElementById('rule-to-destination-port')?.value.trim();
-            cmd += ` --to-destination ${obj.value.replace(/\/32$/, '')}${objPort ? ':' + objPort : ''}`;
-        } else if (toDest) {
-            cmd += ` --to-destination ${toDest}`;
+            target = `${obj.value.replace(/\/32$/, '')}${objPort ? ':' + objPort : ''}`;
         }
-    }
-    if (action === 'SNAT') {
+        cmd += ` dnat ip to ${target || '<destinazione>'}`;
+    } else if (action === 'SNAT') {
         const pool = document.getElementById('rule-snat-pool')?.value;
-        if (pool) cmd = cmd.replace(/ -j SNAT$/, '') + previewNatTarget({ nat_pool_id: pool });
-        else if (toSource) cmd += ` --to-source ${toSource}`;
+        cmd += pool ? previewNatTarget({ nat_pool_id: pool }) : ` snat ip to ${toSource || '<sorgente>'}`;
+    } else if (action === 'MASQUERADE') {
+        cmd += ` masquerade${toPorts ? ` to :${toPorts}` : ''}`;
+    } else if (action === 'REDIRECT') {
+        cmd += ` redirect${toPorts ? ` to :${toPorts}` : ''}`;
+    } else if (action === 'LOG') {
+        if (logPrefix) cmd += ` log prefix "${logPrefix}"`;
+        else cmd += ' log';
+        if (logLevel) cmd += ` level ${logLevel === 'warning' ? 'warn' : logLevel}`;
+    } else if (action === 'REJECT') {
+        cmd += ' reject';
+        if (rejectWith === 'tcp-reset') cmd += ' with tcp reset';
+        else if (rejectWith) cmd += ` with icmp type ${rejectWith.replace(/^icmp-/, '').replace('proto-', 'prot-')}`;
+    } else {
+        cmd += ` ${action.toLowerCase()}`;
     }
-    if (['REDIRECT', 'MASQUERADE'].includes(action) && toPorts) cmd += ` --to-ports ${toPorts}`;
-    if (action === 'LOG') {
-        if (logPrefix) cmd += ` --log-prefix "${logPrefix}"`;
-        if (logLevel) cmd += ` --log-level ${logLevel}`;
-    }
-    if (action === 'REJECT' && rejectWith) cmd += ` --reject-with ${rejectWith}`;
 
-    // A policy with NAT also owns its POSTROUTING companion, scoped by the
+    // A policy with NAT also owns its postrouting companion, scoped by the
     // connection mark the policy sets (see backend policy_nat_target)
-    if (table === 'filter' && chain === 'FORWARD' && document.getElementById('rule-policy-nat')?.checked) {
-        cmd += `\niptables -t nat -A POSTROUTING${outIface ? ` -o ${outIface}` : ''} -m connmark --mark <policy>`
+    if (table === 'filter' && chain === 'forward' && document.getElementById('rule-policy-nat')?.checked) {
+        cmd += `\nadd rule inet madmin postrouting${outIface ? ` oifname ${nftIface(outIface)}` : ''} ct mark and 0x00ff0000 == <policy>`
             + previewNatTarget(policyNatPayload());
     }
 
-    preview.textContent = cmd;
+    preview.textContent = logLine + cmd;
+    updateTrafficWarn();
+}
+
+/**
+ * Traffic log on an accept with neither port nor destination: one row per
+ * connection of everything the rule lets through.
+ */
+function updateTrafficWarn() {
+    const warn = document.getElementById('rule-traffic-warn');
+    if (!warn) return;
+    const on = !!document.getElementById('rule-log-traffic')?.checked;
+    const action = document.getElementById('rule-action')?.value || 'ACCEPT';
+    const protocol = document.getElementById('rule-protocol')?.value;
+    const port = (protocol === 'tcp' || protocol === 'udp') ? document.getElementById('rule-port')?.value.trim() : '';
+    const dst = (_pickerGet.destination?.() || []).length > 0;
+    warn.classList.toggle('d-none', !(on && action === 'ACCEPT' && !port && !dst));
+    syncTrafficEnd(document.getElementById('rule-traffic-hours'), on, action === 'ACCEPT' && !port && !dst);
 }
 
 /**
@@ -1255,23 +1286,30 @@ function renderRuleRow(rule, orderedColumns) {
             <td class="rule-actions">
                 ${canManage ? `
                     <div class="btn-group btn-group-sm">
-                        ${['DROP', 'REJECT'].includes(rule.action) ? `
-                        <button class="btn btn-ghost-warning btn-flush-conntrack"
-                                title="${t('firewall.terminateSessionsHint')}">
-                            <i class="ti ti-plug-x"></i>
-                        </button>` : ''}
-                        <button class="btn btn-ghost-secondary btn-capture" title="${t('firewall.capture.fromRule')}">
-                            <i class="ti ti-radar"></i>
-                        </button>
-                        <button class="btn btn-ghost-secondary btn-duplicate" title="${t('common.copy')}">
-                            <i class="ti ti-copy"></i>
-                        </button>
                         <button class="btn btn-ghost-primary btn-edit" title="${t('common.edit')}">
                             <i class="ti ti-edit"></i>
                         </button>
-                        <button class="btn btn-ghost-danger btn-delete" title="${t('common.delete')}">
-                            <i class="ti ti-trash"></i>
-                        </button>
+                        <div class="dropdown">
+                            <button class="btn btn-ghost-secondary btn-sm" data-bs-toggle="dropdown"
+                                    data-bs-popper-config='{"strategy":"fixed"}'
+                                    aria-label="${escapeHtml(t('firewall.moreActions'))}"><i class="ti ti-dots-vertical"></i></button>
+                            <div class="dropdown-menu dropdown-menu-end">
+                                ${['DROP', 'REJECT'].includes(rule.action) ? `
+                                <button class="dropdown-item btn-flush-conntrack" title="${t('firewall.terminateSessionsHint')}">
+                                    <i class="ti ti-plug-x me-2"></i>${t('firewall.terminateSessions')}
+                                </button>` : ''}
+                                <button class="dropdown-item btn-capture">
+                                    <i class="ti ti-radar me-2"></i>${t('firewall.capture.fromRule')}
+                                </button>
+                                <button class="dropdown-item btn-duplicate">
+                                    <i class="ti ti-copy me-2"></i>${t('common.copy')}
+                                </button>
+                                <div class="dropdown-divider"></div>
+                                <button class="dropdown-item text-danger btn-delete">
+                                    <i class="ti ti-trash me-2"></i>${t('common.delete')}
+                                </button>
+                            </div>
+                        </div>
                     </div>
                 ` : ''}
             </td>
@@ -1448,12 +1486,12 @@ function setupRowEvents(container) {
             if (!rule) return;
             btn.disabled = true;
             const icon = btn.querySelector('i');
-            icon.className = 'ti ti-loader-2 spin';
+            icon.className = 'ti ti-loader-2 spin me-2';
             try {
                 await terminateSessions(rule);
             } finally {
                 btn.disabled = false;
-                icon.className = 'ti ti-plug-x';
+                icon.className = 'ti ti-plug-x me-2';
             }
         });
     });
@@ -1514,19 +1552,6 @@ function setupRowEvents(container) {
  */
 
 /**
- * Toggle a source/destination field between literal IP/CIDR input and the
- * address-object picker.
- */
-function applyFieldMode(field, mode) {
-    const input  = document.getElementById(`rule-${field}`);
-    const picker = document.getElementById(`rule-${field}-picker`);
-    if (!input || !picker) return;
-    const isRefs = mode === 'refs';
-    input.style.display   = isRefs ? 'none' : '';
-    picker.style.display  = isRefs ? ''     : 'none';
-}
-
-/**
  * Mount the address-object picker for a rule-modal direction.
  * selectedRefs is the rule's existing refs array (RuleAddressRefResponse[]).
  */
@@ -1534,70 +1559,39 @@ function mountDirectionPicker(field, selectedRefs) {
     const container = document.getElementById(`rule-${field}-picker`);
     if (!container) return;
 
-    const items = [
-        ...addressObjects.map(o => ({
-            id:          `obj:${o.id}`,
-            label:       o.name,
-            subtitle:    o.type,
-            icon:        o.type,
-            kind:        'object',
-            value:       o.value,
-            resolved_ips: o.resolved_ips,
-        })),
-        ...addressGroups.map(g => ({
-            id:      `grp:${g.id}`,
-            label:   g.name,
-            subtitle: 'gruppo',
-            icon:    'group',
-            kind:    'group',
-            members: (g.members || []).map(m => {
-                const obj = m.object_id ? addressObjects.find(o => o.id === m.object_id) : null;
-                return { ...m, value: obj?.value, resolved_ips: obj?.resolved_ips };
-            }),
-        })),
-    ];
-
+    const items = rulePickerItems(addressObjects, addressGroups);
     const preselected = new Set(
         (selectedRefs || []).map(r => r.object_id ? `obj:${r.object_id}` : `grp:${r.group_id}`)
     );
 
-    _pickerGet[field] = buildAddressPicker(container, items, preselected, updateIptablesPreview);
+    _pickerGet[field] = buildAddressPicker(container, items, preselected, updateRulePreview, {
+        placeholder: t('firewall.editor.addrAny'),
+        create: {
+            toItem: (obj) => objectPickerItem(obj, 'obj:'),
+            onCreated: (obj, item) => {
+                addressObjects.push(obj);
+                const other = field === 'source' ? 'destination' : 'source';
+                _pickerGet[other]?.add(item, false);
+            },
+        },
+    });
 }
 
 /**
- * Read a direction's payload from the modal: { literal, refs:[{object_id|group_id}] }.
+ * A direction's payload from the modal: objects and groups only (the backend
+ * refuses written addresses).
  */
 function getDirectionPayload(field) {
-    const mode = document.getElementById(`rule-${field}-mode`)?.value;
-    if (mode === 'refs') {
-        const ids = _pickerGet[field]?.() || [];
-        const refs = ids.map(compositeId => {
-            const [kind, id] = compositeId.split(':');
-            return kind === 'obj' ? { object_id: id } : { group_id: id };
-        });
-        return { literal: null, refs };
-    }
-    return { literal: document.getElementById(`rule-${field}`)?.value || null, refs: [] };
+    const refs = (_pickerGet[field]?.() || []).map(compositeId => {
+        const [kind, id] = compositeId.split(':');
+        return kind === 'obj' ? { object_id: id } : { group_id: id };
+    });
+    return { literal: null, refs };
 }
 
-/**
- * Initialise a direction from a stored rule (literal value or refs array).
- */
+/** Initialise a direction from a stored rule's references. */
 function setDirectionFromRule(field, rule) {
-    const modeSel = document.getElementById(`rule-${field}-mode`);
-    const input   = document.getElementById(`rule-${field}`);
-    const refs    = rule ? rule[`${field}_refs`] : null;
-    if (refs && refs.length) {
-        if (modeSel) modeSel.value = 'refs';
-        if (input)   input.value  = '';
-        mountDirectionPicker(field, refs);
-        applyFieldMode(field, 'refs');
-    } else {
-        if (modeSel) modeSel.value = 'ip';
-        if (input)   input.value  = (rule && rule[field]) || '';
-        mountDirectionPicker(field, []);
-        applyFieldMode(field, 'ip');
-    }
+    mountDirectionPicker(field, rule ? rule[`${field}_refs`] : []);
 }
 
 function openRuleModal(rule = null, isDuplicate = false) {
@@ -1646,6 +1640,14 @@ function openRuleModal(rule = null, isDuplicate = false) {
     document.getElementById('rule-log-prefix').value = rule?.log_prefix || '';
     setSelectValue('rule-log-level', rule?.log_level || '');
     setSelectValue('rule-reject-with', rule?.reject_with || '');
+    document.getElementById('rule-log-blocked').checked = !!rule?.log_blocked;
+    document.getElementById('rule-log-traffic').checked = !!rule?.log_traffic;
+    // the end select is made again for each rule (its 'keep' option)
+    const end = document.getElementById('rule-traffic-end');
+    if (end) {
+        end.innerHTML = trafficEndHtml('rule-traffic-hours', rule);
+        document.getElementById('rule-traffic-hours')?.addEventListener('change', (e) => { e.target.dataset.touched = '1'; });
+    }
 
     // Trigger visibility update (handles action-specific fields and drop info banner)
     toggleActionFields();
@@ -1655,7 +1657,7 @@ function openRuleModal(rule = null, isDuplicate = false) {
     document.getElementById('port-group').style.display = (proto === 'tcp' || proto === 'udp') ? 'block' : 'none';
 
     // Update preview
-    updateIptablesPreview();
+    updateRulePreview();
 
     new bootstrap.Modal(document.getElementById('rule-modal')).show();
 }
@@ -1712,7 +1714,13 @@ async function handleRuleSubmit(e) {
         log_prefix: document.getElementById('rule-log-prefix').value || null,
         log_level: document.getElementById('rule-log-level').value || null,
         reject_with: document.getElementById('rule-reject-with').value || null,
+        log_blocked: ['DROP', 'REJECT'].includes(action) && table_name === 'filter'
+            && document.getElementById('rule-log-blocked').checked,
+        log_traffic: ((action === 'ACCEPT' && table_name === 'filter')
+            || (action === 'DNAT' && table_name === 'nat' && chain === 'PREROUTING'))
+            && document.getElementById('rule-log-traffic').checked,
     };
+    Object.assign(data, trafficEndPayload(document.getElementById('rule-traffic-hours'), data.log_traffic));
 
     const constraintError = validateRuleConstraints(data);
     if (constraintError) {
@@ -1771,7 +1779,6 @@ async function deleteRule(ruleId) {
 
 // Virtual interface prefixes to exclude from LAN list (mirrors backend filter)
 const GW_VIRTUAL_PREFIXES = ['lo', 'wg', 'veth', 'docker', 'br-', 'virbr', 'tun', 'tap'];
-const GW_WAN_IFACE = 'eth0';
 
 /**
  * Open the Gateway Access modal and render the badge matrix.
@@ -1798,7 +1805,7 @@ async function renderGatewayMatrix() {
         const lanIfaces = (ifaceData.interfaces || []).filter(i =>
             i.ipv4 &&
             !GW_VIRTUAL_PREFIXES.some(p => i.name.startsWith(p)) &&
-            i.name !== GW_WAN_IFACE
+            !i.default_route
         );
 
         const exceptions = exceptionsData || [];
@@ -1933,24 +1940,18 @@ async function loadAddresses() {
 }
 
 /**
- * iptables-preview fragment for a rule direction (literal or object/group refs).
+ * nft preview fragment for a rule direction (object/group refs).
  */
 function directionPreview(field, flag) {
-    const mode = document.getElementById(`rule-${field}-mode`)?.value;
-    if (mode === 'refs') {
-        const ids = _pickerGet[field]?.() || [];
-        if (!ids.length) return '';
-        const names = ids.map(compositeId => {
-            const [kind, id] = compositeId.split(':');
-            const item = kind === 'obj'
-                ? addressObjects.find(o => o.id === id)
-                : addressGroups.find(g => g.id === id);
-            return item?.name || (kind === 'obj' ? 'oggetto' : 'gruppo');
-        });
-        if (names.length === 1) return ` -m set --match-set «${names[0]}» ${flag}`;
-        return ` -m set --match-set «${names.join('», «')}» ${flag}`;
-    }
-    const v = document.getElementById(`rule-${field}`)?.value;
-    return v ? ` -${flag === 'src' ? 's' : 'd'} ${v}` : '';
+    const ids = _pickerGet[field]?.() || [];
+    if (!ids.length) return '';
+    const names = ids.map(compositeId => {
+        const [kind, id] = compositeId.split(':');
+        const item = kind === 'obj'
+            ? addressObjects.find(o => o.id === id)
+            : addressGroups.find(g => g.id === id);
+        return item?.name || (kind === 'obj' ? 'oggetto' : 'gruppo');
+    });
+    return ` ip ${flag} @«${names.join('», «')}»`;
 }
 

@@ -1,56 +1,52 @@
 """
 OpenVPN post_restore hook.
 
-Regenerates all server.conf files and CCD entries from DB data.
-Uses existing OpenVPNService functions — no code duplication.
+The restored instances go to madmind (sync.apply), which writes their
+configurations and CCD files: every value of the archive is checked again
+there (id, interface, port, subnet, client names and addresses, the stored
+.ovpn through the import parser), an instance or client that fails is left
+out and logged, and instances no longer in the database are removed.
 """
 import logging
-import asyncio
-from pathlib import Path
+
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from core.fsutil import atomic_write
 
 logger = logging.getLogger("hook_post_restore")
 
 
-async def run(session: AsyncSession):
-    """Regenerate OpenVPN configs from imported DB data."""
-    from modules.openvpn.models import OvpnInstance, OvpnClient
-    from modules.openvpn.service import OpenVPNService
-    
-    logger.info("Running OpenVPN post_restore hook")
-    
-    # Get all instances from DB
-    result = await session.execute(select(OvpnInstance))
-    instances = result.scalars().all()
-    
-    for instance in instances:
-        instance_dir = OpenVPNService.get_instance_dir(instance.id)
-        
-        # Ensure directories exist
-        instance_dir.mkdir(parents=True, exist_ok=True)
-        ccd_dir = instance_dir / "ccd"
-        ccd_dir.mkdir(exist_ok=True)
-        
-        from modules.openvpn.service import OPENVPN_BASE_DIR
-        
-        # Generate server config
-        config_content = OpenVPNService.create_server_config(instance)
-        config_path = OPENVPN_BASE_DIR / f"{instance.id}.conf"
-        atomic_write(config_path, config_content)
-        logger.info(f"Regenerated {instance.id}.conf for instance {instance.name}")
-        
-        # Regenerate CCD files for all clients with allocated IPs
-        clients_result = await session.execute(
-            select(OvpnClient).where(OvpnClient.instance_id == instance.id)
-        )
-        clients = clients_result.scalars().all()
-        
-        for client in clients:
-            if client.allocated_ip:
-                OpenVPNService.create_ccd_file(
-                    instance.id, client.name, client.allocated_ip
-                )
-    
-    logger.info(f"OpenVPN post_restore complete: {len(instances)} instances regenerated")
+async def run(session: AsyncSession, files_dir=None):
+    from modules.openvpn import sync
+
+    # An archive from before 2.27.0 carries the easy-rsa files: the PKI goes
+    # into the restored rows (keys sealed by madmind)
+    from modules.openvpn import pki
+    try:
+        await pki.migrate_from_files(session, files_dir)
+    except Exception as e:
+        logger.error(f"OpenVPN post_restore: PKI not taken over from easy-rsa: {e}", exc_info=True)
+        await session.rollback()
+
+    # The NAT an instance from before 2.32.0 had becomes its nat_lan
+    try:
+        await sync.settle_nat_lan(session)
+    except Exception as e:
+        logger.error(f"OpenVPN post_restore: NAT towards the LANs not settled: {e}", exc_info=True)
+        await session.rollback()
+
+    # Profiles and passwords still plain (before 2.26.0, an old archive) sealed
+    from core import vault
+    try:
+        await sync.seal_existing(session)
+    except vault.VaultError as e:
+        await session.rollback()
+        logger.error(f"OpenVPN post_restore: secrets not sealed: {e}")
+
+    try:
+        reply = await sync.apply(session)
+    except sync.OvpnSyncError as e:
+        logger.error(f"OpenVPN post_restore: instances not sent to madmind: {e}")
+        return
+    logger.info(
+        f"OpenVPN post_restore: {len(reply.get('written', []))} instance(s) written, "
+        f"{len(reply.get('removed', []))} removed, {len(reply.get('skipped', {}))} left out"
+    )
