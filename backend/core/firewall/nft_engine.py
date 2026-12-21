@@ -71,7 +71,7 @@ async def apply(session, orchestrator, confirm: bool = False) -> dict:
     new_digest = digest(ruleset)
     # Counters accumulated so far are kept before the table is replaced
     try:
-        await orchestrator.snapshot_counters(session)
+        await orchestrator.snapshot_counters(session, wait=True)
     except Exception as e:
         logger.warning(f"snapshot_counters failed before apply (non-fatal): {e}")
     pending = confirm and commit.needs_confirm(_last_ruleset, ruleset)

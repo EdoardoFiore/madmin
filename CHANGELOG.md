@@ -22,6 +22,7 @@ Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backe
 - Instances that left a manager with 2.56.0-2.56.3: the CA still trusted is removed at the first start of MADMIN. A removal that fails is tried again at the next start.
 - `python -m core.manager ssh-refresh` says so and exits with 1 when the CA could not be installed, and refuses on a revoked instance. It always reported success.
 - `python -m core.manager unenroll` no longer leaves an unused SSH authorization behind for up to 10 minutes.
+- Firewall counters: two snapshots at once (the firewall page open while a rule changes) added the same counter row, and the second answered 500 or could hold up the change being applied. A snapshot is now alone until its commit; a page that finds one in progress shows the last stored totals.
 - Unit test of the 2FA confirmation: no longer fails when the code expires while the test runs.
 - Documentation: the manager has no rotation of its SSH CA. It changes only when the manager's whole PKI is made again, which needs a new enrolment of every instance anyway.
 

@@ -17,7 +17,7 @@ import uuid
 
 import json
 
-from .editlock import lock_edits
+from .editlock import lock_counters, lock_edits
 from .literals import literals_to_objects
 from .models import (
     MachineFirewallRule, ModuleChain,
@@ -1084,7 +1084,7 @@ class FirewallOrchestrator:
         await ensure_traffic_ids(session)
         return await nft_engine.apply(session, self, confirm=confirm)
 
-    async def snapshot_counters(self, session: AsyncSession, zero_baseline: bool = False) -> None:
+    async def snapshot_counters(self, session: AsyncSession, zero_baseline: bool = False, wait: bool = False) -> None:
         """
         Accumulate live kernel packet/byte counters into the durable
         RuleCounter table (see models.RuleCounter for why this exists —
@@ -1100,12 +1100,15 @@ class FirewallOrchestrator:
         No-ops (does not touch window_start/updated_at) when
         nft_engine.read_counters() returns nothing — mock mode, or madmind
         not answering — never misreadable as "traffic
-        stopped", just "nothing new to accumulate this round".
+        stopped", just "nothing new to accumulate this round". The same while
+        another transaction has a snapshot not committed yet, unless `wait`
+        (an apply: the counts would be lost with the table it replaces).
         """
         # Serialized: the GET endpoint and an apply would otherwise both read the
         # same baseline and add the same delta twice
         async with resource_lock("firewall:counters"):
-            await self._snapshot_counters(session, zero_baseline)
+            if await lock_counters(session, wait):
+                await self._snapshot_counters(session, zero_baseline)
 
     async def rebaseline_counters(self, session: AsyncSession) -> None:
         """The kernel counters were just zeroed (nftables table replaced):

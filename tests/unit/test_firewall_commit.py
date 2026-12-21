@@ -233,3 +233,31 @@ def test_guard_allows_while_still_pending(monkeypatch):
     monkeypatch.setattr(commit, "_awaiting", True)
     monkeypatch.setattr(commit, "madmind_status", status)
     asyncio.run(commit.guard())
+
+
+class LockSession:
+    """Answers the advisory lock statements; `taken`: another transaction has it."""
+
+    def __init__(self, taken):
+        self.taken, self.sql = taken, []
+
+    async def execute(self, statement, _params=None):
+        self.sql.append(str(statement))
+        return type("R", (), {"scalar": lambda _s: not self.taken})()
+
+
+def test_one_counters_snapshot_at_a_time(monkeypatch):
+    """The rows a snapshot adds are not visible before its commit: another one
+    is skipped meanwhile, only an apply waits."""
+    from core.firewall.orchestrator import firewall_orchestrator as orchestrator
+    done = []
+
+    async def snapshot(session, _zero):
+        done.append(session)
+    monkeypatch.setattr(orchestrator, "_snapshot_counters", snapshot)
+    busy, free = LockSession(True), LockSession(False)
+    asyncio.run(orchestrator.snapshot_counters(busy))
+    assert done == [] and "pg_try_advisory_xact_lock" in busy.sql[0]
+    asyncio.run(orchestrator.snapshot_counters(free))
+    asyncio.run(orchestrator.snapshot_counters(busy, wait=True))
+    assert done == [free, busy] and "pg_advisory_xact_lock" in busy.sql[-1]
