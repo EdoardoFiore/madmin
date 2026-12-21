@@ -68,7 +68,7 @@ def test_support_ssh(tmp_path):
     sh("mkdir", "-p", "/run/sshd")
 
     def arm():
-        # Setting/forgetting the SSH trust anchor needs a one-time, root-owned
+        # Setting the SSH trust anchor needs a one-time, root-owned
         # authorization (audit lead 1); the root manager CLI drops it, here the
         # test does (it runs as root). madmind consumes it on the next call.
         sh("sh", "-c", "mkdir -p /opt/madmin/state && printf ok > /opt/madmin/state/ssh_authz "
@@ -96,7 +96,7 @@ def test_support_ssh(tmp_path):
         kept = sh("cat", "/etc/ssh/madmin_manager_ca.pub").stdout.strip()
         assert kept == pub or bad.get("error") is None, (bad, kept)
     finally:
-        arm()
+        # without the authorization: it only takes trust away
         task("ssh_forget")
     for f in ("/etc/ssh/madmin_manager_ca.pub", "/etc/ssh/madmin_principals",
               "/etc/ssh/sshd_config.d/20-madmin-manager.conf"):

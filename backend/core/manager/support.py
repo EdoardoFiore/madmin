@@ -316,6 +316,10 @@ async def sweep_once() -> None:
 
 
 async def sweeper() -> None:
+    try:
+        await drop_stale_trust()
+    except Exception:
+        logger.exception("Manager: sshd setup not checked")
     while True:
         try:
             await sweep_once()
@@ -335,7 +339,30 @@ async def cleanup_all() -> None:
         logger.warning("Manager support accounts not removed: %s", e)
     try:
         await _revoke_grant()
-        await sshd.remove_all()
     except RuntimeError as e:
         # an open grant still ends at its expiry-time, checked by sshd
+        logger.error("Manager: SSH grant not revoked: %s", e)
+    try:
+        await sshd.remove_all()
+    except RuntimeError as e:
+        logger.error("Manager: sshd setup not removed, tried again when MADMIN restarts: %s", e)
+
+
+async def drop_stale_trust() -> None:
+    """At startup: sshd must not trust the CA of a manager this instance left
+    or was revoked by. Left there by 2.56.0-2.56.3, which could not remove it
+    from the panel, or by a removal that failed."""
+    if not await asyncio.to_thread(sshd.installed):
+        return
+    try:
+        identity = await asyncio.to_thread(ident.load_identity)
+    except ident.ManagerIdentityError as e:
+        logger.warning("Manager: identity not readable, sshd setup left as it is: %s", e)
+        return
+    if identity is not None and not identity.revoked:
+        return
+    try:
+        await sshd.remove_all()
+        logger.info("Manager: SSH CA of a manager no longer in use removed from sshd")
+    except RuntimeError as e:
         logger.error("Manager: sshd setup not removed: %s", e)

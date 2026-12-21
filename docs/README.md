@@ -8,7 +8,7 @@
 
 - [Recupero e diagnosi](recupero-diagnosi.md): accesso perso, aggiornamento fallito, servizio che non parte, dove guardare.
 - [Riaprire SSH via API](accesso-ssh-api.md): dopo l'installazione, per script.
-- [Assistenza SSH del manager](assistenza-ssh-manager.md): installare, verificare e togliere la CA SSH.
+- [Assistenza SSH del manager](assistenza-ssh-manager.md): installare e verificare la CA SSH.
 - [VPN: note operative](vpn-note-operative.md): comportamenti di IPsec, WireGuard e OpenVPN da conoscere.
 - [VPN con LAN remote sovrapposte](vpn-lan-sovrapposte.md): quale VPN porta il traffico e come rimediare.
 

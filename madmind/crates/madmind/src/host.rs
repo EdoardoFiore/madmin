@@ -38,7 +38,7 @@ const BUSY: &str = "busy: ";
 const MAX_RELEASE: u64 = 2 << 30;
 /// Upper bound on an SSH support grant's lifetime (audit lead 1).
 const MAX_GRANT_SECS: i64 = 24 * 3600;
-/// Root-only one-time authorization for ssh_trust/ssh_forget, and how long it
+/// Root-only one-time authorization for ssh_trust, and how long it
 /// stays valid after the root CLI drops it (audit lead 1).
 const SSH_AUTHZ: &str = "opt/madmin/state/ssh_authz";
 const SSH_AUTHZ_MAX_AGE: u64 = 600;
@@ -439,7 +439,9 @@ impl Host {
                 if !files.iter().any(|f| self.path(f).exists()) {
                     return Ok(reply);
                 }
-                self.consume_ssh_authz()?;
+                // No authorization here: it only takes trust away, and an
+                // instance that leaves its manager from the panel (or is
+                // revoked by it) must not keep trusting the manager's CA.
                 for f in files {
                     sysutil::remove(&self.path(f));
                 }
@@ -565,7 +567,7 @@ impl Host {
     fn consume_ssh_authz(&self) -> Result<(), String> {
         use std::os::unix::fs::MetadataExt as _;
         let path = self.path(SSH_AUTHZ);
-        let deny = "ssh trust change not authorized: run `python -m core.manager enroll` as root";
+        let deny = "ssh trust change not authorized: run `python -m core.manager ssh-refresh` as root";
         let meta = std::fs::symlink_metadata(&path).map_err(|_| deny.to_string())?;
         // Owned by the same uid as its parent directory (root in production),
         // 0600, and a regular file. /opt/madmin/state is root's and the backend
@@ -822,7 +824,7 @@ mod tests {
         let h = machine(d);
         let now =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|x| x.as_secs() as i64).unwrap_or(0);
-        // the root-only authorization madmind requires for ssh_trust/ssh_forget
+        // the root-only authorization madmind requires for ssh_trust
         // (audit lead 1); in the test it is owned by the current user, which is
         // madmind's euid here (root in production).
         let arm = || {
@@ -856,8 +858,9 @@ mod tests {
         let principal = must(std::fs::read_to_string(d.join(SSH_PRINCIPALS).join("root")));
         assert!(principal.contains("from=\"127.0.0.1\" madmin-support-0f8f"), "{principal}");
         assert!(must(h.perform(&HostTask::SshRevoke {})).changed && !must(h.perform(&HostTask::SshRevoke {})).changed);
-        arm();
+        // taking the trust away needs no authorization, giving it back does
         assert!(must(h.perform(&HostTask::SshForget {})).changed && !must(h.perform(&HostTask::SshForget {})).changed);
+        assert!(h.perform(&trust("AAAA")).is_err_and(|e| e.contains("not authorized")));
         for f in [SSH_DROPIN, SSH_CA, SSH_PRINCIPALS] {
             assert!(!d.join(f).exists(), "{f}");
         }

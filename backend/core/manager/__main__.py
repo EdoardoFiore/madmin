@@ -9,6 +9,7 @@ Manager agent CLI (root only, run from the backend directory with the venv):
                                 --keep-repo: keep the manager as the release repository
                                 (security updates); refused with active licenses unless --force
     python -m core.manager repo-forget                   drop the release repository (kept by unenroll --keep-repo, or custom)
+    python -m core.manager ssh-refresh                   make sshd trust the manager's SSH CA (after register, or if enroll could not)
     python -m core.manager backups                       this instance's backups on the manager
     python -m core.manager restore (--latest | --id ID) [--yes]   restore one, then MADMIN restarts
 
@@ -32,7 +33,7 @@ SSH_AUTHZ = "/opt/madmin/state/ssh_authz"
 
 def _arm_ssh_authz() -> None:
     """Create the root-only one-time authorization madmind checks before it
-    accepts ssh_trust/ssh_forget. Root-owned 0600 in a directory the backend
+    accepts ssh_trust. Root-owned 0600 in a directory the backend
     cannot write; madmind verifies owner/mode/freshness and consumes it."""
     try:
         os.makedirs(os.path.dirname(SSH_AUTHZ), mode=0o755, exist_ok=True)
@@ -179,17 +180,27 @@ async def _repo_forget(args) -> int:
 async def _ssh_refresh(args) -> int:
     """Re-pin the manager's SSH CA in sshd (audit lead 1): for an instance
     enrolled via register/approve, or enrolled before this change. Uses the
-    root authorization armed above."""
-    from . import identity as ident
-    from .enroll import pin_ssh_ca
-    if not ident.load_identity():
+    root authorization armed above. The CA is the one received at enrollment:
+    the manager only makes a new one with its whole PKI, which needs a new
+    enrollment anyway."""
+    from . import identity as ident, sshd
+    try:
+        identity = ident.load_identity()
+    except ident.ManagerIdentityError as e:
+        print(f"ERRORE: {e}", file=sys.stderr)
+        return 1
+    if identity is None or identity.revoked:
         print("ERRORE: istanza non iscritta a un manager", file=sys.stderr)
         return 1
     if not ident.read_file("ssh_ca.pub"):
         print("ERRORE: CA SSH del manager assente", file=sys.stderr)
         return 1
-    await pin_ssh_ca()
-    print("CA SSH del manager ri-pinnata in sshd")
+    try:
+        await sshd.ensure_configured()
+    except RuntimeError as e:
+        print(f"ERRORE: CA SSH del manager non installata: {e}", file=sys.stderr)
+        return 1
+    print("CA SSH del manager installata in sshd")
     return 0
 
 
@@ -273,11 +284,11 @@ def main() -> None:
                 args.token = f.read().strip()
         except OSError as e:
             sys.exit(f"Token non leggibile: {e}")
-    # Setting/forgetting the SSH trust anchor is a root action: drop a one-time,
-    # root-only authorization that madmind requires for ssh_trust/ssh_forget, so
+    # Setting the SSH trust anchor is a root action: drop a one-time,
+    # root-only authorization that madmind requires for ssh_trust, so
     # the running backend (uid madmin) cannot make sshd trust a CA of its own
     # choosing (audit lead 1). Written while still root, consumed within minutes.
-    if args.cmd in ("enroll", "unenroll", "ssh-refresh"):
+    if args.cmd in ("enroll", "ssh-refresh"):
         _arm_ssh_authz()
     _become_madmin()
 

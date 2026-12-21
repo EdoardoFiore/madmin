@@ -5,6 +5,7 @@ import hashlib
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -211,6 +212,67 @@ def test_support_ssh(mock, monkeypatch, tmp_path):
     refuse(monkeypatch, mock, "unavailable")
     with pytest.raises(RuntimeError):
         asyncio.run(sshd.revoke())
+
+
+def _no_support_users(monkeypatch):
+    async def none(*a, **k):
+        return []
+    monkeypatch.setattr(support, "_delete_support_users", none)
+
+
+def test_leaving_removes_the_ssh_ca(mock, monkeypatch):
+    """Unenroll, disconnect, revocation: the CA goes even if the grant could
+    not be revoked."""
+    _no_support_users(monkeypatch)
+    asyncio.run(support.cleanup_all())
+    assert [t["action"] for t in mock.host_tasks] == ["ssh_revoke", "ssh_forget"]
+    mock.host_tasks.clear()
+
+    async def no_revoke():
+        raise RuntimeError("no")
+    monkeypatch.setattr(sshd, "revoke", no_revoke)
+    asyncio.run(support.cleanup_all())
+    assert [t["action"] for t in mock.host_tasks] == ["ssh_forget"]
+
+
+def test_stale_ssh_ca_removed_at_startup(mock, monkeypatch, tmp_path):
+    dropin = tmp_path / "20-madmin-manager.conf"
+    monkeypatch.setattr(sshd, "DROPIN", str(dropin))
+    who = {"identity": None}
+
+    def load():
+        if isinstance(who["identity"], Exception):
+            raise who["identity"]
+        return who["identity"]
+    monkeypatch.setattr(identity, "load_identity", load)
+    asyncio.run(support.drop_stale_trust())
+    assert mock.host_tasks == []                          # nothing in sshd
+    dropin.write_text("x")
+    for keep in (SimpleNamespace(revoked=False), identity.ManagerIdentityError("unreadable")):
+        who["identity"] = keep
+        asyncio.run(support.drop_stale_trust())
+        assert mock.host_tasks == []
+    for gone in (None, SimpleNamespace(revoked=True)):
+        who["identity"] = gone
+        asyncio.run(support.drop_stale_trust())
+        assert mock.host_tasks.pop() == {"action": "ssh_forget"}
+
+
+def test_ssh_refresh_says_when_it_failed(mock, monkeypatch, capsys):
+    from core.manager import __main__ as cli
+    who = {"identity": SimpleNamespace(revoked=False)}
+    monkeypatch.setattr(identity, "load_identity", lambda: who["identity"])
+    assert asyncio.run(cli._ssh_refresh(None)) == 1       # no CA received
+    identity.write_private("ssh_ca.pub", b"ssh-ed25519 AAAA manager\n")
+    capsys.readouterr()
+    assert asyncio.run(cli._ssh_refresh(None)) == 0
+    assert mock.host_tasks[-1]["action"] == "ssh_trust" and "installata" in capsys.readouterr().out
+    refuse(monkeypatch, mock, "failed")
+    assert asyncio.run(cli._ssh_refresh(None)) == 1
+    out = capsys.readouterr()
+    assert out.out == "" and out.err.startswith("ERRORE")
+    who["identity"] = SimpleNamespace(revoked=True)
+    assert asyncio.run(cli._ssh_refresh(None)) == 1
 
 
 def test_core_runs_no_privileged_command():

@@ -269,7 +269,7 @@ class ManagerAgent:
         await self._drop_client()
         # Support access opened by the manager goes now, not at its expiry:
         # hidden accounts, SSH grant and the sshd CA/drop-in (a new
-        # enrollment installs them again at the next grant)
+        # enrollment pins the CA again)
         try:
             from .support import cleanup_all
             await cleanup_all()

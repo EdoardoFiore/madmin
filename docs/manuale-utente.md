@@ -916,7 +916,7 @@ Se l'istanza è collegata a un MADMIN Manager, in **Impostazioni** (solo superus
 - **Mantieni gli aggiornamenti di sicurezza**: l'istanza lascia il manager, che resta solo il repository da cui scaricare le release. Il manager non riceve più nulla dall'istanza. Dalla scheda si può poi **Rimuovere il repository**.
 - **Isola completamente**: nessun legame con il manager (istanza indipendente); gli aggiornamenti si installano a mano.
 
-Scollegando dal pannello, la CA SSH del manager resta installata finché non la toglie root: vedi [Assistenza SSH del manager](assistenza-ssh-manager.md).
+In entrambi i casi l'assistenza si chiude e la CA SSH del manager viene tolta: vedi [Assistenza SSH del manager](assistenza-ssh-manager.md).
 
 Con licenze attive dal manager lo scollegamento è rifiutato: i moduli con licenza non si caricherebbero più; vanno revocate prima dal manager. Dalla shell di root: `python -m core.manager unenroll [--keep-repo] [--force]`, `python -m core.manager repo-forget`. Se una licenza non viene rinnovata dal manager, un avviso compare 7 giorni prima della scadenza.
 

@@ -18,6 +18,7 @@ AuthorizedPrincipalsFile applies to certificate logins only: password and
 authorized_keys logins are not affected.
 """
 import logging
+import os
 from datetime import datetime
 
 from core.madmind import host
@@ -28,6 +29,7 @@ from . import identity as ident
 logger = logging.getLogger(__name__)
 
 SUPPORT_USER = "root"
+DROPIN = "/etc/ssh/sshd_config.d/20-madmin-manager.conf"
 
 
 def principal(instance_id: str) -> str:
@@ -66,6 +68,12 @@ async def revoke() -> None:
     await _task("ssh_revoke")
 
 
+def installed() -> bool:
+    """sshd trusts the manager's CA (the drop-in madmind writes is there)."""
+    return os.path.exists(DROPIN)
+
+
 async def remove_all() -> None:
-    """Undo everything (unenroll)."""
+    """Undo everything (unenroll, revocation). Unlike ssh_trust it needs no
+    root authorization: it only takes trust away."""
     await _task("ssh_forget")

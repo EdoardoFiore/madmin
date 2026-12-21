@@ -4,7 +4,7 @@ Gli operatori del MADMIN Manager entrano via SSH con un certificato firmato dall
 Perché funzioni, `sshd` dell'istanza deve fidarsi di quella CA **e** deve esserci un accesso aperto,
 con il consenso del cliente, per 24 ore al massimo.
 
-Dalla 2.56.0 solo root può installare o togliere la CA. Il pannello non può farlo: un backend
+Dalla 2.56.0 solo root può installare la CA. Il pannello non può farlo: un backend
 compromesso non può quindi far accettare a `sshd` una CA scelta da altri. Di conseguenza in alcuni casi
 serve un comando da root.
 
@@ -15,8 +15,8 @@ serve un comando da root.
 | Registrazione con token (`enroll`, `--manager-token-file`) | Niente: la CA viene installata subito |
 | Registrazione con richiesta e approvazione (`register`, `--manager-url`) | `ssh-refresh`, dopo l'approvazione |
 | La CA non è stata installata durante la registrazione | `ssh-refresh` |
-| Il manager ha cambiato la CA SSH | Nuova registrazione, vedi [sotto](#il-manager-ha-cambiato-la-ca) |
-| Istanza scollegata dal pannello | [Togliere la CA](#togliere-la-ca-dopo-lo-scollegamento) |
+| PKI del manager rigenerata | Nuova registrazione, vedi [sotto](#pki-del-manager-rigenerata) |
+| Istanza scollegata o revocata | Niente: la CA viene tolta, vedi [sotto](#dopo-lo-scollegamento) |
 
 I comandi si eseguono così:
 
@@ -25,8 +25,8 @@ cd /opt/madmin/current/backend
 sudo ../venv/bin/python -m core.manager ssh-refresh
 ```
 
-> `ssh-refresh` scrive "CA SSH del manager ri-pinnata in sshd" anche quando non è riuscito: in quel caso
-> prima compare la riga `WARNING CA SSH del manager non pinnata in sshd`. Controllare sempre.
+Se non riesce, `ssh-refresh` stampa `ERRORE: CA SSH del manager non installata` con il motivo ed esce con
+codice 1. Prima della 2.56.4 scriveva sempre di essere riuscito: lì conviene [verificare](#verificare).
 
 ## Verificare
 
@@ -40,33 +40,22 @@ cat /etc/ssh/madmin_principals/root                    # esiste solo con un acce
 Se manca la CA, l'apertura dell'accesso dal manager fallisce con
 `OpenSSH does not trust the manager's CA yet`.
 
-## Il manager ha cambiato la CA
+## PKI del manager rigenerata
 
-`ssh-refresh` reinstalla la CA salvata al momento della registrazione, non ne scarica una nuova. Per
-riceverla bisogna registrare di nuovo l'istanza, con un token creato sul manager:
+La CA SSH del manager non si ruota da sola (`rotate-ca` riguarda la CA degli agent): cambia solo se la
+PKI del manager viene rigenerata da capo, e in quel caso tutte le istanze vanno registrate di nuovo.
+`ssh-refresh` non basta, perché reinstalla la CA ricevuta alla registrazione. Con un token creato sul
+manager:
 
 ```bash
 sudo ../venv/bin/python -m core.manager enroll --token-file <file> --force
 ```
 
-## Togliere la CA dopo lo scollegamento
+## Dopo lo scollegamento
 
-Scollegando l'istanza **dal pannello**, l'accesso aperto viene chiuso ma la CA resta tra quelle
-accettate da `sshd`, perché il pannello non può toglierla. Lo stesso vale se è il manager a revocare
-l'istanza. Senza un accesso aperto la CA da sola non fa entrare nessuno, ma conviene toglierla:
+Quando l'istanza lascia il manager (dal pannello o con `unenroll`) o viene revocata, l'accesso aperto
+si chiude e la CA viene tolta da `sshd`. Se la rimozione non riesce, il motivo è nel log di MADMIN
+(`journalctl -u madmin | grep -i sshd`) e MADMIN riprova al riavvio successivo.
 
-```bash
-cd /opt/madmin/current/backend
-sudo ../venv/bin/python -m core.manager unenroll --no-notify
-```
-
-> Il comando toglie anche il repository delle release. Se allo scollegamento si è scelto di
-> **mantenere gli aggiornamenti di sicurezza**, togliere invece i file a mano:
->
-> ```bash
-> sudo rm -rf /etc/ssh/madmin_manager_ca.pub /etc/ssh/madmin_principals \
->             /etc/ssh/sshd_config.d/20-madmin-manager.conf
-> sudo sshd -t && sudo systemctl try-reload-or-restart ssh.service
-> ```
-
-Scollegando l'istanza da root con `unenroll` la CA viene tolta subito.
+Dalla 2.56.0 alla 2.56.3 lo scollegamento dal pannello e la revoca **non** toglievano la CA. Non serve
+fare nulla: dopo l'aggiornamento MADMIN la toglie al primo avvio.
