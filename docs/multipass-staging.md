@@ -6,7 +6,7 @@ This procedure creates a disposable local staging guest for MADMIN 2. It is not 
 
 - Use only synthetic configuration and disposable credentials. Never copy production credentials, private keys, database dumps or customer data into the VM.
 - Do not use bridged networking. Multipass networking may still allow outbound connections; verify routes and avoid production endpoints.
-- The installer changes system services and applies a fail-closed firewall. After installation, the default policy exposes the HTTPS dashboard on port 7443 but may block SSH; do not rely on `multipass exec` for post-install recovery.
+- The installer changes system services and applies a fail-closed firewall. After installation only the HTTPS dashboard on port 7443 is reachable: SSH moves from port 22 to 22123 and new connections to it are refused. `multipass exec`, `shell` and `transfer` use SSH on port 22, so they stop working; prepare [your own SSH access](#keep-ssh-access) before installing.
 - Deleting a Multipass instance with `delete --purge` irreversibly removes its disk and snapshots. Confirm the exact instance name and preserve anything needed before doing so.
 - MADMIN 2 cannot update a MADMIN 1.x/Ubuntu 24.04 installation in place. For a migration, create a clean 26.04 guest, install MADMIN 2, restore a sanitized supported archive and re-enroll it.
 
@@ -69,13 +69,32 @@ Optionally create a pre-install snapshot after cloud-init has completed. This Mu
 
 Never restore a snapshot automatically; restoring is destructive.
 
+## Keep SSH access
+
+Before installing, add your own public key to the guest's `ubuntu` user (adjust the key's path):
+
+```powershell
+& $MP transfer "$env:USERPROFILE\.ssh\id_ed25519.pub" "madmin-stage:/tmp/stage.pub"
+& $MP exec madmin-stage -- bash -c "tr -d '\r' < /tmp/stage.pub >> ~/.ssh/authorized_keys"
+ssh ubuntu@<VM-IP> true
+```
+
+After installing, open TCP port 22123 from your address in the dashboard (*Firewall*, INPUT) and confirm the change, or do it [through the API](accesso-ssh-api.md). Then:
+
+```powershell
+ssh -p 22123 ubuntu@<VM-IP>
+```
+
+A firewall rule for port 22 does not bring `multipass exec` back: nothing listens there any more.
+
 ## Install a specific source revision
 
 Use a committed revision and record its full SHA. `git archive` excludes uncommitted and untracked changes; inspect the source for secrets first. Do not use this path as a substitute for a signed release where release-signing is required.
 
 ```powershell
 git status --short
-$Commit = (git rev-parse --verify "origin/feat/madmin-2^{commit}").Trim()
+git fetch origin --tags      # origin: the GitHub repository; use your remote's name if different
+$Commit = (git rev-parse --verify "origin/feat/madmin-2^{commit}").Trim()   # or a tag, e.g. "v2.56.2^{commit}"
 $Archive = Join-Path $env:TEMP "madmin-$Commit.tar"
 git -c core.autocrlf=false archive --format=tar --output=$Archive $Commit
 & $MP transfer $Archive "madmin-stage:/tmp/madmin.tar"
@@ -97,7 +116,7 @@ unset MADMIN_ADMIN_PASSWORD
 
 ## Verify the service
 
-Before installation completes, `multipass exec` can check the local systemd units and Unix-socket health endpoint. After installation, use the HTTPS dashboard endpoint instead: the default firewall exposes port 7443 and can block the SSH connection used by `multipass exec`.
+Use the HTTPS dashboard endpoint: after installation `multipass exec` no longer works.
 
 ```powershell
 & $MP list
@@ -105,12 +124,13 @@ curl.exe -k --fail --silent --show-error https://<VM-IP>:7443/api/health
 curl.exe -k --fail --silent --show-error https://<VM-IP>:7443/
 ```
 
-The health endpoint should return HTTP 200 with `status: healthy` and `database: connected`; the dashboard should return HTTP 200. For DNS-enabled tests, run `sudo named-checkconf -z` before the firewall blocks SSH, or configure a deliberate management access rule before applying the default policy. Record actual outputs, tested commit, Ubuntu image/hash and Multipass version. These checks cover the local guest only, not provider networking or production behavior.
+The health endpoint should return HTTP 200 with `status: healthy` and `database: connected`; the dashboard should return HTTP 200. Checks inside the guest, such as `sudo named-checkconf -z` for DNS, need the [SSH access](#keep-ssh-access) on port 22123. Record actual outputs, tested commit, Ubuntu image/hash and Multipass version. These checks cover the local guest only, not provider networking or production behavior.
 
 ## References
 
-- MADMIN 2 OS and migration boundary: `docs/madmin2/architettura.md`.
-- Release signing and installation: `docs/RELEASING.md`.
-- Test coverage and VM-only reboot smoke test: `tests/README.md`.
+- MADMIN 2 OS and migration boundary: [madmin2/architettura.md](madmin2/architettura.md).
+- Release signing and installation: [RELEASING.md](RELEASING.md).
+- Test coverage: [tests/README.md](../tests/README.md).
+- Checks by hand on the VM (in Italian): [reboot](test-riavvio.md), [update](test-aggiornamento.md), [VPN between two machines](test-vpn-due-vm.md).
 - Multipass launch: https://documentation.ubuntu.com/multipass/latest/reference/command-line-interface/launch/
 - Multipass snapshots: https://documentation.ubuntu.com/multipass/latest/reference/command-line-interface/snapshot/

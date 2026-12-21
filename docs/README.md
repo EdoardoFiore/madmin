@@ -15,7 +15,8 @@
 ## Prove a mano su VM di test
 
 I test automatici girano in GitHub Actions ([tests/README.md](../tests/README.md)). Queste procedure
-coprono quello che lì non si può provare.
+coprono quello che lì non si può provare. Per creare una VM di test su Windows:
+[VM con Multipass](multipass-staging.md) (in inglese).
 
 | Procedura | Quando ripeterla |
 |---|---|

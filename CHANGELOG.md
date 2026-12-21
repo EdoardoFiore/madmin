@@ -15,6 +15,7 @@ Documentation and cleanup; no change in behaviour.
 ### Added
 
 - `docs/recupero-diagnosi.md`, `docs/assistenza-ssh-manager.md`, `docs/test-riavvio.md`, `docs/test-aggiornamento.md`: procedures that came out of the tests; `docs/README.md` is the index.
+- `docs/multipass-staging.md` and `tests/multipass/cloud-init.yaml`: a disposable test VM with Multipass on Windows (#13, by Nicola Bombaci), with SSH access after the installation.
 
 ### Changed
 
