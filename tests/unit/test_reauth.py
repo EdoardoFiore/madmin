@@ -1,6 +1,7 @@
 """Confirmation of a sensitive action (reboot, manager consent, mode, restore):
 password, and the 2FA code when the user has 2FA (2.42.0)."""
 import asyncio
+import time
 import uuid
 from types import SimpleNamespace
 
@@ -56,6 +57,15 @@ def run(u, password, otp=None):
     return asyncio.run(reauth.require_reauth(FakeSession(u), None, u, reauth.Reauth(password=password, otp=otp)))
 
 
+def fresh_code(secret):
+    """A code with at least 5 s left: the check comes after a bcrypt hash, and
+    a code of the step before is refused (valid_window=0)."""
+    left = 30 - time.time() % 30
+    if left < 5:
+        time.sleep(left + 0.1)
+    return pyotp.TOTP(secret).now()
+
+
 def test_password(quiet):
     u = user()
     run(u, "correct horse battery")
@@ -70,7 +80,7 @@ def test_2fa_code_required_and_not_replayed():
     u = user(secret)
     with pytest.raises(HTTPException):
         run(u, "correct horse battery")                  # no code
-    code = pyotp.TOTP(secret).now()
+    code = fresh_code(secret)
     run(u, "correct horse battery", code)
     with pytest.raises(HTTPException):
         run(u, "correct horse battery", code)            # the same code again
