@@ -4,8 +4,9 @@ L'installer sposta SSH sulla porta 22123. Il firewall di default accetta in
 ingresso solo la porta del pannello (7443). La sessione da cui si installa
 resta aperta, ma le nuove connessioni SSH vengono rifiutate finché non si
 aggiunge una regola. Dal pannello: *Firewall → Advanced → Filter → INPUT*,
-`ACCEPT tcp 22123`, sopra il `DROP` finale (vedi README, "SSH port"). Questa
-pagina spiega come farlo per script, per le installazioni automatiche.
+`ACCEPT tcp 22123`, sopra eventuali regole `DROP` (il blocco di tutto il resto
+è implicito, in fondo). Questa pagina spiega come farlo per script, per le
+installazioni automatiche.
 
 ## Regole del firewall da rispettare
 
@@ -13,6 +14,9 @@ pagina spiega come farlo per script, per le installazioni automatiche.
   con un campo `source` semplice viene rifiutata (422).
 - Ogni modifica applicata va **confermata entro 120 s** (commit-confirm).
   Senza conferma il firewall torna alla configurazione precedente.
+- L'account deve entrare con la sola password: con la 2FA attiva o un cambio
+  password in sospeso il login restituisce un token temporaneo, che qui non
+  basta.
 - Conviene eseguire tutto **dalla macchina stessa**, su
   `https://127.0.0.1:7443`: il loopback è sempre accettato, anche se la
   sessione dell'installer cade.
@@ -53,7 +57,7 @@ Cancellarlo alla fine.
 ## Verifica
 
 - Da un host della rete di gestione: `ssh -p 22123 <utente>@<server>`.
-- Dal pannello, in *Firewall → INPUT*, le due regole devono stare sopra il
-  `DROP`.
+- Dal pannello, in *Firewall → Advanced → Filter → INPUT*, le due regole devono
+  stare sopra eventuali regole `DROP`.
 - Su una VM cloud la porta 22123 va aperta anche nel security group del
   provider.

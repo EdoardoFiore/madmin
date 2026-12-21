@@ -115,8 +115,8 @@ La tabella mostra tutti gli utenti del sistema con stato, data di creazione e pe
 | `smtp.view` | Visualizzare la configurazione SMTP |
 | `smtp.manage` | Modificare la configurazione SMTP e inviare email di test |
 | `backup.view` | Visualizzare impostazioni, storico e archivi di backup |
-| `backup.manage` | Configurare i backup, esportare, scaricare ed eliminare archivi |
-| `backup.restore` | Importare/ripristinare un archivio (contiene utenti e hash delle password: equivale ad accesso da superuser) |
+| `backup.manage` | Pianificare ed eseguire i backup, eliminare archivi |
+| `backup.restore` | Ripristinare e scaricare archivi, impostare server remoto e passphrase (un archivio contiene utenti, hash delle password e chiavi VPN: equivale ad accesso da superuser) |
 | `cron.view` | Visualizzare le attività pianificate (modificarle è riservato ai superuser) |
 | `services.manage` | Avviare/fermare/riavviare i servizi |
 | `modules.view` | Visualizzare i moduli installati |
@@ -242,21 +242,12 @@ Effetti da sapere:
 
 Mostra tutte le regole per **tabella** e **catena**:
 
-| Tabella | Catene | Utilizzo tipico |
-|---------|--------|-----------------|
-| **Filter** | INPUT, OUTPUT, FORWARD | Consentire o bloccare il traffico |
-| **NAT** | PREROUTING, POSTROUTING, OUTPUT | Port forwarding, SNAT, Masquerade, Redirect |
-| **Mangle** | PREROUTING, INPUT, FORWARD, OUTPUT, POSTROUTING | Modifica avanzata dei pacchetti |
-| **Raw** | PREROUTING, OUTPUT | Escludere traffico dal connection tracking |
+| Tabella | Catene | Azioni | Utilizzo tipico |
+|---------|--------|--------|-----------------|
+| **Filter** | INPUT, FORWARD | ACCEPT, DROP, REJECT, LOG, RETURN | Consentire o bloccare il traffico |
+| **NAT** | PREROUTING, POSTROUTING | DNAT, SNAT, MASQUERADE, REDIRECT, ACCEPT, RETURN | Port forwarding, SNAT, Masquerade, Redirect |
 
 Oltre ai campi della vista Standard, l'editor offre: stato della connessione, rate limit, log (prefisso e livello), tipo di REJECT, To Ports (REDIRECT/MASQUERADE), SNAT verso un indirizzo o un IP Pool.
-
-| Tabella | Azioni |
-|---------|--------|
-| Filter | ACCEPT, DROP, REJECT, LOG, RETURN |
-| NAT | DNAT, SNAT, MASQUERADE, REDIRECT, ACCEPT, RETURN |
-| Mangle | MARK, TOS, TTL, ACCEPT, RETURN |
-| Raw | NOTRACK, ACCEPT, RETURN |
 
 - La catena **FORWARD** è raggruppata per coppia di interfacce come nella vista Standard.
 - Le regole automatiche (port forward, NAT delle regole, hairpin) compaiono con il lucchetto e il badge *Auto*.
@@ -346,11 +337,11 @@ Mostra tutte le interfacce fisiche del sistema con le loro statistiche in tempo 
 - **MTU**
 - **Traffico**: byte e pacchetti inviati/ricevuti, contatori di errori
 
-### Interfaccia WAN (eth0)
+### Interfaccia WAN
 
-L'interfaccia WAN è in **sola lettura** — non può essere configurata dal portale. Eventuali IP secondari aggiunti dal sistema di autodeploy vengono visualizzati nella sezione "IP sec." della scheda.
+La WAN è l'interfaccia della rotta di default, qualunque sia il suo nome. È in **sola lettura** se MADMIN è stato installato con la protezione della WAN (`--protect-wan`), che non si può togliere dal portale. Sono in sola lettura anche le interfacce della LAN gestita dall'esterno (`--provision-lan`).
 
-### Configurare un'Interfaccia (interfacce non-WAN)
+### Configurare un'Interfaccia
 
 1. Premere l'icona ingranaggio sulla scheda dell'interfaccia.
 2. Scegliere tra:
@@ -375,7 +366,7 @@ I moduli sono componenti opzionali che estendono le funzionalità di MADMIN. Van
 3. Premere **Attiva** per abilitare un modulo — il sistema installerà le dipendenze necessarie e inizializzerà il database.
 4. Premere **Disattiva** per disabilitare un modulo e rimuovere i suoi dati.
 
-> La disattivazione è **irreversibile** per i dati: le configurazioni del modulo vengono eliminate.
+> La disattivazione elimina i dati e le configurazioni del modulo. Prima MADMIN esporta un backup della configurazione; se l'esportazione fallisce, il modulo resta attivo.
 
 ---
 
@@ -787,14 +778,16 @@ Il tab **Log** (permesso `reverseproxy.logs`) mostra i log di accesso e di error
 
 ## 7. Crontab (Attività Pianificate)
 
-Permette di pianificare l'esecuzione automatica di comandi di sistema a intervalli regolari.
+Permette di pianificare l'esecuzione automatica di script a intervalli regolari. Gli script girano come root: solo un superuser può creare o modificare un'attività, `cron.view` permette di vederle.
+
+Si possono pianificare solo gli script già presenti in `/opt/madmin/cron-scripts`. Si aggiungono via SSH, non dal portale: devono essere eseguibili, di proprietà di root e modificabili solo da root.
 
 ### Aggiungere un'Attività
 
-1. Premere **Nuova Attività**.
+1. Premere **Nuovo Job**.
 2. Definire la **pianificazione** con una delle due modalità:
    - **Preset**: selezionare dall'elenco (ogni minuto, ogni ora, ogni giorno a mezzanotte, settimanale, mensile, ecc.)
-   - **Manuale**: compilare i 5 campi cron:
+   - **Personalizzato**: compilare i 5 campi cron:
      ```
      Minuto  Ora  Giorno  Mese  GiornoSettimana
      *       *    *       *     *
@@ -803,9 +796,8 @@ Permette di pianificare l'esecuzione automatica di comandi di sistema a interval
      - `0 2 * * *` → ogni giorno alle 02:00
      - `*/15 * * * *` → ogni 15 minuti
      - `0 0 1 * *` → il primo di ogni mese a mezzanotte
-3. Inserire il **Comando** da eseguire (percorso assoluto consigliato, es. `/usr/bin/script.sh`).
-4. Abilitare o disabilitare l'attività con il toggle.
-5. Premere **Salva**.
+3. Scegliere lo **Script** (l'icona a occhio ne mostra il contenuto) e, se servono, gli **Argomenti** separati da spazio.
+4. Salvare. L'attività si abilita e si disabilita dall'elenco.
 
 La pianificazione viene mostrata in forma leggibile (es. "Ogni giorno alle 02:00") nell'elenco.
 
@@ -869,7 +861,7 @@ Configurazioni globali del portale. Alcune richiedono il permesso `settings.mana
 ### Backup
 
 - **Esporta backup**: scarica un archivio con la configurazione del sistema (utenti, firewall, impostazioni, dati e file dei moduli)
-- **Importa backup**: ripristina una configurazione da un archivio precedente, con anteprima di cosa verrà importato. È anche il modo per aggiornare MADMIN: esportare la configurazione, installare la nuova versione e importarla
+- **Importa backup**: ripristina una configurazione da un archivio precedente, con anteprima di cosa verrà importato. Serve anche per passare da MADMIN 1.x a MADMIN 2 (nuova macchina, poi importazione). Per gli aggiornamenti successivi vedi [Aggiornamenti](#manager-assistenza-e-backup). Se è impostata una passphrase, un archivio non cifrato viene rifiutato
 - **Backup pianificati**: backup automatici giornalieri o settimanali, conservati in locale e caricati su un server remoto **SFTP** o **FTPS**, con retention in giorni
 - **Passphrase di cifratura archivi**: se impostata (minimo 12 caratteri) gli archivi vengono cifrati; senza passphrase non si ripristinano, va conservata fuori dalla macchina
 - **Chiave del server SFTP**: registrata alla prima connessione; se il server ne presenta una diversa la connessione viene rifiutata
@@ -923,6 +915,8 @@ Se l'istanza è collegata a un MADMIN Manager, in **Impostazioni** (solo superus
 
 - **Mantieni gli aggiornamenti di sicurezza**: l'istanza lascia il manager, che resta solo il repository da cui scaricare le release. Il manager non riceve più nulla dall'istanza. Dalla scheda si può poi **Rimuovere il repository**.
 - **Isola completamente**: nessun legame con il manager (istanza indipendente); gli aggiornamenti si installano a mano.
+
+Scollegando dal pannello, la CA SSH del manager resta installata finché non la toglie root: vedi [Assistenza SSH del manager](assistenza-ssh-manager.md).
 
 Con licenze attive dal manager lo scollegamento è rifiutato: i moduli con licenza non si caricherebbero più; vanno revocate prima dal manager. Dalla shell di root: `python -m core.manager unenroll [--keep-repo] [--force]`, `python -m core.manager repo-forget`. Se una licenza non viene rinnovata dal manager, un avviso compare 7 giorni prima della scadenza.
 
@@ -1021,8 +1015,8 @@ Ogni connessione esce con il NAT della prima regola che la consente: se la regol
 | Interfaccia In | `eth0` |
 | Azione | `ACCEPT` |
 
-La regola deve stare **sopra** la regola DROP finale della catena (altrimenti riceve il badge *Mai raggiunta*). Le connessioni già stabilite sono accettate automaticamente: non serve una regola ESTABLISHED. Le porte dei moduli VPN vengono aperte dai moduli stessi.
+La regola deve stare **sopra** eventuali regole DROP che bloccano lo stesso traffico (altrimenti riceve il badge *Mai raggiunta*); il blocco di tutto il resto è implicito, in fondo alla catena. La modifica va poi confermata dal banner. Le connessioni già stabilite sono accettate automaticamente: non serve una regola ESTABLISHED. Le porte dei moduli VPN vengono aperte dai moduli stessi.
 
 ---
 
-*Documento generato per MADMIN — Sistema di amministrazione modulare per Ubuntu 24.04*
+*MADMIN 2, per Ubuntu 26.04. Altri documenti: [indice](README.md).*

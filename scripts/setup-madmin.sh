@@ -3,8 +3,7 @@
 # =================================================================
 #                     MADMIN - Installer
 # =================================================================
-# Installs and configures MADMIN (Modular Admin System) on Ubuntu 24.04
-# Requires: PostgreSQL 15+, Python 3.12+, Nginx
+# Installs and configures MADMIN (Modular Admin System) on Ubuntu 26.04
 # =================================================================
 
 set -e
@@ -93,7 +92,7 @@ ADMIN_PASSWORD="${MADMIN_ADMIN_PASSWORD:-}"
 FORCE_PW_CHANGE="false"   # opt-in: used by install automations (e.g. madmin-manager)
 PROVISION_LAN="false"     # opt-in: auto-provisions a managed LAN (interface + DHCP + NAT)
 PROVISION_LAN_IFACES=""   # optional: comma-separated interfaces to lock (first = managed LAN)
-PROTECT_WAN="false"       # opt-in: makes WAN (eth0) editing read-only via UI/API
+PROTECT_WAN="false"       # opt-in: makes the WAN (default route) read-only via UI/API
 # MADMIN Manager enrollment token (one line, from the manager's "Enrollment" page).
 # Prefer --manager-token-file or the environment: --manager-token stays visible in the
 # process list and in the shell history.
@@ -510,7 +509,7 @@ server {
         add_header Referrer-Policy "no-referrer" always;
     }
 
-    # API reverse proxy. Some calls take minutes (certbot, easy-rsa, a backup
+    # API reverse proxy. Some calls take minutes (certbot, a backup
     # upload to the remote server): nginx's 60s default would cut them off
     location /api {
         proxy_read_timeout 300s;
@@ -771,17 +770,17 @@ if [ "$FORCE_PW_CHANGE" = "true" ]; then
     fi
 fi
 
-# Enable WAN protection (eth0 editing read-only, opt-in used by automations).
+# Enable WAN protection (default-route interface read-only, opt-in used by automations).
 if [ "$PROTECT_WAN" = "true" ]; then
     if [ -n "$JWT_TOKEN" ]; then
-        log_info "Enabling WAN protection (eth0 editing read-only)..."
+        log_info "Enabling WAN protection (WAN editing read-only)..."
         WAN_HTTP=$(backend_curl -s -o /dev/null -w "%{http_code}" -X PATCH \
             "http://localhost/api/settings/system" \
             -H "Authorization: Bearer $JWT_TOKEN" \
             -H "Content-Type: application/json" \
             -d '{"wan_protection_enabled": true}')
         if [ "$WAN_HTTP" = "200" ]; then
-            log_success "WAN protection enabled: eth0 editing blocked."
+            log_success "WAN protection enabled: WAN editing blocked."
         else
             log_warning "Could not enable WAN protection (HTTP $WAN_HTTP)."
         fi
@@ -835,7 +834,7 @@ port_listening() {
     ss -ltnH "sport = :$1" 2>/dev/null | grep -q .
 }
 
-# Ubuntu 24.04 starts sshd from ssh.socket, whose listening ports are generated
+# Ubuntu starts sshd from ssh.socket, whose listening ports are generated
 # from sshd_config: restarting ssh.service alone keeps listening on the old port
 # (LP: #2069041). Older layouts run ssh.service directly.
 reload_sshd() {
@@ -1005,7 +1004,7 @@ if [ "$FORCE_PW_CHANGE" = "true" ] || [ "$PROVISION_LAN" = "true" ] || [ "$PROTE
     echo "Auto-provisioning options enabled:"
     [ "$FORCE_PW_CHANGE" = "true" ] && echo "  - Forced password change at first login"
     [ "$PROVISION_LAN" = "true" ]  && echo "  - Managed LAN (interface + DHCP + NAT)"
-    [ "$PROTECT_WAN" = "true" ]    && echo "  - WAN edit protection (eth0 config read-only)"
+    [ "$PROTECT_WAN" = "true" ]    && echo "  - WAN edit protection (WAN config read-only)"
     echo ""
 fi
 

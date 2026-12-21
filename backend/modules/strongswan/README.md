@@ -12,23 +12,11 @@ Site-to-Site IPsec VPN management with strongSwan, IKEv1/IKEv2 support, per-Chil
 - **Traffic Statistics**: Real-time and historical traffic monitoring with charts
 - **FortiGate-style UI**: Intuitive interface with hierarchical tunnel/Phase 2 display
 
-## Requirements
-
-- Debian/Ubuntu Linux server
-- strongSwan (charon), connections loaded over VICI by madmind
-- MADMIN core
-
 ## Installation
 
-Install via the MADMIN Module Store:
-
-1. Navigate to **Store** > **IPsec VPN Manager**
-2. Click **Install**
-3. The module will automatically:
-   - Install strongswan packages (`strongswan`, `strongswan-swanctl`, `strongswan-pki`)
-   - Install Python VICI library
-   - Create database tables
-   - Configure system (IP forwarding, swanctl directories)
+Part of MADMIN: *Modules* → **IPsec VPN Manager** → activate. The strongSwan
+packages are installed by `setup-madmin.sh`; connections are loaded into charon
+over VICI by madmind.
 
 ## Usage
 
@@ -67,9 +55,9 @@ Each Child SA has its own firewall with separate Inbound and Outbound policies:
    - Drag rules to reorder priority
 5. Rules are applied immediately (nftables, through the core)
 
-**Chain Structure:**
-- `IPSEC_{TunnelName}_{N}_OUT` - Outbound rules (local → remote)
-- `IPSEC_{TunnelName}_{N}_IN` - Inbound rules (remote → local)
+Chains: `IPSEC_<id>_OUT` (local → remote) and `IPSEC_<id>_IN` (remote → local),
+where `<id>` comes from the ids of the tunnel and of the Child SA, so it does
+not change when they are renamed.
 
 ### Managing Tunnels
 
@@ -103,8 +91,12 @@ versions are removed once at the first start after the upgrade.
 The module creates firewall chains:
 
 - `MOD_IPSEC_INPUT`: Allows IKE (UDP 500), NAT-T (UDP 4500), and ESP
-- `MOD_IPSEC_FORWARD`: Jump rules to per-Child-SA chains
-- `IPSEC_{Tunnel}_{N}_IN/OUT`: Per-Child-SA firewall chains with custom rules
+- `MOD_IPSEC_FORWARD`: Jump rules to per-Child-SA chains, before the machine rules of *Firewall*
+- `MOD_IPSEC_NAT`: No NAT between the local and remote networks
+- `IPSEC_<id>_IN/OUT`: Per-Child-SA firewall chains with custom rules
+
+Only enabled tunnels and Child SAs have rules: a stopped or disabled tunnel
+opens nothing, so its networks' traffic does not cross the machine in clear.
 
 **Firewall Features:**
 - Separate default policies for IN and OUT traffic per Child SA
@@ -158,8 +150,8 @@ The module creates firewall chains:
 
 | Permission | Description |
 |------------|-------------|
-| `strongswan.view` | View tunnels and status |
-| `strongswan.manage` | Create/modify/delete tunnels and firewall rules |
+| `ipsec.view` | View tunnels and status |
+| `ipsec.manage` | Create/modify/delete tunnels and firewall rules |
 
 ## 🔗 Core Integration
 

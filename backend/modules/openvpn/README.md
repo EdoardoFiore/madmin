@@ -18,50 +18,40 @@ A comprehensive OpenVPN server management module with PKI, certificate renewal, 
 
 ```
 openvpn/
-├── models.py            # Database models (OvpnInstance, OvpnClient, OvpnGroup, etc.)
-├── router.py            # FastAPI routes (40+ endpoints)
-├── service.py           # Business logic, PKI (easy-rsa), .ovpn import parser
-├── sync.py              # Desired instances → madmind (ovpn_apply/status/kill)
-├── hooks/
-│   ├── post_install.py  # Setup firewall chains, enable IP forward
-│   ├── pre_uninstall.py # Cleanup chains and instances
-│   └── post_update.py   # Restart running instances
-└── static/
-    └── views/
-        └── main.js      # Instance, client, PKI management UI
+├── models.py       # Database models (OvpnInstance, OvpnClient, OvpnGroup, etc.)
+├── router.py       # FastAPI routes
+├── service.py      # Business logic, .ovpn import parser
+├── pki.py          # Certificates and keys, made and sealed by madmind
+├── sync.py         # Desired instances → madmind (ovpn_apply/status/kill)
+├── hooks/          # firewall_ir, service_ports, on_startup, post_restore, ...
+├── migrations/     # Tables, on activation
+├── upgrades/       # Schema changes between versions
+└── static/views/   # UI and dashboard widgets
 ```
 
 ## 🔥 Firewall Architecture
 
-### Chain Hierarchy
+Built by `hooks/firewall_ir.py` into the core's nftables ruleset, for running
+instances only. The module's chains are evaluated **before** the machine rules
+of *Firewall*: what they accept or drop never reaches those.
 
 ```
-FORWARD
-└── MADMIN_FORWARD (machine rules, highest priority)
-└── MOD_OVPN_FORWARD (module chain)
-    └── OVPN_{instance}_FWD (per-instance)
-        └── OVPN_GRP_{group} (per-group rules)
-            └── Individual rules
-            └── RETURN (to check next group)
-        └── -o tun_interface -j ACCEPT (responses)
-        └── Default Policy (ACCEPT/DROP)
+forward
+├── MOD_OVPN_FORWARD (module chain)
+│   ├── -o <tun>, ESTABLISHED,RELATED → accept (replies to the clients)
+│   └── -i <tun> → OVPN_{instance}_FWD
+└── machine rules (Firewall), then the implicit deny
 ```
+
+`OVPN_{instance}_FWD`: group chains in their order (`OVPN_GRP_*`), the clients'
+remote LANs, site-to-site networks, then the instance's default policy
+(ACCEPT/DROP). A group chain ends
+by returning, so a client in several groups goes through all of them.
 
 ## 🛠️ Installation
 
-### From MADMIN UI
-
-1. Go to **Modules** → **Store**
-2. Find **OpenVPN Manager**
-3. Click **Install**
-4. Module chains are automatically registered
-
-### System Requirements
-
-```bash
-# Debian/Ubuntu
-apt install openvpn easy-rsa openssl
-```
+Part of MADMIN: *Modules* → **OpenVPN Manager** → activate. The `openvpn`
+package is installed by `setup-madmin.sh`.
 
 ## 📡 API Endpoints
 
@@ -146,19 +136,20 @@ curl -X POST /api/modules/openvpn/instances/office/clients/john-laptop/renew \
 | Field | Type | Description | Default |
 |-------|------|-------------|---------|
 | `name` | string | Instance identifier | required |
-| `port` | int | Listening port | 1194 |
+| `port` | int | Listening port | required |
 | `protocol` | enum | `udp` or `tcp` | udp |
-| `subnet` | string | VPN subnet CIDR | 10.8.0.0/24 |
+| `subnet` | string | VPN subnet CIDR | required |
 | `tunnel_mode` | enum | `full` or `split` | full |
 | `cipher` | string | Encryption cipher | AES-256-GCM |
 | `cert_duration_days` | int | Certificate validity | 3650 (10 years) |
+| `nat_lan` | bool | Masquerade towards private LANs | false |
 
 ## 🔐 Permissions
 
 | Permission | Description |
 |------------|-------------|
 | `openvpn.view` | View instances and clients |
-| `openvpn.manage` | Create/delete instances |
+| `openvpn.manage` | Create/delete instances, clients with remote LANs |
 | `openvpn.clients` | Create/revoke clients |
 | `openvpn.groups` | Manage firewall groups |
 
@@ -178,15 +169,15 @@ journalctl -u openvpn-server@instance_id -f
 ```
 
 ### Certificate issues
-```bash
-# Check expiry
-openssl x509 -enddate -noout -in /etc/openvpn/server/instance/easy-rsa/pki/ca.crt
-```
+
+Expiry of the CA, server and client certificates: in the instance's page, or
+`GET /instances/{id}/pki/status`. No certificate folder to look into: the PKI
+is in the database, the keys sealed by madmind.
 
 ### Client can't connect
 1. Verify port is open: `ss -ulnp | grep 1194`
 2. Check client config has correct endpoint
-3. Verify NAT masquerade rule exists
+3. Towards a private LAN: NAT is off by default (`nat_lan`), so the LAN needs a route back to the VPN subnet
 4. Client may need to re-download config after cert renewal
 
 ## 🧩 Through madmind (2.22.0)
@@ -201,11 +192,12 @@ values, then starts, restarts (configuration changed) or stops the
 in the set. It keeps the last set (`/var/lib/madmind/openvpn.json`, 0600)
 and applies it again when it starts. Connected clients, upstream state and
 disconnection go through each instance's management socket
-(`/run/openvpn/mgmt_<id>.sock`). The PKI stays in the backend.
+(`/run/openvpn/mgmt_<id>.sock`). madmind also makes
+the PKI (since 2.27.0, no easy-rsa); the database keeps certificates and
+sealed keys.
 
 ## 🔗 Core Integration
 
-- Its firewall is built by `hooks/firewall_ir.py` into the core's nftables ruleset
 - Uses `core.auth.dependencies.require_permission()` for API access control
 - Uses `core.database.get_session` for async database sessions
 

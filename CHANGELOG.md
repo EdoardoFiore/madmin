@@ -8,6 +8,24 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.56.3] - 2026-12-21
+
+Documentation and cleanup; no change in behaviour.
+
+### Added
+
+- `docs/recupero-diagnosi.md`, `docs/assistenza-ssh-manager.md`, `docs/test-riavvio.md`, `docs/test-aggiornamento.md`: procedures that came out of the tests; `docs/README.md` is the index.
+
+### Changed
+
+- README rewritten for MADMIN 2 as it is now.
+- User manual, SSH and VPN notes, READMEs of the WireGuard, OpenVPN and IPsec modules brought up to date (implicit deny, tables of the Advanced view, crontab scripts, backup permissions, PKI made by madmind, order of the chains).
+- Correction to 2.56.0: `ssh-refresh` installs again the manager's CA saved at enrolment. After a rotation of the CA the instance must be enrolled again.
+
+### Removed
+
+- The modules' own `release.yml` workflows (from the former Module Store, never run by GitHub from there) and the wrong `MODULES_DIR` in `backend/.env.example`.
+
 ## [2.56.2] - 2026-12-20
 
 ### Fixed

@@ -1,6 +1,6 @@
 # MADMIN 2 — architettura
 
-MADMIN 2 gira su Ubuntu 26.04. Il passaggio da 1.x (Ubuntu 24.04) avviene sostituendo la VM: installazione pulita, restore dell'archivio di configurazione, nuova registrazione presso il manager. Non esiste un aggiornamento in place da 1.x (`MIN_UPGRADE_FROM = "2.0.0"`).
+MADMIN 2 gira su Ubuntu 26.04. Il passaggio da 1.x (Ubuntu 24.04) avviene sostituendo la VM: installazione pulita, restore dell'archivio di configurazione, nuova registrazione presso il manager. Non esiste un aggiornamento in place da 1.x; una release aggiorna le istanze dalla 2.11.0 in poi (`MIN_UPGRADE_FROM`).
 
 Obiettivi, in ordine:
 - sicurezza del codice;
@@ -13,7 +13,7 @@ Obiettivi, in ordine:
 | Processo | Linguaggio | Utente | Ruolo |
 |---|---|---|---|
 | `madmin` | Python (FastAPI) | `madmin`, sandbox systemd | UI/API, DB, configurazione candidate, utenti/RBAC, audit applicativo, agente del manager. Non scrive in `/etc` e non esegue comandi privilegiati. Legge gli input non fidati (archivi, `.ovpn`, certificati). Dalla 2.38.0 gira davvero così: nessuna capability, filesystem in sola lettura tranne `data`, `backups` e `uploads`, ascolto su `/run/madmin/uvicorn.sock` (raggiungibile solo da nginx e root; `127.0.0.1:8000` risponde solo all'health check, per l'updater delle versioni precedenti). |
-| `madmin-prepare` | Python (oneshot, sola libreria standard) | root | Gira prima di ogni avvio di `madmin` (e nell'installer): crea l'utente `madmin`, gli assegna le sue cartelle senza seguire link, rende `madmin.env` leggibile al gruppo, prepara `/run/madmin` (2750 `madmin:www-data`) e l'upstream nginx `madmin_backend` (socket, con `127.0.0.1:8000` di riserva dopo un rollback). Un account personale chiamato `madmin` (uid ≥ 1000) lo fa fallire. |
+| `madmin-prepare` | Python (oneshot, sola libreria standard) | root | Gira prima di ogni avvio di `madmin` (e nell'installer): crea l'utente `madmin`, gli assegna le sue cartelle senza seguire link, rende `madmin.env` leggibile al gruppo, prepara `/run/madmin` (2750 `madmin:www-data`) e l'upstream nginx `madmin_backend` (solo il socket: dalla 2.56.0 non c'è più `127.0.0.1:8000` di riserva). Un account personale chiamato `madmin` (uid ≥ 1000) lo fa fallire. |
 | `madmind` | Rust | root, `ProtectSystem=strict` con `ReadWritePaths` dichiarati, nessuna porta di rete | È l'unico a riconciliare lo stato privilegiato. Ascolta su `/run/madmind/madmind.sock` (0660 root:madmin) e identifica il chiamante con SO_PEERCRED. `unsafe` è vietato, salvo nei crate FFI. |
 | `madmind-boot` | Rust (oneshot) | root | Gira prima di `network-pre.target`. Applica l'ultima versione confermata oppure un ruleset fail-closed. |
 
@@ -84,7 +84,7 @@ Gli aggiornamenti automatici dei dati (set FQDN/geo) sono operazioni sui dati. N
   - nginx del pannello (2.34.0, `panel.rs`, chiamata `panel`): porta, sito dei download pubblici e certificato cambiano per valori tipizzati (mai un file o una direttiva), poi `nginx -t` e reload; se nginx rifiuta, tutti i file tornano com'erano. Certificato e chiave stanno in `/etc/madmin/ssl` (chiave 0600): la cartella dati sarà dell'utente non privilegiato. `setup`, a ogni avvio del backend, li sposta dal vecchio percorso una volta sola;
   - crontab di root (2.34.0, `cron.rs`, chiamata `cron`): una modifica alla volta; la riga esistente si indica con posizione e contenuto (se il crontab è cambiato nel frattempo la modifica è rifiutata), le righe altrui restano com'erano. La riga di comando la compone madmind: solo uno script di `/opt/madmin/cron-scripts`, di root e scrivibile solo da root, con argomenti tra apici;
   - catture (2.34.0, `capture.rs`, chiamate `capture_*`): un tcpdump per cattura nella propria unità transitoria (`madmin-capture-<id>`, `CAP_NET_RAW` solo lì), righe in un buffer circolare lette con un cursore, pcap in `/var/cache/madmind/captures` scaricato a pezzi. Limiti su durata, pacchetti, dimensione e numero; una cattura che nessuno legge da 30 s viene fermata;
-  - macchina e manager (2.36.0, `host.rs`, chiamate `host_task`, `host_query`, `host_state`): aggiornamento di MADMIN (il backend scarica la release in `DATA_DIR/downloads`, madmind la prende per id, ne controlla hash e firma su una copia in `/opt/madmin/state/downloads` che solo root scrive e avvia `madmin-update` in un'unità propria), `apt-get update`, aggiornamento dell'OS per categoria, riavvio con kernel in prova, riavvio dei soli servizi che needrestart elenca, orario degli aggiornamenti automatici, CA e principal di sshd per l'accesso di supporto (file rimessi se `sshd -t` rifiuta). `host_query` restituisce l'output di `sshd -T`, `needrestart` e della simulazione di apt; `host_state` i file JSON dell'updater. Il chiamante nomina un'azione con valori tipizzati, mai un pacchetto, un percorso o un comando.
+  - macchina e manager (2.36.0, `host.rs`, chiamate `host_task`, `host_query`, `host_state`): aggiornamento di MADMIN (il backend scarica la release in `DATA_DIR/downloads`, madmind la prende per id, ne controlla hash e firma su una copia in `/opt/madmin/state/downloads` che solo root scrive e avvia `madmin-update` in un'unità propria), `apt-get update`, aggiornamento dell'OS per categoria, riavvio con kernel in prova, riavvio dei soli servizi che needrestart elenca, orario degli aggiornamenti automatici, CA e principal di sshd per l'accesso di supporto (file rimessi se `sshd -t` rifiuta; dalla 2.56.0 la CA cambia solo con un'autorizzazione monouso che può creare soltanto root, e un accesso dura al massimo 24 ore). `host_query` restituisce l'output di `sshd -T`, `needrestart` e della simulazione di apt; `host_state` i file JSON dell'updater. Il chiamante nomina un'azione con valori tipizzati, mai un pacchetto, un percorso o un comando.
   - panel, cron e module-task girano nello stesso binario avviato da `systemd-run` (`transient.rs`), con il compito in JSON su stdin e non sulla riga di comando (può contenere la chiave privata del certificato);
   - apt, needrestart, reboot e update tramite unit transitorie;
   - CA e principals di sshd;
@@ -132,7 +132,7 @@ Attivazione, presa in carico da una versione precedente e disattivazione (2.31.0
 | 1 | Fondamenta madmind: socket, health, client Python, commit/versioni nel DB | madmind nella release, health gate |
 | 2 | Firewall core e moduli su nftables insieme (IR tipizzato e compilatore Rust 2.8, moduli 2.9, applicazione con interruttore temporaneo 2.10, passaggio definitivo 2.11, commit-confirm 2.12, sessioni 2.15, flowtable 2.17: fatto) | Via iptables, ipset e iptables-persistent (2.11.0) |
 | 3 | Moduli come spec, VPN native, segreti in madmind (2.20-2.31: fatto) | Nessun file né comando privilegiato nei moduli (il reverse proxy dalla 2.35.0) |
-| 4 | Backend senza privilegi | GA |
+| 4 | Backend senza privilegi (2.33-2.38: fatto) | GA |
 
 Dopo il GA:
 - metriche conntrack per IP o utente;

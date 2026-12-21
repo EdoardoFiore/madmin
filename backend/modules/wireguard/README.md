@@ -16,60 +16,39 @@ A comprehensive WireGuard VPN management module with per-client firewall groups 
 
 ```
 wireguard/
-├── __init__.py          # Module metadata (name, version, permissions)
-├── models.py            # Database models (WgInstance, WgClient, WgGroup, etc.)
-├── router.py            # FastAPI routes
-├── service.py           # Business logic
-└── static/
-    └── views/
-        ├── main.js      # Instance listing and management
-        └── firewall.js  # Group and rule management
+├── models.py       # Database models (WgInstance, WgClient, WgGroup, etc.)
+├── router.py       # FastAPI routes
+├── service.py      # Business logic, .conf import parser
+├── sync.py         # Desired interfaces → madmind (wg_apply)
+├── hooks/          # firewall_ir, service_ports, on_startup, post_restore, ...
+├── migrations/     # Tables, on activation
+├── upgrades/       # Schema changes between versions
+└── static/views/   # UI and dashboard widgets
 ```
 
 ## 🔥 Firewall Architecture
 
-### Chain Hierarchy
+Built by `hooks/firewall_ir.py` into the core's nftables ruleset, for running
+instances only. The module's chains are evaluated **before** the machine rules
+of *Firewall*: what they accept or drop never reaches those.
 
 ```
-FORWARD
-└── MADMIN_FORWARD (machine rules, highest priority)
-└── MOD_WG_FORWARD (module chain)
-    └── WG_{instance}_FWD (per-instance)
-        └── WG_GRP_{group} (per-group rules)
-            └── Individual rules
-            └── RETURN (to check next group)
-        └── -o wg_interface -j ACCEPT (responses)
-        └── Default Policy (ACCEPT/DROP)
+forward
+├── MOD_WG_FORWARD (module chain)
+│   ├── -i <tun> → WG_{instance}_FWD
+│   └── -o <tun>, ESTABLISHED,RELATED → accept (replies to the clients)
+└── machine rules (Firewall), then the implicit deny
 ```
 
-### Rule Processing Flow
-
-1. Traffic from VPN client enters `FORWARD` chain
-2. Jumps to `MADMIN_FORWARD` (machine-level rules)
-3. Jumps to `MOD_WG_FORWARD` (WireGuard module)
-4. Jumps to instance chain `WG_{instance}_FWD`
-5. If client IP matches a group → jumps to group chain
-6. Group rules are applied in order
-7. If no match, returns and checks next group
-8. Finally, default policy (ACCEPT/DROP) is applied
+`WG_{instance}_FWD`: group chains in their order (`WG_GRP_*`), clients with
+their own AllowedIPs, site-to-site networks, then the instance's default policy
+(ACCEPT/DROP). A group chain ends
+by returning, so a client in several groups goes through all of them.
 
 ## 🛠️ Installation
 
-### From MADMIN UI
-
-1. Go to **Modules** page
-2. Find "WireGuard" in **Staging** tab
-3. Click **Install**
-4. Module chains are automatically registered
-
-### Manual Installation
-
-```bash
-# Copy from staging to modules
-cp -r backend/staging/wireguard backend/modules/
-
-# Restart application to load module
-```
+Part of MADMIN: *Modules* → **WireGuard VPN** → activate. The packages are
+installed by `setup-madmin.sh`.
 
 ## 📡 API Endpoints
 
@@ -102,7 +81,7 @@ cp -r backend/staging/wireguard backend/modules/
 | POST | `/instances/{id}/groups` | Create group |
 | DELETE | `/instances/{id}/groups/{gid}` | Delete group |
 | GET | `/instances/{id}/groups/{gid}/members` | List members |
-| POST | `/instances/{id}/groups/{gid}/members/{cid}` | Add member |
+| POST | `/instances/{id}/groups/{gid}/members?client_id={cid}` | Add member |
 | DELETE | `/instances/{id}/groups/{gid}/members/{cid}` | Remove member |
 | GET | `/instances/{id}/groups/{gid}/rules` | List rules |
 | POST | `/instances/{id}/groups/{gid}/rules` | Create rule |
@@ -121,7 +100,7 @@ curl -X POST /api/modules/wireguard/instances \
     "name": "office",
     "port": 51820,
     "subnet": "10.8.0.0/24",
-    "dns_servers": "1.1.1.1, 8.8.8.8",
+    "dns_servers": ["1.1.1.1", "8.8.8.8"],
     "tunnel_mode": "full"
   }'
 ```
@@ -145,8 +124,8 @@ curl -X POST /api/modules/wireguard/instances/wg_office/groups \
 curl -X POST /api/modules/wireguard/instances/wg_office/groups/wg_office_restricted/rules \
   -d '{"action": "DROP", "protocol": "all", "destination": "157.240.0.0/16", "description": "Block Facebook"}'
 
-# Add client to group
-curl -X POST /api/modules/wireguard/instances/wg_office/groups/wg_office_restricted/members/john-laptop
+# Add client to group (its id, from GET /instances/wg_office/clients)
+curl -X POST /api/modules/wireguard/instances/wg_office/groups/wg_office_restricted/members?client_id=$CLIENT_ID
 ```
 
 ## ⚙️ Configuration
@@ -156,11 +135,12 @@ curl -X POST /api/modules/wireguard/instances/wg_office/groups/wg_office_restric
 | Field | Type | Description | Default |
 |-------|------|-------------|---------|
 | `name` | string | Instance identifier | required |
-| `port` | int | UDP listening port | 51820 |
-| `subnet` | string | VPN subnet CIDR | 10.8.0.0/24 |
-| `dns_servers` | string | DNS for clients | 1.1.1.1, 8.8.8.8 |
+| `port` | int | UDP listening port | required |
+| `subnet` | string | VPN subnet CIDR | required |
+| `dns_servers` | list | DNS for clients | 8.8.8.8, 1.1.1.1 |
 | `tunnel_mode` | enum | `full` or `split` | full |
-| `firewall_default_policy` | enum | `ACCEPT` or `DROP` | ACCEPT |
+| `nat_lan` | bool | Masquerade towards private LANs | false |
+| `firewall_default_policy` | enum | `ACCEPT` or `DROP` (`PATCH .../firewall-policy`) | ACCEPT |
 
 Endpoint of the profiles and DNS in client mode: [docs/vpn-note-operative.md](../../../docs/vpn-note-operative.md).
 
@@ -179,8 +159,9 @@ Endpoint of the profiles and DNS in client mode: [docs/vpn-note-operative.md](..
 | Permission | Description |
 |------------|-------------|
 | `wireguard.view` | View instances and clients |
-| `wireguard.manage` | Create/delete instances |
+| `wireguard.manage` | Create/delete instances, clients with remote LANs |
 | `wireguard.clients` | Create/revoke clients |
+| `wireguard.groups` | Manage firewall groups |
 
 ## 📋 Requirements
 
@@ -188,14 +169,6 @@ Endpoint of the profiles and DNS in client mode: [docs/vpn-note-operative.md](..
 - madmind (MADMIN 2.20.0+): interfaces, keys and peers go through it over
   netlink (`wg_apply`); no wg-quick, no file under /etc/wireguard
 - `wireguard-tools` stays installed for troubleshooting (`wg show`)
-
-```bash
-# Debian/Ubuntu
-apt install wireguard wireguard-tools
-
-# RHEL/CentOS
-yum install wireguard-tools
-```
 
 ## 🔧 Troubleshooting
 
@@ -221,12 +194,10 @@ nft list chain inet madmin mod_wg_forward
 ### Client can't connect
 1. Verify port is open: `ss -ulnp | grep 51820`
 2. Check client config has correct endpoint
-3. Verify NAT masquerade rule exists
+3. Towards a private LAN: NAT is off by default (`nat_lan`), so the LAN needs a route back to the VPN subnet
 
 ## 🔗 Core Integration
 
-- Its firewall (chains, per-group rules) is built by `hooks/firewall_ir.py` into the core's nftables ruleset
-- Uses `core.firewall.orchestrator` for chain registration
 - Uses `core.auth.dependencies.require_permission()` for API access control
 - Uses `core.database.get_session` for async database sessions
 
