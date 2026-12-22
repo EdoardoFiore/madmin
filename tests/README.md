@@ -16,8 +16,8 @@ Every security fix gets a regression test here.
 
 ## Checks by hand, on test VMs
 
-What CI cannot do (procedures in Italian):
+What CI cannot do (manual procedures):
 
-- [reboot](../docs/test-riavvio.md): startup order, madmind's restore, a module's `on_startup`;
-- [update](../docs/test-aggiornamento.md): from the previous version, before every release. CI only installs from scratch, where the schema steps do not run;
-- [VPN between two machines](../docs/test-vpn-due-vm.md): the VPN modules, the start of the services, madmind.
+- [reboot](../docs/test-reboot.md): startup order, madmind's restore, a module's `on_startup`;
+- [update](../docs/test-update.md): from the previous version, before every release. CI only installs from scratch, where the schema steps do not run;
+- [VPN between two machines](../docs/test-vpn-two-vms.md): the VPN modules, the start of the services, madmind.

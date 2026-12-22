@@ -1,6 +1,6 @@
 [Unit]
 Description=MADMIN - user, directories and nginx's way to the backend
-Documentation=file:///opt/madmin/current/docs/madmin2/architettura.md
+Documentation=file:///opt/madmin/current/docs/madmin2/architecture.md
 Before=madmind.service madmin.service
 After=local-fs.target madmin-update-recover.service
 ConditionPathExists=/opt/madmin/current/scripts/madmin-prepare

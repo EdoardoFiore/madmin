@@ -8,6 +8,23 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.56.6] - 2026-12-22
+
+Documentation in English; no change in behaviour.
+
+### Changed
+
+- All the documentation is now in English only. The Italian documents were translated and renamed:
+  `manuale-utente.md` → `user-manual.md`, `PUBBLICARE-RELEASE.md` → `publishing-a-release.md`,
+  `recupero-diagnosi.md` → `recovery-and-diagnosis.md`, `accesso-ssh-api.md` → `ssh-access-api.md`,
+  `assistenza-ssh-manager.md` → `manager-ssh-support.md`, `test-riavvio.md` → `test-reboot.md`,
+  `test-aggiornamento.md` → `test-update.md`, `test-vpn-due-vm.md` → `test-vpn-two-vms.md`,
+  `vpn-note-operative.md` → `vpn-operational-notes.md`, `vpn-lan-sovrapposte.md` → `vpn-overlapping-lans.md`,
+  `madmin2/architettura.md` → `madmin2/architecture.md`; the DNS module README too. Links in the
+  README, the other documents, the systemd units (`Documentation=`) and the code comments follow the
+  new names. The user manual uses the labels of the English interface. Older entries of this
+  changelog keep the names the files had then.
+
 ## [2.56.5] - 2026-12-21
 
 First signed release. Same behaviour as 2.56.4, the first version that carries the release keys: an instance installed from 2.56.4 can check it and update to it.

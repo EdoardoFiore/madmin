@@ -76,8 +76,8 @@ an upload not signed by one of them is refused there too.
 
 ## Build, sign, upload
 
-Step by step, from the first release: [PUBBLICARE-RELEASE.md](PUBBLICARE-RELEASE.md)
-(Italian). In short: tag, `build-release.sh` on Ubuntu 26.04, the index
+Step by step, from the first release: [publishing-a-release.md](publishing-a-release.md).
+In short: tag, `build-release.sh` on Ubuntu 26.04, the index
 draft from the manager, `sign-release.sh --index index.draft.json
 <unsigned.tar> <key>` on the offline machine (one passphrase: the
 `.release`, `index.json` and `index.json.sig`), the three files uploaded

@@ -84,7 +84,7 @@ applies the last state again when it starts, so services come back after a reboo
 The frontend is plain JavaScript (ES modules) with Tabler, ApexCharts and SortableJS stored in the
 repository: no build step and no CDN.
 
-Design details, subsystem by subsystem: [docs/madmin2/architettura.md](docs/madmin2/architettura.md) (Italian).
+Design details, subsystem by subsystem: [docs/madmin2/architecture.md](docs/madmin2/architecture.md).
 
 ```
 backend/     FastAPI application: core/ (subsystems) and modules/ (WireGuard, DNS, ...)
@@ -149,7 +149,7 @@ The panel is at `https://<server>:7443`, with a self-signed certificate.
 
 From the panel: *Firewall → Advanced → Filter → INPUT*, `ACCEPT tcp 22123`, limited to your
 administration network, then confirm the change in the banner. From a script:
-[docs/accesso-ssh-api.md](docs/accesso-ssh-api.md). On a cloud VM, open the port in the provider's
+[docs/ssh-access-api.md](docs/ssh-access-api.md). On a cloud VM, open the port in the provider's
 firewall too. If the port could not be changed, the installer's summary says which one SSH uses.
 
 Checklist:
@@ -195,7 +195,7 @@ Settings in `madmin.env` that may need a change (then restart `madmin`):
 > Do not change `SECRET_KEY`: it signs the sessions and encrypts 2FA secrets and the SMTP and backup
 > passwords, which would no longer be readable.
 
-Locked out, failed update, service that does not start: [docs/recupero-diagnosi.md](docs/recupero-diagnosi.md).
+Locked out, failed update, service that does not start: [docs/recovery-and-diagnosis.md](docs/recovery-and-diagnosis.md).
 To remove MADMIN: `sudo bash scripts/uninstall-madmin.sh` (deletes the database too, unless `--keep-db`).
 
 ---
@@ -212,9 +212,9 @@ An installed instance is updated with a **signed release**, never by running the
 The updater checks signature and content, takes a snapshot of the database and settings, switches
 release and waits for MADMIN to be healthy. Otherwise it goes back to the previous release.
 
-- Publish a release, step by step: [docs/PUBBLICARE-RELEASE.md](docs/PUBBLICARE-RELEASE.md)
+- Publish a release, step by step: [docs/publishing-a-release.md](docs/publishing-a-release.md)
 - Formats, keys and checks: [docs/RELEASING.md](docs/RELEASING.md)
-- Try an update on a test VM first: [docs/test-aggiornamento.md](docs/test-aggiornamento.md)
+- Try an update on a test VM first: [docs/test-update.md](docs/test-update.md)
 
 ---
 
@@ -234,7 +234,7 @@ cd /opt/madmin/current/backend && sudo ../venv/bin/python -m core.manager status
 ```
 
 Support over SSH needs the manager's SSH CA, which only root can install:
-[docs/assistenza-ssh-manager.md](docs/assistenza-ssh-manager.md).
+[docs/manager-ssh-support.md](docs/manager-ssh-support.md).
 
 ---
 
@@ -361,16 +361,15 @@ This serves the API (`http://localhost:8000/api/docs`). The interface needs ngin
 
 ## Documentation
 
-Everything is listed in [docs/README.md](docs/README.md). The documents are in Italian, except
-`RELEASING.md`.
+Everything is listed in [docs/README.md](docs/README.md).
 
 | For | Document |
 |---|---|
-| Users of the panel | [User manual](docs/manuale-utente.md) |
-| Who runs an instance | [Recovery and diagnosis](docs/recupero-diagnosi.md), [SSH through the API](docs/accesso-ssh-api.md), [VPN notes](docs/vpn-note-operative.md), [overlapping remote LANs](docs/vpn-lan-sovrapposte.md) |
-| Who tests | [Reboot](docs/test-riavvio.md), [update](docs/test-aggiornamento.md), [VPN between two VMs](docs/test-vpn-due-vm.md) |
-| Who releases | [Publishing a release](docs/PUBBLICARE-RELEASE.md), [reference](docs/RELEASING.md) |
-| Who develops | [Architecture](docs/madmin2/architettura.md) |
+| Users of the panel | [User manual](docs/user-manual.md) |
+| Who runs an instance | [Recovery and diagnosis](docs/recovery-and-diagnosis.md), [SSH through the API](docs/ssh-access-api.md), [VPN notes](docs/vpn-operational-notes.md), [overlapping remote LANs](docs/vpn-overlapping-lans.md) |
+| Who tests | [Reboot](docs/test-reboot.md), [update](docs/test-update.md), [VPN between two VMs](docs/test-vpn-two-vms.md) |
+| Who releases | [Publishing a release](docs/publishing-a-release.md), [reference](docs/RELEASING.md) |
+| Who develops | [Architecture](docs/madmin2/architecture.md) |
 
 ## License
 

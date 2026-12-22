@@ -142,7 +142,7 @@ curl -X POST /api/modules/wireguard/instances/wg_office/groups/wg_office_restric
 | `nat_lan` | bool | Masquerade towards private LANs | false |
 | `firewall_default_policy` | enum | `ACCEPT` or `DROP` (`PATCH .../firewall-policy`) | ACCEPT |
 
-Endpoint of the profiles and DNS in client mode: [docs/vpn-note-operative.md](../../../docs/vpn-note-operative.md).
+Endpoint of the profiles and DNS in client mode: [docs/vpn-operational-notes.md](../../../docs/vpn-operational-notes.md).
 
 ### Rule Options
 

@@ -79,7 +79,7 @@ Before installing, add your own public key to the guest's `ubuntu` user (adjust 
 ssh ubuntu@<VM-IP> true
 ```
 
-After installing, open TCP port 22123 from your address in the dashboard (*Firewall*, INPUT) and confirm the change, or do it [through the API](accesso-ssh-api.md). Then:
+After installing, open TCP port 22123 from your address in the dashboard (*Firewall*, INPUT) and confirm the change, or do it [through the API](ssh-access-api.md). Then:
 
 ```powershell
 ssh -p 22123 ubuntu@<VM-IP>
@@ -128,9 +128,9 @@ The health endpoint should return HTTP 200 with `status: healthy` and `database:
 
 ## References
 
-- MADMIN 2 OS and migration boundary: [madmin2/architettura.md](madmin2/architettura.md).
+- MADMIN 2 OS and migration boundary: [madmin2/architecture.md](madmin2/architecture.md).
 - Release signing and installation: [RELEASING.md](RELEASING.md).
 - Test coverage: [tests/README.md](../tests/README.md).
-- Checks by hand on the VM (in Italian): [reboot](test-riavvio.md), [update](test-aggiornamento.md), [VPN between two machines](test-vpn-due-vm.md).
+- Checks by hand on the VM: [reboot](test-reboot.md), [update](test-update.md), [VPN between two machines](test-vpn-two-vms.md).
 - Multipass launch: https://documentation.ubuntu.com/multipass/latest/reference/command-line-interface/launch/
 - Multipass snapshots: https://documentation.ubuntu.com/multipass/latest/reference/command-line-interface/snapshot/

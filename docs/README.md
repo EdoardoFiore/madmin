@@ -1,34 +1,36 @@
-# Documentazione di MADMIN
+# MADMIN documentation
 
-## Uso
+## Use
 
-- [Manuale utente](manuale-utente.md): il pannello, sezione per sezione, con esempi di configurazione.
+- [User manual](user-manual.md): the panel, section by section, with configuration examples.
 
-## Gestione di un'istanza
+## Running an instance
 
-- [Recupero e diagnosi](recupero-diagnosi.md): accesso perso, aggiornamento fallito, servizio che non parte, dove guardare.
-- [Riaprire SSH via API](accesso-ssh-api.md): dopo l'installazione, per script.
-- [Assistenza SSH del manager](assistenza-ssh-manager.md): installare e verificare la CA SSH.
-- [VPN: note operative](vpn-note-operative.md): comportamenti di IPsec, WireGuard e OpenVPN da conoscere.
-- [VPN con LAN remote sovrapposte](vpn-lan-sovrapposte.md): quale VPN porta il traffico e come rimediare.
+- [Recovery and diagnosis](recovery-and-diagnosis.md): access lost, failed update, service that does
+  not start, where to look.
+- [Opening SSH through the API](ssh-access-api.md): after the installation, from a script.
+- [Manager SSH support](manager-ssh-support.md): installing and checking the SSH CA.
+- [VPN: operational notes](vpn-operational-notes.md): behaviours of IPsec, WireGuard and OpenVPN to
+  know.
+- [VPN with overlapping remote LANs](vpn-overlapping-lans.md): which VPN carries the traffic and how to
+  fix it.
 
-## Prove a mano su VM di test
+## Manual tests on test VMs
 
-I test automatici girano in GitHub Actions ([tests/README.md](../tests/README.md)). Queste procedure
-coprono quello che lì non si può provare. Per creare una VM di test su Windows:
-[VM con Multipass](multipass-staging.md) (in inglese).
+Automated tests run in GitHub Actions ([tests/README.md](../tests/README.md)). These procedures cover
+what cannot be tried there. To create a test VM on Windows: [VM with Multipass](multipass-staging.md).
 
-| Procedura | Quando ripeterla |
+| Procedure | When to repeat it |
 |---|---|
-| [Riavvio](test-riavvio.md) | Modifica all'ordine di avvio, al ripristino di madmind o a un hook `on_startup` |
-| [Aggiornamento](test-aggiornamento.md) | Prima di ogni release, e sempre se c'è un passo di schema del database |
-| [VPN tra due macchine](test-vpn-due-vm.md) | Modifica ai moduli VPN, all'avvio dei servizi o a madmind |
+| [Reboot](test-reboot.md) | A change to the boot order, to the madmind restore or to an `on_startup` hook |
+| [Update](test-update.md) | Before every release, and always when there is a database schema step |
+| [VPN between two machines](test-vpn-two-vms.md) | A change to the VPN modules, to the start of services or to madmind |
 
-## Release
+## Releases
 
-- [Pubblicare una release](PUBBLICARE-RELEASE.md): guida passo passo.
-- [Releasing MADMIN](RELEASING.md) (in inglese): formati, chiavi, controlli dell'updater.
+- [Publishing a release](publishing-a-release.md): step-by-step guide.
+- [Releasing MADMIN](RELEASING.md): formats, keys, updater checks.
 
-## Sviluppo
+## Development
 
-- [Architettura di MADMIN 2](madmin2/architettura.md): processi, sottosistemi, scelte di progetto.
+- [MADMIN 2 architecture](madmin2/architecture.md): processes, subsystems, design choices.

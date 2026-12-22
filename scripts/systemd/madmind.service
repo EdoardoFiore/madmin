@@ -1,6 +1,6 @@
 [Unit]
 Description=MADMIN privileged reconciler (madmind)
-Documentation=file:///opt/madmin/current/docs/madmin2/architettura.md
+Documentation=file:///opt/madmin/current/docs/madmin2/architecture.md
 # Started and stopped with MADMIN (an update restarts both on the new
 # release). From phase 2 it starts on its own, before the network.
 PartOf=madmin.service

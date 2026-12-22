@@ -155,7 +155,7 @@ curl -X POST /api/modules/openvpn/instances/office/clients/john-laptop/renew \
 
 ## 🔧 Notes
 
-Client mode DNS, reconnection after a server reboot, post-quantum control channel: [docs/vpn-note-operative.md](../../../docs/vpn-note-operative.md).
+Client mode DNS, reconnection after a server reboot, post-quantum control channel: [docs/vpn-operational-notes.md](../../../docs/vpn-operational-notes.md).
 
 ## 🔧 Troubleshooting
 

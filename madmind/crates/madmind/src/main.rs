@@ -1,4 +1,4 @@
-//! madmind: MADMIN's privileged reconciler (MADMIN 2, docs/madmin2/architettura.md).
+//! madmind: MADMIN's privileged reconciler (MADMIN 2, docs/madmin2/architecture.md).
 //!
 //! Phase 1: the socket, protocol negotiation and health. Firewall, network,
 //! VPN and services move here in the next phases.

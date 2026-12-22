@@ -1,5 +1,5 @@
 """
-Configuration versions (MADMIN 2 commit model, docs/madmin2/architettura.md).
+Configuration versions (MADMIN 2 commit model, docs/madmin2/architecture.md).
 
 Every change that reaches the system is recorded as a numbered, immutable
 version: the typed state document, its hash and a summary of the diff against
