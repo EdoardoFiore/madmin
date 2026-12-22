@@ -400,9 +400,10 @@ as `madmind module-task`. Outside madmind only unprivileged commands remain (`qr
 | 3 | Modules as specs, native VPNs, secrets in madmind (2.20-2.31: done) | No privileged file or command in the modules (the reverse proxy since 2.35.0) |
 | 4 | Backend without privileges (2.33-2.38: done) | GA |
 
-After GA:
+After GA (plans in [docs/roadmap](../roadmap/README.md)):
+- [OpenVPN user authentication](../roadmap/openvpn-user-auth.md) with local credentials;
+- [multi-WAN](../roadmap/multi-wan.md) (FRR/dynamic routing later);
+- [Suricata IDS/IPS](../roadmap/suricata-ids-ips.md);
+- [HA](../roadmap/high-availability.md) (keepalived + conntrackd);
 - conntrack metrics per IP or user;
-- XDP;
-- multi-WAN/FRR;
-- Suricata;
-- HA (keepalived + conntrackd).
+- XDP.
