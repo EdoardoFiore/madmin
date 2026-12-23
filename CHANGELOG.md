@@ -8,6 +8,25 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.61.2] - 2026-12-23
+
+Fixes to people, directories and VPN logins from a review of the code.
+
+### Fixed
+
+- **Directories were no longer checked while a module was in trouble**: when OpenVPN could not follow the access
+  profiles (madmind not answering, a certificate not made), who was disabled in Active Directory kept
+  the open sessions until it could, and deleting a profile or a directory answered 500. The checks
+  now go on by themselves, and the profile says what did not work.
+- **OpenVPN 1.17.1**: after a password change or new one-time codes, the next login of that person made valid again the
+  token of their other devices that were off meanwhile (a stolen laptop, for one). A token is now good only for the
+  login it comes from. After this update, open VPN sessions with user name and password ask for it once more.
+- Many logins at once with a slow domain controller could use up the database connections and stop the panel.
+- An OpenVPN login just after a restart of MADMIN could wait 45 seconds and be refused.
+- Restoring a backup failed on the users when a person of the directory had a panel user with another name
+  than in the archive. The present user is now disabled and the one in the archive takes its place.
+- The event of a login refused by the directory was shown in English only.
+
 ## [2.61.1] - 2026-12-23
 
 A MADMIN with more than one card on the bridge of its LAN.
