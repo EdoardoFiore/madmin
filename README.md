@@ -103,7 +103,7 @@ docs/        manual, procedures, architecture
 compiles `madmind`, so the first installation takes some minutes more than a package install.
 
 ```bash
-git clone -b feat/madmin-2 https://github.com/EdoardoFiore/madmin.git
+git clone https://github.com/EdoardoFiore/madmin.git
 cd madmin
 sudo bash scripts/setup-madmin.sh -u <username> -p '<password>'
 ```

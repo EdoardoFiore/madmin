@@ -8,6 +8,14 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.61.3] - 2026-12-23
+
+Documentation only; no change in behaviour.
+
+### Fixed
+
+- The installation command in the README cloned the branch `feat/madmin-2`, stopped at 2.56.5. It now clones `main`.
+
 ## [2.61.2] - 2026-12-23
 
 Fixes to people, directories and VPN logins from a review of the code.
