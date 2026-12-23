@@ -23,9 +23,10 @@ ADMIN_PW, SVC_PW, USER_PW = "Adm1n-e2e-2026!", "Svc-e2e-2026!", "User-e2e-2026!"
 def token():
     wait_healthy()
     tok = login()
-    status, mods = request("GET", "/api/modules", token=tok)
-    status, out = request("POST", "/api/modules/openvpn/activate", token=tok, timeout=600)
-    assert status in (200, 201, 400, 409), out  # 400: active already
+    if request("GET", BASE, token=tok)[0] == 404:  # run alone: nobody activated it
+        status, out = request("POST", "/api/modules/openvpn/activate", token=tok, timeout=600)
+        assert status == 200, out
+        restart_madmin()  # loads its routes
     return tok
 
 
