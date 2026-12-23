@@ -235,9 +235,11 @@ class ProvisioningService:
             return
 
         network_cidr, gateway_ip, default_start, default_end = self.derive_network(live_cidr)
+        # The pool as it was left in the DHCP module, while it fits the network
+        subnet = await self._managed_subnet(session)
         range_start, range_end = self._pool_within(
-            network_cidr, settings.dhcp_range_start, settings.dhcp_range_end,
-            default_start, default_end,
+            network_cidr, subnet.range_start if subnet else settings.dhcp_range_start,
+            subnet.range_end if subnet else settings.dhcp_range_end, default_start, default_end,
         )
         # Persist the observed CIDR for display (informational, not a setpoint).
         settings.address_cidr = live_cidr
@@ -294,6 +296,10 @@ class ProvisioningService:
             session, settings.interface, network_cidr, gateway_ip,
             range_start, range_end, settings.dns_servers
         )
+        subnet = await self._managed_subnet(session)
+        if subnet is not None:
+            subnet.dns_servers = settings.dns_servers  # asked for here: replaces the module's
+            session.add(subnet)
         await session.flush()
         await self._apply_dhcp(session)
 
@@ -315,6 +321,17 @@ class ProvisioningService:
         else:
             logger.error(f"Managed LAN: DHCP module activation failed: {res.get('error')}")
 
+    @staticmethod
+    async def _managed_subnet(session: AsyncSession):
+        try:
+            from modules.dhcp.models import DhcpSubnet
+        except Exception as e:
+            logger.error(f"Managed LAN: DHCP models unavailable: {e}")
+            return None
+        return (await session.execute(
+            select(DhcpSubnet).where(DhcpSubnet.managed == True)  # noqa: E712
+        )).scalar_one_or_none()
+
     async def _ensure_managed_subnet(
         self, session: AsyncSession, iface: str, network_cidr: str,
         gateway_ip: str, range_start: str, range_end: str, dns_servers: str
@@ -326,11 +343,7 @@ class ProvisioningService:
             logger.error(f"Managed LAN: DHCP models unavailable: {e}")
             return
 
-        result = await session.execute(
-            select(DhcpSubnet).where(DhcpSubnet.managed == True)  # noqa: E712
-        )
-        subnet = result.scalar_one_or_none()
-
+        subnet = await self._managed_subnet(session)
         if subnet is None:
             subnet = DhcpSubnet(
                 name="Managed LAN",

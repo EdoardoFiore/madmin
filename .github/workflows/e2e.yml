@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       tests:
-        description: "Only these e2e tests (path under tests/e2e), without the frontend; empty = everything"
+        description: "Only these e2e tests (path under tests/e2e), without the frontend; empty = everything; provisioning = only the installer options"
         default: ""
 
 permissions:
@@ -28,7 +28,69 @@ env:
   MADMIN_E2E_PASSWORD: E2e-Madmin-2026!
 
 jobs:
+  # The options automations install with (-f, -l, -w), each on a clean machine
+  # with the interfaces they expect
+  provisioning:
+    if: ${{ !inputs.tests || inputs.tests == 'provisioning' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: auto
+            options: "-f -l -w"
+            lan: "ens19"
+          - scenario: list
+            options: "-w -l lan-a,lan-b -f"
+            lan: "lan-a lan-b"
+          - scenario: missing
+            options: "-l nosuch0 -flw"
+            lan: ""
+    env:
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: A machine without Docker's firewall
+        run: |
+          sudo systemctl disable --now docker.service docker.socket || true
+          sudo iptables -P FORWARD ACCEPT
+
+      - name: LAN interfaces, each with a client behind it
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q busybox-static
+          n=0
+          for dev in ${{ matrix.lan }}; do
+            sudo ip netns add "c-$dev"
+            sudo ip link add "$dev" type veth peer name eth0 netns "c-$dev"
+            sudo ip link set "$dev" up
+            sudo ip netns exec "c-$dev" ip link set lo up
+            sudo ip netns exec "c-$dev" ip link set eth0 up
+            # "list": the address comes after the install, as from an external manager
+            if [ "$SCENARIO" = auto ]; then sudo ip addr add "10.77.$n.1/24" dev "$dev"; fi
+            n=$((n + 1))
+          done
+
+      - name: Install MADMIN
+        run: >
+          sudo MADMIN_ADMIN_PASSWORD="$MADMIN_E2E_PASSWORD" bash scripts/setup-madmin.sh
+          -u "$MADMIN_E2E_USER" ${{ matrix.options }} 2>&1 | tee /tmp/install.log
+
+      - name: What the options promise
+        run: |
+          python3 -m venv /tmp/e2e
+          /tmp/e2e/bin/pip install -q pytest
+          /tmp/e2e/bin/pytest -p no:cacheprovider -v tests/provisioning
+
+      - name: Logs
+        if: ${{ failure() }}
+        run: |
+          sudo journalctl -u madmin -u madmind -u kea-dhcp4-server --no-pager | grep -v sqlalchemy.engine | tail -n 400
+          sudo nft list ruleset
+
   install-and-test:
+    if: ${{ inputs.tests != 'provisioning' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 75
     steps:

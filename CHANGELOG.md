@@ -28,6 +28,14 @@ One place to create users, and a directory that can be narrowed.
 - Mandatory fields are marked with `*` in the forms of the panel and of the modules. A new OpenVPN client needs an
   account when the server asks for a user name and password.
 
+### Fixed
+
+- A page left open during an update showed names such as `identity.userBase` instead of the texts: it now loads
+  itself again when moving to another section.
+- **Managed LAN** (`--provision-lan`): the address range changed in the DHCP module went back to the default at the
+  next restart, and the DNS servers changed through the provisioning API did not reach the clients.
+- The installer says when it ignores an unknown option, such as `-flw` for `-f -l -w`.
+
 ## [2.59.0] - 2026-12-23
 
 A second factor on the VPN.

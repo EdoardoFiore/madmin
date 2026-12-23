@@ -634,6 +634,25 @@ let routeSeq = 0;
 export function setNavigationGuard(fn) { navGuard = fn; }
 export function clearNavigationGuard() { navGuard = null; }
 
+let loadedBuild = null;
+
+/**
+ * True when the panel was updated since this page was loaded. The next view
+ * would come from the new version, with the translations and the modules of
+ * the old one still in memory: the page is loaded again instead.
+ */
+async function panelUpdated() {
+    try {
+        const head = await fetch('/static/js/app.js', { method: 'HEAD', signal: AbortSignal.timeout(2000) });
+        const build = head.ok ? head.headers.get('ETag') : null;
+        if (!build) return false;
+        loadedBuild ??= build;
+        return build !== loadedBuild;
+    } catch {
+        return false; // restarting: the view will say so
+    }
+}
+
 async function handleRoute() {
     if (restoringHash) { restoringHash = false; return; }
     if (navGuard && window.location.hash !== lastRouteHash) {
@@ -650,6 +669,10 @@ async function handleRoute() {
         // is swallowed by the restoringHash flag)
     }
     lastRouteHash = window.location.hash;
+    if (await panelUpdated()) {
+        window.location.reload();
+        return;
+    }
 
     let hash = window.location.hash.slice(1);
 

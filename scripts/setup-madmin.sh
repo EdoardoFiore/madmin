@@ -129,6 +129,8 @@ while [[ "$#" -gt 0 ]]; do
         --manager-ca-sha256) MANAGER_CA_SHA256="$2"; shift ;;
         --manager-restore) MANAGER_RESTORE="$2"; shift ;;
         --channel) RELEASE_CHANNEL="$2"; shift ;;
+        # Said, not refused: an automation written for another version still installs
+        *) log_warning "Unknown option ignored: $1 (options are given one by one: -f -l -w, not -flw)" ;;
     esac
     shift
 done
