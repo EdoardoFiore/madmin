@@ -8,7 +8,8 @@ import logging
 import io
 import re
 from datetime import timedelta
-from typing import List, Optional
+import uuid
+from typing import List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,7 +25,7 @@ from core.auth.models import User
 
 from .models import (
     OvpnInstance, OvpnInstanceCreate, OvpnInstanceRead,
-    OvpnClient, OvpnClientCreate, OvpnClientRead,
+    OvpnClient, OvpnClientCreate, OvpnClientRead, OvpnClientAccount, OvpnClientsFromDirectory,
     OvpnGroup, OvpnGroupCreate, OvpnGroupRead,
     OvpnGroupMember, OvpnGroupMemberRead,
     OvpnGroupRule, OvpnGroupRuleCreate, OvpnGroupRuleRead, OvpnGroupRuleUpdate,
@@ -38,9 +39,13 @@ import json
 from fastapi import UploadFile, File, Form, Query
 from core.network.utils import get_public_ip, get_public_ip_cached
 from .service import openvpn_service
+from . import auth as ovpnauth
 from . import pki as ovpnpki
 from . import sync as ovpnsync
 from core import vault
+from core.events import service as events
+from core.identity import api as identity
+from core.identity.models import ImportRequest
 from core.network.service import NetworkService
 from core.timeutil import utcnow
 
@@ -53,6 +58,7 @@ async def _apply(db: AsyncSession, instance_id: Optional[str] = None, up: Option
     """Send the whole set to madmind after a change already committed: the
     reply, or None when madmind did not take it (logged, the change stays in
     the database and goes out with the next apply or at madmind's start)."""
+    ovpnauth.start()
     try:
         reply = await ovpnsync.apply(db, up=up, down=down)
     except ovpnsync.OvpnSyncError as e:
@@ -228,6 +234,7 @@ class OvpnInstanceUpdate(VpnInstanceValidators):
     name: Optional[str] = None
     endpoint: Optional[str] = None
     nat_lan: Optional[bool] = None  # the firewall follows the commit
+    auth_mode: Optional[Literal["cert", "cert_password"]] = None  # restarts the server
 
 
 @router.patch("/instances/{instance_id}")
@@ -252,9 +259,23 @@ async def update_instance(
         if instance.direction != "server":
             raise HTTPException(400, "NAT verso le LAN valido solo per istanze in modalità server")
         instance.nat_lan = data.nat_lan
+    changed_auth = data.auth_mode is not None and data.auth_mode != instance.auth_mode
+    if changed_auth:
+        if instance.direction != "server":
+            raise HTTPException(400, "Autenticazione utenti valida solo per istanze in modalità server")
+        instance.auth_mode = data.auth_mode
     
     instance.updated_at = utcnow()
     await db.commit()
+
+    if changed_auth:
+        events.user("openvpn.auth_mode", f"{instance.name}: sign-in with {instance.auth_mode}", module="openvpn",
+                    obj=instance_id, data={"instance": instance_id, "mode": instance.auth_mode}, level="warning")
+        reply = await _apply(db, instance_id)
+        why = "madmind non risponde" if reply is None else ovpnsync.failed(reply, instance_id)
+        if why:
+            # said, not hidden: until it is applied the server asks what it asked before
+            raise HTTPException(503, f"Salvato ma non applicato al server: {why}")
     
     return {"success": True, "message": "Instance updated"}
 
@@ -719,6 +740,7 @@ async def list_clients(
     # Get connected clients
     connected = ovpnsync.connected_clients(await ovpnsync.status(), instance_id)
     connected_map = {c['common_name']: c for c in connected}
+    accounts = await _accounts(db, clients)
     
     response = []
     
@@ -745,6 +767,7 @@ async def list_clients(
             connected_since=live_connected_since,
             bytes_received=conn_info.get('bytes_received'),
             bytes_sent=conn_info.get('bytes_sent'),
+            account=accounts.get(client.account_id),
         ))
     
     return response
@@ -780,6 +803,7 @@ async def create_client(
     allocated_ip = await openvpn_service.allocate_client_ip(db, instance)
 
     days = data.cert_duration_days if data.cert_duration_days else instance.cert_duration_days
+    await _check_account(db, data.account_id)
 
     # remote_lans becomes a forward ACCEPT ahead of the instance default policy,
     # which only openvpn.manage may change. A .clients-only user must not widen
@@ -804,6 +828,7 @@ async def create_client(
         name=data.name,
         allocated_ip=allocated_ip,
         remote_lans=remote_lans,
+        account_id=data.account_id,
     )
     # Certificate and key made by madmind (the key kept sealed)
     try:
@@ -845,8 +870,144 @@ async def create_client(
         created_at=client.created_at,
         last_connection=None,
         remote_lans=client.remote_lans or [],
+        account=(await _accounts(db, [client])).get(client.account_id),
         is_connected=False
     )
+
+
+async def _accounts(db: AsyncSession, clients) -> dict:
+    ids = list({c.account_id for c in clients if c.account_id})
+    return {a.id: a for a in await identity.list_accounts(db, ids=ids)} if ids else {}
+
+
+async def _check_account(db: AsyncSession, account_id: Optional[uuid.UUID]) -> None:
+    if account_id and not await identity.list_accounts(db, ids=[account_id]):
+        raise HTTPException(404, "Account non trovato")
+
+
+@router.put("/instances/{instance_id}/clients/{client_name}/account")
+async def set_client_account(
+    instance_id: str,
+    client_name: str,
+    data: OvpnClientAccount,
+    db: AsyncSession = Depends(get_session),
+    _user: User = Depends(require_permission("openvpn.clients"))
+):
+    """Whose client it is: the account whose password it needs on a server
+    with user name and password. Another person's session is closed."""
+    client = (await db.execute(select(OvpnClient).where(
+        (OvpnClient.instance_id == instance_id) & (OvpnClient.name == client_name)
+    ))).scalar_one_or_none()
+    if not client:
+        raise HTTPException(404, "Client not found")
+    await _check_account(db, data.account_id)
+    if client.account_id == data.account_id:
+        return {"success": True}
+    client.account_id = data.account_id
+    await db.commit()
+    instance = await db.get(OvpnInstance, instance_id)
+    if instance.auth_mode != "cert":
+        await ovpnsync.kill(instance_id, client_name)
+    events.user("openvpn.client_account", f"account of client {client_name} changed", module="openvpn",
+                obj=client_name, data={"instance": instance_id, "account": str(data.account_id or "")})
+    return {"success": True}
+
+
+@router.post("/instances/{instance_id}/clients/from-directory", status_code=201)
+async def create_clients_from_directory(
+    instance_id: str,
+    data: OvpnClientsFromDirectory,
+    db: AsyncSession = Depends(get_session),
+    _user: User = Depends(require_permission("openvpn.clients"))
+):
+    """A client for each person picked in the directory, named after their
+    login. Who already has one on this server is left as they are."""
+    instance = await db.get(OvpnInstance, instance_id)
+    if not instance or instance.direction != "server":
+        raise HTTPException(404, "Instance not found")
+    if data.group_id:
+        group = await db.get(OvpnGroup, data.group_id)
+        if group is None or group.instance_id != instance_id:
+            raise HTTPException(404, "Group not found")
+    accounts = await identity.import_accounts(db, data)
+    rows = (await db.execute(select(OvpnClient.name, OvpnClient.account_id, OvpnClient.revoked)
+                             .where(OvpnClient.instance_id == instance_id))).all()
+    names = {r[0].lower() for r in rows}
+    served = {r[1] for r in rows if r[1] and not r[2]}
+    created, skipped, error = [], [], None
+    for account in accounts:
+        if account.id in served:
+            skipped.append(account.login)
+            continue
+        base = re.sub(r"[^A-Za-z0-9._-]+", "-", account.login).strip("-.")[:56] or "utente"
+        name, n = base, 2
+        while name.lower() in names:
+            name, n = f"{base}-{n}", n + 1
+        try:
+            client = OvpnClient(instance_id=instance_id, name=name, account_id=account.id,
+                                allocated_ip=await openvpn_service.allocate_client_ip(db, instance))
+            await ovpnpki.issue_client(instance, client, instance.cert_duration_days)
+        except (ValueError, ovpnpki.PkiError) as e:
+            error = str(e)  # no address left, madmind not answering: the same for the next ones
+            break
+        db.add(client)
+        await db.flush()
+        if data.group_id:
+            db.add(OvpnGroupMember(group_id=data.group_id, client_id=client.id))
+        await db.commit()
+        names.add(name.lower())
+        created.append(name)
+    if created:
+        await _apply(db, instance_id)
+    if error and not created:
+        raise HTTPException(503, f"Nessun client creato: {error}")
+    return {"created": created, "skipped": skipped, "error": error}
+
+
+@router.get("/identity/sources")
+async def identity_sources(
+    db: AsyncSession = Depends(get_session),
+    _user: User = Depends(require_permission("openvpn.clients"))
+):
+    """The directories people can be picked from."""
+    return await identity.sources(db)
+
+
+@router.get("/identity/users")
+async def identity_users(
+    provider_id: uuid.UUID, q: str = "", group: Optional[uuid.UUID] = None,
+    db: AsyncSession = Depends(get_session),
+    _user: User = Depends(require_permission("openvpn.clients"))
+):
+    return await identity.search_users(db, provider_id, q, group)
+
+
+@router.get("/identity/groups")
+async def identity_groups(
+    provider_id: uuid.UUID, q: str = "",
+    db: AsyncSession = Depends(get_session),
+    _user: User = Depends(require_permission("openvpn.clients"))
+):
+    return await identity.search_groups(db, provider_id, q)
+
+
+@router.get("/identity/accounts")
+async def identity_accounts(
+    q: str = "",
+    db: AsyncSession = Depends(get_session),
+    _user: User = Depends(require_permission("openvpn.clients"))
+):
+    """People MADMIN knows already, local ones included."""
+    return await identity.list_accounts(db, q)
+
+
+@router.post("/identity/accounts", status_code=201)
+async def identity_import(
+    data: ImportRequest,
+    db: AsyncSession = Depends(get_session),
+    _user: User = Depends(require_permission("openvpn.clients"))
+):
+    return await identity.import_accounts(db, data)
 
 
 @router.delete("/instances/{instance_id}/clients/{client_name}", status_code=204)

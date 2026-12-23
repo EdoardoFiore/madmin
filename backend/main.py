@@ -500,6 +500,9 @@ async def lifespan(app: FastAPI):
     # A kernel on trial on an instance without a manager is confirmed here
     from core.manager.osactions import local_kernel_confirm
     kernel_confirm_task = spawn_background(local_kernel_confirm(), "kernel-local-confirm")
+    # Accounts of the directories: still valid? (2.57.0)
+    from core.identity.service import run_checks as identity_checks
+    identity_task = spawn_background(identity_checks(), "identity-checks")
 
     logger.info("MADMIN ready!")
     sdnotify.notify("READY=1")
@@ -535,6 +538,7 @@ async def lifespan(app: FastAPI):
     manager_updates_task.cancel()
     manager_autoupdate_task.cancel()
     kernel_confirm_task.cancel()
+    identity_task.cancel()
     traffic_task.cancel()
     capture_task.cancel()
     restore_task.cancel()
@@ -649,6 +653,7 @@ def create_app() -> FastAPI:
     from core.traffic.router import router as traffic_router
     from core.provisioning.router import router as provisioning_router
     from core.manager.router import router as manager_router
+    from core.identity.router import router as identity_router
     
     app.include_router(auth_router)
     app.include_router(firewall_router)
@@ -668,6 +673,7 @@ def create_app() -> FastAPI:
     app.include_router(traffic_router)
     app.include_router(provisioning_router)
     app.include_router(manager_router)
+    app.include_router(identity_router)
     
     # UI Router for frontend
     from core.auth.dependencies import get_current_user

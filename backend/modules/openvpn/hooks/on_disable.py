@@ -29,6 +29,8 @@ async def run():
     from core.madmind.modules import module_task
 
     logger.info("Running OpenVPN on_disable hook")
+    from modules.openvpn import sync
+    sync.logins_wanted.clear()
     try:
         await get_client().call("ovpn_apply", {"instances": []}, timeout=300.0)
         logger.info("OpenVPN instances removed from madmind")

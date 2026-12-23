@@ -637,6 +637,39 @@ class ModuleLoader:
                 logger.error(f"firewall_ir hook of {module_id} failed: {e}", exc_info=True)
         return out
 
+    async def run_identity_hooks(self, session: AsyncSession, account_ids: list) -> List[str]:
+        """
+        Tell every active module that these identity accounts are no longer
+        valid ('identity_hook' of the manifest). Returns the modules that
+        could not close what they had open: the caller tries again.
+        """
+        result = await session.execute(
+            select(InstalledModule.id).where(InstalledModule.enabled == True)  # noqa: E712
+        )
+        failed: List[str] = []
+        for module_id in sorted(result.scalars().all()):
+            if not MODULE_ID_RE.match(module_id):
+                continue
+            module_path = (self.modules_dir / module_id).resolve()
+            manifest = self._parse_manifest(module_path / "manifest.json")
+            if manifest is None:
+                failed.append(module_id)  # cannot tell whether it has something open
+                continue
+            if not manifest.identity_hook:
+                continue
+            hook_file = (module_path / manifest.identity_hook).resolve()
+            try:
+                if module_path not in hook_file.parents or not hook_file.is_file():
+                    raise FileNotFoundError(manifest.identity_hook)
+                spec = importlib.util.spec_from_file_location(f"identity_{module_id}", hook_file)
+                hook_module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(hook_module)
+                await hook_module.run(session, list(account_ids))
+            except Exception as e:
+                logger.error(f"identity hook of {module_id} failed: {e}")
+                failed.append(module_id)
+        return failed
+
     def get_icon_path(self, module_id: str) -> Optional[Path]:
         """
         Resolve the bundled icon file of a module, active or not.

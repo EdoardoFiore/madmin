@@ -89,6 +89,7 @@ def _user_response(user: User) -> UserResponse:
         is_superuser=user.is_superuser,
         is_protected=user.is_protected,
         is_manager_support=bool(getattr(user, "is_manager_support", False)),
+        is_directory=service.is_directory_user(user),
         totp_enabled=user.totp_enabled,
         totp_enforced=user.totp_enforced,
         totp_locked=user.totp_locked,
@@ -321,10 +322,12 @@ async def login(
     client_ip = get_client_ip(request)
     # Per IP and per target account: per IP alone, a login with one's own
     # account reset the counter between guesses at someone else's
-    limit_keys = (client_ip, user_key(form_data.username))
+    # (one count per person, however a directory name is written)
+    username = await service.login_username(session, form_data.username)
+    limit_keys = (client_ip, user_key(username))
     login_rate_limiter.begin_attempt(*limit_keys)
 
-    user = await service.authenticate_user(session, form_data.username, form_data.password)
+    user = await service.authenticate_user(session, username, form_data.password)
 
     # Inactive: same error, so the account status is not revealed
     if not user or not user.is_active:
@@ -829,6 +832,11 @@ async def delete_user(
 
     # Never let a non-superuser delete a more privileged account
     _assert_can_manage_target(current_user, user)
+    if await service.is_last_local_superuser(session, user):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The last active local superuser cannot be deleted"
+        )
 
     await service.delete_user(session, user.id)
     await session.commit()
@@ -976,9 +984,14 @@ async def change_own_password(
     The current-password check is rate limited per user (shared with
     require_reauth): a stolen session must not be a free password oracle.
     """
+    if service.is_directory_user(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="La password si cambia nella directory aziendale"
+        )
     key = _reauth_key(current_user)
     login_rate_limiter.begin_attempt(key)
-    if not await asyncio.to_thread(service.verify_password, data.current_password, current_user.hashed_password):
+    if not await service.check_password(session, current_user, data.current_password):
         await login_rate_limiter.record_failure(session, key)
         await session.commit()
         raise HTTPException(
@@ -1123,7 +1136,7 @@ async def disable_2fa(
 
     key = _reauth_key(current_user)
     login_rate_limiter.begin_attempt(key)
-    if not await asyncio.to_thread(service.verify_password, data.password, current_user.hashed_password):
+    if not await service.check_password(session, current_user, data.password):
         await login_rate_limiter.record_failure(session, key)
         await session.commit()
         raise HTTPException(

@@ -103,6 +103,10 @@ async def run(session: AsyncSession):
         await session.rollback()
         logger.error(f"OpenVPN on_startup: secrets not sealed: {e}")
 
+    # Before the servers start: their logins are decided here
+    from modules.openvpn import auth
+    auth.start()
+
     try:
         reply = await sync.apply(session)
     except sync.OvpnSyncError as e:

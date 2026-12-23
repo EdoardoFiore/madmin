@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 # One apply at a time: each one sends the whole set
 _lock = asyncio.Lock()
+# Set while a server asks for user name and password (auth.py waits for logins)
+logins_wanted = asyncio.Event()
 # OpenVPN pushes these when an instance has no DNS of its own (as before 2.22.0)
 DEFAULT_DNS = ["8.8.8.8", "1.1.1.1"]
 _TOKEN_RE = re.compile(r"[A-Za-z0-9._:-]{1,64}")
@@ -158,9 +160,15 @@ def server_spec(instance, clients, key_id: str) -> dict:
             "push_routes": push,
             "routes": routes,
             "clients": ccds,
+            "user_auth": _user_auth(instance),
             "pki": pki,
         },
     }
+
+
+def _user_auth(instance) -> bool:
+    """An unknown value asks for the password: never less than was meant."""
+    return getattr(instance, "auth_mode", None) not in (None, "cert")
 
 
 def _pem(value, field: str) -> Optional[str]:
@@ -326,6 +334,12 @@ async def apply(session: AsyncSession, up: Optional[str] = None, down: Optional[
     async with _lock:
         try:
             instances, skipped = await desired(session, up=up, down=down)
+            # before the call: a daemon that does not answer now may still
+            # run these servers, from the set it keeps
+            if any((i.get("server") or {}).get("user_auth") for i in instances):
+                logins_wanted.set()
+            else:
+                logins_wanted.clear()
             # one systemctl per unit that changes, each bounded at 90 s by madmind
             reply = await get_client().call("ovpn_apply", {"instances": instances}, timeout=300.0)
         except (MadmindError, vault.VaultError) as e:
@@ -399,6 +413,18 @@ async def kill(instance_id: str, common_name: str) -> bool:
         logger.warning(f"OpenVPN kill {instance_id}/{common_name}: {e}")
         return False
     return bool(r.get("killed"))
+
+
+async def disconnect(clients: list[tuple[str, str]]) -> None:
+    """Close the sessions of these (instance, client). Unlike `kill`, raises
+    when madmind did not answer: the caller must know they are closed."""
+    if not clients:
+        return
+    live = await get_client().call("ovpn_status", timeout=30)
+    active = {i.get("id") for i in live.get("instances", []) if i.get("active")}
+    for instance_id, common_name in clients:
+        if instance_id in active:
+            await get_client().call("ovpn_kill", {"id": instance_id, "common_name": common_name}, timeout=20)
 
 
 # --- Migration -------------------------------------------------------------------

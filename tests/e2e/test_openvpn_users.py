@@ -1,0 +1,382 @@
+"""OpenVPN with user name and password, and Active Directory (2.57.0): a real
+OpenVPN client in a namespace, a real domain controller (Samba AD) in another.
+The accounts blocked here or disabled in the directory lose the VPN and the
+panel at once."""
+import time
+
+import pytest
+
+from madmin_client import login, request, restart_madmin, sh, wait_for, wait_healthy
+from test_installed import OVPN_HOST, OVPN_PEER_CONF, OVPN_PEER_PID, _ovpn_connected, ovpn_ns  # noqa: F401
+
+BASE = "/api/modules/openvpn/instances"
+LOG = "/var/log/openvpn/e2e-peer.log"
+CREDS = "/etc/openvpn/e2e-peer.auth"
+LOCAL_PW = "Local-Person-2026!"
+
+AD_NS, AD_HOST, AD_IP, AD_DIR = "adc", "10.193.0.1", "10.193.0.2", "/var/lib/e2e-ad"
+AD_CONF = f"{AD_DIR}/etc/smb.conf"
+ADMIN_PW, SVC_PW, USER_PW = "Adm1n-e2e-2026!", "Svc-e2e-2026!", "User-e2e-2026!"
+
+
+@pytest.fixture(scope="module")
+def token():
+    wait_healthy()
+    tok = login()
+    status, mods = request("GET", "/api/modules", token=tok)
+    status, out = request("POST", "/api/modules/openvpn/activate", token=tok, timeout=600)
+    assert status in (200, 201, 400, 409), out  # 400: active already
+    return tok
+
+
+def _write(path, text):
+    import subprocess
+    subprocess.run(["sudo", "-n", "tee", path], input=text, text=True, capture_output=True, check=True)
+    sh("chmod", "600", path)
+
+
+class Peer:
+    """The OpenVPN client: a profile from the API and typed credentials."""
+
+    def __init__(self, iid, name, token):
+        self.iid, self.name, self.token = iid, name, token
+
+    def connect(self, user, password):
+        self.stop()
+        status, profile = request("GET", f"{BASE}/{self.iid}/clients/{self.name}/config", token=self.token)
+        assert status == 200 and "\nauth-user-pass" in profile and "auth-nocache" in profile, profile
+        _write(CREDS, f"{user}\n{password}\n")
+        _write(OVPN_PEER_CONF, profile)
+        sh("rm", "-f", LOG)
+        sh("ip", "netns", "exec", "ovc", "openvpn", "--config", OVPN_PEER_CONF, "--auth-user-pass", CREDS,
+           "--connect-retry", "1", "2", "--daemon", "e2e-peer", "--writepid", OVPN_PEER_PID, "--log", LOG)
+
+    def stop(self):
+        sh("sh", "-c", f"[ -f {OVPN_PEER_PID} ] && kill $(cat {OVPN_PEER_PID}); rm -f {OVPN_PEER_PID}", check=False)
+        time.sleep(1)
+
+    def signal(self, name):
+        sh("sh", "-c", f"kill -{name} $(cat {OVPN_PEER_PID})")
+
+    def log(self):
+        return sh("cat", LOG, check=False).stdout
+
+    def connected(self):
+        return _ovpn_connected(BASE, self.iid, self.name, self.token)
+
+    def wait_up(self):
+        try:
+            wait_for(self.connected, timeout=60, what=f"{self.name} connected")
+        except AssertionError:
+            print(self.log())
+            for unit in (f"openvpn-server@{self.iid}", "madmind"):
+                print(sh("journalctl", "-u", unit, "-n", "60", "--no-pager", check=False).stdout)
+            raise
+
+    def wait_refused(self, text):
+        try:
+            wait_for(lambda: text in self.log(), timeout=60, what=f"{text!r} in the client's log")
+        except AssertionError:
+            print(self.log())
+            raise
+        assert not self.connected()
+
+
+@pytest.fixture
+def server(token, ovpn_ns):  # noqa: F811
+    status, inst = request("POST", BASE, {"name": "e2eusers", "port": 51197, "subnet": "10.194.0.0/24",
+                                          "tunnel_mode": "split", "routes": [{"network": "192.168.74.0/24"}]},
+                           token=token, timeout=600)
+    assert status == 201, inst
+    iid = inst["id"]
+    try:
+        status, out = request("PATCH", f"{BASE}/{iid}", {"endpoint": OVPN_HOST, "auth_mode": "cert_password"},
+                              token=token)
+        assert status == 200, out
+        status, out = request("POST", f"{BASE}/{iid}/start", token=token, timeout=180)
+        assert status == 200 and out["status"] == "running", out
+        yield iid
+    finally:
+        sh("rm", "-f", CREDS, check=False)
+        request("DELETE", f"{BASE}/{iid}", token=token, timeout=180)
+
+
+def test_local_account(token, server):
+    conf = sh("cat", f"/etc/openvpn/server/{server}.conf").stdout
+    assert "management-client-auth" in conf and "auth-gen-token" in conf, conf
+    status, person = request("POST", "/api/identity/accounts", {"login": "e2e.anna", "password": LOCAL_PW},
+                             token=token)
+    assert status == 201 and person["state"] == "ok", person
+    try:
+        status, out = request("POST", f"{BASE}/{server}/clients", {"name": "anna-pc", "account_id": person["id"]},
+                              token=token, timeout=300)
+        assert status == 201 and out["account"]["login"] == "e2e.anna", out
+        status, out = request("POST", f"{BASE}/{server}/clients", {"name": "nobody"}, token=token, timeout=300)
+        assert status == 201, out
+
+        peer = Peer(server, "anna-pc", token)
+        peer.connect("e2e.anna", "wrong")
+        peer.wait_refused("wrong user name or password")
+        peer.connect("someone.else", LOCAL_PW)
+        peer.wait_refused("wrong user name or password")
+        # a client of nobody does not get in with somebody's password
+        other = Peer(server, "nobody", token)
+        other.connect("e2e.anna", LOCAL_PW)
+        other.wait_refused("no account for this client")
+
+        peer.connect("E2E.Anna", LOCAL_PW)
+        peer.wait_up()
+        ping = sh("ip", "netns", "exec", "ovc", "ping", "-c2", "-W2", "10.194.0.1", check=False)
+        assert ping.returncode == 0, ping.stdout + ping.stderr
+
+        # the backend restarts: the session stays, and a reconnection gets in
+        # with the token (the password in the file is wrong by now)
+        restart_madmin()
+        assert peer.connected()
+        _write(CREDS, "e2e.anna\nwrong\n")
+        peer.signal("USR1")
+        time.sleep(3)
+        peer.wait_up()
+        assert "AUTH_FAILED" not in peer.log(), peer.log()
+
+        # madmind restarts (its management connection too): asked again after
+        sh("systemctl", "restart", "madmind")
+        wait_healthy()
+        wait_for(peer.connected, timeout=60, what="anna-pc after madmind restarted")
+
+        # blocked: disconnected now, and the token opens nothing
+        status, out = request("PATCH", f"/api/identity/accounts/{person['id']}", {"enabled": False}, token=token)
+        assert status == 200 and out["state"] == "blocked", out
+        wait_for(lambda: not peer.connected(), timeout=20, what="anna-pc disconnected")
+        time.sleep(8)
+        assert not peer.connected()
+        assert "AUTH_FAILED" in peer.log(), peer.log()
+
+        # allowed again: with the password, not with what was open before
+        request("PATCH", f"/api/identity/accounts/{person['id']}", {"enabled": True}, token=token)
+        peer.connect("e2e.anna", LOCAL_PW)
+        peer.wait_up()
+
+        # no password in any log
+        for unit in ("madmin", "madmind", f"openvpn-server@{server}"):
+            text = sh("journalctl", "-u", unit, "--no-pager", "-o", "cat").stdout
+            assert LOCAL_PW not in "\n".join(li for li in text.splitlines() if "sqlalchemy" not in li), unit
+
+        # certificate only again: the profile and the server ask nothing
+        status, out = request("PATCH", f"{BASE}/{server}", {"auth_mode": "cert"}, token=token)
+        assert status == 200, out
+        assert "management-client-auth" not in sh("cat", f"/etc/openvpn/server/{server}.conf").stdout
+        status, profile = request("GET", f"{BASE}/{server}/clients/anna-pc/config", token=token)
+        assert status == 200 and "auth-user-pass" not in profile
+        peer.stop()
+    finally:
+        status, out = request("DELETE", f"/api/identity/accounts/{person['id']}", token=token)
+        assert status == 204, out
+
+
+# --- Active Directory ----------------------------------------------------------------
+
+def samba(*args, check=True):
+    return sh("samba-tool", *args, "-s", AD_CONF, check=check)
+
+
+def _ad_cleanup():
+    sh("systemctl", "stop", "e2e-samba", check=False)
+    sh("systemctl", "reset-failed", "e2e-samba", check=False)
+    sh("ip", "netns", "del", AD_NS, check=False)
+    sh("ip", "link", "del", "e2ead", check=False)
+    sh("rm", "-rf", AD_DIR, check=False)
+
+
+@pytest.fixture(scope="module")
+def ad():
+    """The domain acme.test on a controller of its own, with a company CA."""
+    _ad_cleanup()
+    sh("env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-q", "samba-ad-dc", "winbind", "ldb-tools")
+    for unit in ("samba-ad-dc", "smbd", "nmbd", "winbind"):
+        sh("systemctl", "disable", "--now", unit, check=False)
+    sh("ip", "netns", "add", AD_NS)
+    sh("ip", "link", "add", "e2ead", "type", "veth", "peer", "name", "eth0", "netns", AD_NS)
+    sh("ip", "addr", "add", f"{AD_HOST}/24", "dev", "e2ead")
+    sh("ip", "link", "set", "e2ead", "up")
+    for cmd in (["addr", "add", f"{AD_IP}/24", "dev", "eth0"], ["link", "set", "eth0", "up"], ["link", "set", "lo", "up"]):
+        sh("ip", "netns", "exec", AD_NS, "ip", *cmd)
+    sh("mkdir", "-p", AD_DIR)
+    sh("samba-tool", "domain", "provision", "--realm=ACME.TEST", "--domain=ACME", f"--adminpass={ADMIN_PW}",
+       "--server-role=dc", "--dns-backend=SAMBA_INTERNAL", f"--targetdir={AD_DIR}", "--host-name=dc1",
+       f"--host-ip={AD_IP}", "--option=interfaces=lo eth0", "--option=bind interfaces only=yes")
+    tls = f"{AD_DIR}/private/tls"
+    sh("sh", "-ec", f"""mkdir -p {tls}; cd {tls}
+        openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj '/CN=ACME Root CA' -keyout ca.key -out ca.pem
+        openssl req -newkey rsa:2048 -nodes -subj '/CN=dc1.acme.test' -keyout key.pem -out dc.csr
+        printf 'subjectAltName=DNS:dc1.acme.test\\nbasicConstraints=CA:FALSE\\n' > ext
+        openssl x509 -req -in dc.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 30 -extfile ext -out leaf.pem
+        cp leaf.pem cert.pem; chmod 600 key.pem""")
+    samba("user", "create", "svc-madmin", SVC_PW)
+    samba("user", "create", "mrossi", USER_PW, "--given-name=Mario", "--surname=Rossi", "--mail-address=m@acme.test")
+    samba("user", "create", "lverdi", USER_PW, "--given-name=Luca", "--surname=Verdi")
+    samba("group", "add", "VPN")
+    samba("group", "add", "Accounting")
+    samba("group", "addmembers", "Accounting", "mrossi")
+    samba("group", "addmembers", "VPN", "Accounting")  # nested
+    _ad_start()
+    yield sh("cat", f"{tls}/ca.pem").stdout
+    _ad_cleanup()
+
+
+def _ad_start():
+    sh("systemd-run", "--unit", "e2e-samba", "--collect", "ip", "netns", "exec", AD_NS, "samba", "-F", "-s", AD_CONF)
+    try:
+        wait_for(lambda: sh("sh", "-c", f"openssl s_client -connect {AD_IP}:636 </dev/null 2>/dev/null | grep -q BEGIN",
+                            check=False).returncode == 0, timeout=90, what="LDAPS of the controller")
+    except AssertionError:
+        print(sh("journalctl", "-u", "e2e-samba", "-n", "80", "--no-pager", check=False).stdout)
+        raise
+
+
+@pytest.fixture(scope="module")
+def provider(token, ad):
+    status, out = request("POST", "/api/identity/providers/discover", {"domain": "acme.test", "dns_server": AD_IP},
+                          token=token)
+    assert status == 200 and out["servers"] == ["dc1.acme.test"], out
+    status, shown = request("POST", "/api/identity/providers/certificate",
+                            {"server": "dc1.acme.test", "dns_server": AD_IP}, token=token)
+    assert status == 200 and shown["certificates"][0]["subject"] == "CN=dc1.acme.test", shown
+
+    settings = {"name": "ACME", "domain": "acme.test", "servers": out["servers"], "dns_server": AD_IP,
+                "bind_user": "svc-madmin", "bind_password": SVC_PW}
+    status, out = request("POST", "/api/identity/providers", settings, token=token)
+    assert status == 502 and "certificat" in out["detail"], out  # no CA: not trusted
+    status, out = request("POST", "/api/identity/providers", {**settings, "ca_pem": ad, "bind_password": "no"},
+                          token=token)
+    assert status == 502, out
+    for tls in ("starttls", "ldaps"):
+        status, out = request("POST", "/api/identity/providers/test", {**settings, "ca_pem": ad, "tls": tls},
+                              token=token)
+        assert status == 200 and out["base"] == "DC=acme,DC=test", out
+    status, p = request("POST", "/api/identity/providers", {**settings, "ca_pem": ad}, token=token)
+    assert status == 201 and "bind_password" not in p, p
+    yield p
+    status, out = request("DELETE", f"/api/identity/providers/{p['id']}", token=token, timeout=180)
+    assert status == 204, out
+
+
+def _search(token, provider, **params):
+    import urllib.parse
+    q = urllib.parse.urlencode({"provider_id": provider["id"], **params})
+    status, out = request("GET", f"/api/identity/directory/users?{q}", token=token)
+    assert status == 200, out
+    return {u["login"]: u for u in out["users"]}
+
+
+def test_directory_search(token, provider):
+    assert list(_search(token, provider, q="ross")) == ["mrossi"]
+    assert _search(token, provider, q="*)(objectClass=*") == {}
+    status, out = request("GET", f"/api/identity/directory/groups?provider_id={provider['id']}&q=VPN", token=token)
+    assert status == 200 and [g["name"] for g in out["groups"]] == ["VPN"], out
+    # through a nested group, and the primary group
+    assert list(_search(token, provider, group=out["groups"][0]["subject"])) == ["mrossi"]
+    status, out = request("GET", f"/api/identity/directory/groups?provider_id={provider['id']}&q=Domain+Users",
+                          token=token)
+    assert {"mrossi", "lverdi"} <= set(_search(token, provider, group=out["groups"][0]["subject"]))
+
+
+def test_directory_people_on_the_vpn(token, provider, server):
+    mario = _search(token, provider, q="mrossi")["mrossi"]
+    status, out = request("POST", f"{BASE}/{server}/clients/from-directory",
+                          {"provider_id": provider["id"], "subjects": [mario["subject"]]}, token=token, timeout=300)
+    assert status == 201 and out["created"] == ["mrossi"], out
+    status, again = request("POST", f"{BASE}/{server}/clients/from-directory",
+                            {"provider_id": provider["id"], "subjects": [mario["subject"]]}, token=token, timeout=300)
+    assert status == 201 and again["created"] == [] and again["skipped"] == ["mrossi"], again
+    account = _search(token, provider, q="mrossi")["mrossi"]["account_id"]
+
+    peer = Peer(server, "mrossi", token)
+    peer.connect("ACME\\mrossi", "wrong")
+    peer.wait_refused("wrong user name or password")
+    peer.connect("mrossi@acme.test", USER_PW)
+    peer.wait_up()
+    try:
+        # disabled in the directory: out at the next check, and not back in
+        samba("user", "disable", "mrossi")
+        status, out = request("POST", f"/api/identity/accounts/{account}/check", token=token)
+        assert status == 200 and out["state"] == "disabled", out
+        wait_for(lambda: not peer.connected(), timeout=20, what="mrossi disconnected")
+        time.sleep(8)
+        assert not peer.connected()
+        peer.connect("mrossi", USER_PW)
+        peer.wait_refused("account disabled")
+    finally:
+        samba("user", "enable", "mrossi")
+
+    # the directory does not answer: open sessions stay, new logins wait
+    peer.connect("mrossi", USER_PW)
+    peer.wait_up()
+    sh("systemctl", "stop", "e2e-samba")
+    try:
+        status, out = request("POST", f"/api/identity/accounts/{account}/check", token=token)
+        assert status == 502, out
+        assert peer.connected()
+        peer.signal("USR1")  # the token is enough
+        time.sleep(3)
+        peer.wait_up()
+        peer.connect("mrossi", USER_PW)
+        peer.wait_refused("authentication service not available")
+    finally:
+        _ad_start()
+    peer.stop()
+
+
+def _token(username, password):
+    return request("POST", "/api/auth/token", {"username": username, "password": password}, form=True)
+
+
+def test_directory_person_on_the_panel(token, provider):
+    luca = _search(token, provider, q="lverdi")["lverdi"]
+    status, out = request("POST", "/api/identity/accounts/import",
+                          {"provider_id": provider["id"], "subjects": [luca["subject"]]}, token=token)
+    assert status == 201 and out[0]["login"] == "lverdi" and out[0]["panel_user"] is None, out
+    account = out[0]["id"]
+    # an account alone opens nothing
+    assert _token("lverdi", USER_PW)[0] == 401
+    status, out = request("POST", f"/api/identity/accounts/{account}/panel", {"username": "admin"}, token=token)
+    assert status == 400, out  # never joined to a user that exists
+    status, out = request("POST", f"/api/identity/accounts/{account}/panel", {}, token=token)
+    assert status == 201 and out["panel_user"] == "lverdi", out
+    try:
+        assert _token("lverdi", "wrong")[0] == 401
+        assert _token("lverdi", "")[0] in (401, 422)
+        for name in ("lverdi", "ACME\\lverdi", "LVerdi@acme.test"):
+            status, out = _token(name, USER_PW)
+            assert status == 200 and out["token_type"] == "bearer", (name, out)
+        mine = out["access_token"]
+        status, me = request("GET", "/api/auth/me", token=mine)
+        assert status == 200 and me["is_directory"] and me["permissions"] == [] and not me["is_superuser"], me
+        assert request("GET", "/api/auth/users", token=mine)[0] == 403
+        assert request("GET", "/api/identity/providers", token=mine)[0] == 403
+        status, out = request("PUT", "/api/auth/users/lverdi/permissions", ["firewall.view"], token=token)
+        assert status == 200, out
+        assert request("GET", "/api/firewall/rules", token=mine)[0] == 200
+        # its password is not MADMIN's
+        for path, body in (("/api/auth/me/password", {"current_password": USER_PW, "new_password": LOCAL_PW}),):
+            assert request("POST", path, body, token=mine)[0] == 400
+        assert request("PATCH", "/api/auth/users/lverdi", {"password": LOCAL_PW}, token=token)[0] == 400
+        # a person with panel access is removed there first
+        assert request("DELETE", f"/api/identity/accounts/{account}", token=token)[0] == 409
+
+        samba("user", "disable", "lverdi")
+        status, out = request("POST", f"/api/identity/accounts/{account}/check", token=token)
+        assert status == 200 and out["state"] == "disabled", out
+        assert request("GET", "/api/auth/me", token=mine)[0] == 401
+        assert _token("lverdi", USER_PW)[0] == 401
+    finally:
+        assert request("DELETE", "/api/auth/users/lverdi", token=token)[0] == 204
+
+
+def test_last_local_superuser_stays(token):
+    status, me = request("GET", "/api/auth/me", token=token)
+    status, users = request("GET", "/api/auth/users", token=token)
+    if [u for u in users if u["is_superuser"] and u["is_active"] and u["username"] != me["username"]]:
+        pytest.skip("another superuser exists")
+    status, out = request("PATCH", f"/api/auth/users/{me['username']}", {"is_superuser": False}, token=token)
+    assert status == 400, out

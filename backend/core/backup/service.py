@@ -138,6 +138,9 @@ async def export_config(session: AsyncSession, passphrase: Optional[str] = None)
         users_data = await _export_users(session)
         _write_json(os.path.join(core_dir, "users.json"), users_data)
         logger.info(f"Exported {len(users_data)} users")
+
+        # Directories and people (users and modules refer to them by id)
+        _write_json(os.path.join(core_dir, "identity.json"), await _export_identity(session))
         
         # Firewall rules
         firewall_data = await _export_firewall_rules(session)
@@ -507,6 +510,12 @@ async def _import_plain_archive(session: AsyncSession, archive_path: str) -> dic
         # _import_users silently drops any slug it cannot find. Nothing between
         # here and there references a user row.
         users_file = os.path.join(core_path, "users.json")
+
+        # Directories and people: modules and users refer to them by id
+        identity_file = os.path.join(core_path, "identity.json")
+        if os.path.exists(identity_file):
+            await _import_identity(session, identity_file)
+            await session.commit()
         
         # 2a. Address objects & groups (must precede firewall rules so refs resolve)
         addresses_file = os.path.join(core_path, "addresses.json")
@@ -1001,10 +1010,60 @@ async def _export_users(session: AsyncSession) -> List[dict]:
             "must_change_password": user.must_change_password,
             "password_expires_at": user.password_expires_at.isoformat() if user.password_expires_at else None,
             "preferences": user.preferences,
+            "identity_account_id": str(user.identity_account_id) if user.identity_account_id else None,
             "permissions": permission_slugs
         })
     
     return users_data
+
+
+async def _export_identity(session: AsyncSession) -> dict:
+    """Directories and people. The service account's password travels as it is
+    stored, encrypted with this installation's SECRET_KEY: elsewhere it is
+    typed again, like the SMTP one."""
+    from core.identity.models import IdentityAccount, IdentityProvider
+    providers = (await session.execute(select(IdentityProvider))).scalars().all()
+    accounts = (await session.execute(select(IdentityAccount))).scalars().all()
+    return {
+        "providers": [p.model_dump(mode="json", exclude={"last_ok", "last_error", "lapsed"}) for p in providers],
+        "accounts": [a.model_dump(mode="json", exclude={"password_ok_at", "last_check", "close_pending"})
+                     for a in accounts],
+    }
+
+
+async def _import_identity(session: AsyncSession, identity_file: str) -> None:
+    """Replace directories and people with the archive's, same ids: users and
+    module rows refer to them."""
+    from core.identity.models import IdentityAccount, IdentityProvider
+
+    with open(identity_file) as f:
+        data = json.load(f)
+    await session.execute(delete(IdentityAccount))
+    await session.execute(delete(IdentityProvider))
+    now = utcnow()
+    for row in data.get("providers", []):
+        # valid until the first check says otherwise, within the grace period
+        session.add(IdentityProvider(**_identity_row(IdentityProvider, row), last_ok=now))
+    await session.flush()
+    for row in data.get("accounts", []):
+        session.add(IdentityAccount(**_identity_row(IdentityAccount, row)))
+    await session.flush()
+
+
+def _identity_row(model, row: dict) -> dict:
+    """The archive's row with the types of the table (known columns only)."""
+    out = {}
+    for key, value in row.items():
+        column = model.__table__.columns.get(key)
+        if column is None:
+            continue
+        kind = column.type.python_type if not isinstance(value, (list, dict)) else None
+        if value is not None and kind is uuid.UUID:
+            value = uuid.UUID(value)
+        elif value is not None and kind is datetime:
+            value = _parse_dt(value)
+        out[key] = value
+    return out
 
 
 async def _export_firewall_rules(session: AsyncSession) -> List[dict]:
@@ -1256,6 +1315,10 @@ def _parse_dt(value):
         return None
 
 
+def _uuid(value):
+    return uuid.UUID(value) if value else None
+
+
 async def _import_users(session: AsyncSession, users_file: str) -> int:
     """Import users from JSON. Creates if new, updates if existing (by username)."""
     from core.auth.models import User, UserPermission, Permission
@@ -1277,6 +1340,8 @@ async def _import_users(session: AsyncSession, users_file: str) -> int:
             # Update existing user (preserve ID)
             existing.email = u_data.get("email") or existing.email
             existing.hashed_password = u_data.get("hashed_password", existing.hashed_password)
+            # With the hash: a user is local or of the directory as in the archive
+            existing.identity_account_id = _uuid(u_data.get("identity_account_id"))
             existing.is_active = u_data.get("is_active", existing.is_active)
             existing.is_superuser = u_data.get("is_superuser", existing.is_superuser)
             existing.is_protected = u_data.get("is_protected", existing.is_protected)
@@ -1297,6 +1362,7 @@ async def _import_users(session: AsyncSession, users_file: str) -> int:
                 username=u_data["username"],
                 email=u_data.get("email"),
                 hashed_password=u_data.get("hashed_password", ""),
+                identity_account_id=_uuid(u_data.get("identity_account_id")),
                 is_active=u_data.get("is_active", True),
                 is_superuser=u_data.get("is_superuser", False),
                 is_protected=u_data.get("is_protected", False),

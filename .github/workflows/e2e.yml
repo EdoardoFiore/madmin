@@ -9,6 +9,10 @@ on:
     branches: [feat/madmin-2]
     tags: ["v2.*"]
   workflow_dispatch:
+    inputs:
+      tests:
+        description: "Only these e2e tests (path under tests/e2e), without the frontend; empty = everything"
+        default: ""
 
 permissions:
   contents: read
@@ -57,14 +61,16 @@ jobs:
       # Install checks, API, firewall, modules, the nftables engine (repair,
       # boot), then real traffic in network namespaces
       - name: System and API (tests/e2e)
-        run: /tmp/e2e/bin/pytest -p no:cacheprovider -v tests/e2e
+        env:
+          ONLY: ${{ inputs.tests }}
+        run: /tmp/e2e/bin/pytest -p no:cacheprovider -v "tests/e2e/$ONLY"
 
       - name: Throughput (fast path benchmark)
         if: always()
         run: cat /tmp/madmin-throughput.txt || true
 
       - name: Frontend (tests/frontend)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.tests }}
         run: /tmp/e2e/bin/pytest -p no:cacheprovider -v tests/frontend --browser chromium --screenshot only-on-failure --output /tmp/e2e-results
 
       - name: Collect logs

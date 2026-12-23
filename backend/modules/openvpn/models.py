@@ -9,6 +9,7 @@ from typing import Optional, List, Dict
 from datetime import datetime
 from sqlmodel import Field, SQLModel, Relationship, JSON, Column
 from core import validation
+from core.identity.models import AccountRead, ImportRequest
 from core.validation import ModuleRuleValidators, VpnInstanceValidators, check_client_name
 from sqlalchemy import Text
 from pydantic import field_validator
@@ -69,6 +70,10 @@ class OvpnInstance(SQLModel, table=True):
     # just the WAN. None = row from before 2.32.0, settled at startup/restore
     nat_lan: Optional[bool] = Field(default=None)
 
+    # Server-only: who may connect. "cert" = whoever has a client's certificate;
+    # "cert_password" = also the password of the account the client belongs to
+    auth_mode: str = Field(default="cert", max_length=20)
+
     # Status
     status: str = Field(default="stopped")  # "stopped", "running"
     # Desired runtime state (persisted). True = should be UP; restored on app startup.
@@ -123,6 +128,9 @@ class OvpnClient(SQLModel, table=True):
     
     # Site-to-site: LANs reachable behind this specific client
     remote_lans: List[str] = Field(default=[], sa_column=Column(JSON))
+
+    # Whose client this is (core.identity account; no foreign key: core table)
+    account_id: Optional[uuid.UUID] = Field(default=None, index=True)
 
     # Status
     revoked: bool = Field(default=False)
@@ -239,6 +247,7 @@ class OvpnInstanceRead(SQLModel):
     site_to_site: bool = False
     site_to_site_lans: List[str] = []
     nat_lan: Optional[bool] = None
+    auth_mode: str = "cert"
     status: str
     endpoint: Optional[str] = None
     ca_cert_expiry: Optional[datetime] = None
@@ -277,6 +286,7 @@ class OvpnClientCreate(SQLModel):
     cert_duration_days: Optional[int] = None
     group_id: Optional[str] = None
     remote_lans: List[str] = []
+    account_id: Optional[uuid.UUID] = None
 
     @field_validator('name', mode='before')
     @classmethod
@@ -289,6 +299,16 @@ class OvpnClientCreate(SQLModel):
         return [validation.ip_network(c, "remote_lans", version=4) for c in (v or [])]
 
 
+class OvpnClientAccount(SQLModel):
+    """Whose client it is, or nobody's."""
+    account_id: Optional[uuid.UUID] = None
+
+
+class OvpnClientsFromDirectory(ImportRequest):
+    """People picked in the directory: an account and a client each."""
+    group_id: Optional[str] = None
+
+
 class OvpnClientRead(SQLModel):
     id: uuid.UUID
     name: str
@@ -299,6 +319,7 @@ class OvpnClientRead(SQLModel):
     created_at: datetime
     last_connection: Optional[datetime]
     remote_lans: List[str] = []
+    account: Optional[AccountRead] = None
     # Live status fields (from management interface)
     is_connected: Optional[bool] = None
     bytes_received: Optional[int] = None
