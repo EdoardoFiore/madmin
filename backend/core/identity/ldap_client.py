@@ -116,6 +116,8 @@ def _addresses(host: str, port: int, dns_server: Optional[str]) -> List[str]:
         import dns.exception
         try:
             return [str(a) for a in _resolver(dns_server).resolve(host, "A")]
+        except dns.exception.Timeout as e:
+            raise DirectoryError("dns", f"{host}: il server DNS {dns_server} non risponde") from e
         except (dns.exception.DNSException, OSError) as e:
             raise DirectoryError("dns", f"{host}: {e}") from e
     try:
@@ -186,6 +188,9 @@ def _open(host: str, tls: str, dns_server: Optional[str], ca_pem: Optional[str],
 
 def _reason(e: Optional[Exception]) -> str:
     text = re.sub(r"\s+", " ", str(e or "nessun indirizzo"))
+    tls = re.search(r"certificate verify failed: (.+?) ?\(_ssl", text)
+    if tls:
+        return tls.group(1)[:200]
     return text[:200]
 
 
@@ -242,6 +247,11 @@ def _int(raw: dict, name: str) -> int:
         return int(_one(raw, name) or 0)
     except ValueError:
         return 0
+
+
+def _filetime(when: datetime) -> int:
+    """100 ns units since 1601, as Active Directory counts time."""
+    return (when - datetime(1601, 1, 1, tzinfo=timezone.utc)) // timedelta(microseconds=1) * 10
 
 
 def _expired(filetime: int, now: Optional[datetime] = None) -> bool:
@@ -354,7 +364,9 @@ class Directory:
         if code not in (0, SIZE_LIMIT):
             raise DirectoryError("search", f"{self.host}: ricerca: {result.get('description')}")
         entries = [e for e in self._conn.response or [] if e.get("type") == "searchResEntry"]
-        return entries, code == SIZE_LIMIT
+        # Samba ignores the size limit of a request
+        over = bool(limit) and len(entries) > limit
+        return entries[:limit] if over else entries, over or code == SIZE_LIMIT
 
     @property
     def base(self) -> str:
@@ -407,6 +419,25 @@ class Directory:
             found.update((p.subject, p) for p in map(person, entries) if p)
         return found
 
+    def _about_to_lock(self, dn: str) -> bool:
+        """One more wrong password would lock the account in the whole domain:
+        the last attempt is left to its owner. Unknown (the service account may
+        not read the count) = no. Fine-grained password policies are not read."""
+        def attrs(where, names):
+            entries, _ = self._search(where, "(objectClass=*)", names, scope=BASE)
+            return (entries[0].get("raw_attributes") or {}) if entries else {}
+        policy = attrs(self.base, ["lockoutThreshold", "lockOutObservationWindow"])
+        threshold = _int(policy, "lockoutThreshold")
+        if threshold <= 0:
+            return False
+        user = attrs(dn, ["badPwdCount", "badPasswordTime"])
+        if _int(user, "badPwdCount") < max(1, threshold - 1):
+            return False
+        # failures older than the window (a negative interval) do not count
+        window = -_int(policy, "lockOutObservationWindow")
+        age = _filetime(datetime.now(timezone.utc)) - _int(user, "badPasswordTime")
+        return not 0 < window < age
+
     def check_password(self, subject: str, password: str) -> Person:
         """The person, or Refused. The bind goes to the controller that answered."""
         if not password:
@@ -416,6 +447,8 @@ class Directory:
             raise Refused("missing")
         if p.state != "ok":
             raise Refused(p.state)
+        if self._about_to_lock(p.dn):
+            raise Refused("limited")
         conn = self._connect(self.host, p.dn, password)
         try:
             if not self._bound(conn):

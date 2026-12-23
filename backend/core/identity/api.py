@@ -134,7 +134,7 @@ async def _verify(session: AsyncSession, account: IdentityAccount, password: str
             session.add(account)
             await session.commit()
             if gone:
-                await service.close_sessions(session, [account], e.code)
+                await service.close_sessions(session, [account], e.code, after=8)
         return Verdict(e.code)
     service.refresh(account, person)
     session.add(account)

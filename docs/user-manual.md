@@ -161,6 +161,9 @@ The accounts of a directory are read again every 5 minutes. Whoever is disabled,
 loses the VPN and the panel. If the directory does not answer, nobody new gets in; open sessions stay for 4
 hours, then they are closed.
 
+If the domain locks accounts after some wrong passwords, MADMIN stops one attempt before: guessing on the VPN or
+the panel cannot lock a person out of the domain. Meanwhile they see "too many attempts" here too.
+
 > A password changed in the directory does not close a VPN session already open. To cut someone off, disable
 > the account in the directory or **Block** it here.
 

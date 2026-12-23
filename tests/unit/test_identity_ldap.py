@@ -76,6 +76,7 @@ class Server(socketserver.ThreadingTCPServer):
                        "userAccountControl": [b"512"], "accountExpires": [b"9223372036854775807"]}
         self.search_code = 0
         self.found = True
+        self.copies = 1
         self.binds, self.plain_binds, self.searches = [], 0, []
 
     def handle_error(self, *_a):
@@ -126,7 +127,8 @@ class Handler(socketserver.BaseRequestHandler):
                     if not tlv(req)[1]:  # no base: the root of the server
                         self._entry(mid, "", {"defaultNamingContext": [b"DC=acme,DC=test"]})
                     elif s.found:
-                        self._entry(mid, DN, s.person)
+                        for _ in range(s.copies):
+                            self._entry(mid, DN, s.person)
                     self._send(mid, "searchResDone", self._result(ldap.SearchResultDone, s.search_code))
                 elif op == 0x42:  # unbind
                     return
@@ -169,6 +171,42 @@ def test_search(dc, pki):
     assert (p.subject, p.login, p.upn, p.display_name, p.state) == (
         str(GUID), "mrossi", "mrossi@acme.test", "Mario Rossi", "ok")
     assert not truncated and dc.binds == ["svc@acme.test"]
+
+
+def test_more_people_than_the_limit(dc, pki):
+    """A server that ignores the size limit (Samba) must not fill the page."""
+    dc.copies = 101
+    with Directory(cfg(pki)) as d:
+        people, truncated = d.users()
+        assert len(people) == 100 and truncated
+        dc.copies = 100
+        assert d.users()[1] is False
+
+
+def test_last_attempt_before_a_domain_lockout_is_not_used(dc, pki):
+    now = lc._filetime(dt.datetime.now(dt.timezone.utc))
+    minute = 60 * 10**7
+    dc.person.update(lockoutThreshold=[b"5"], lockOutObservationWindow=[b"%d" % (-30 * minute)])
+
+    def tries(count, minutes_ago):
+        dc.person.update(badPwdCount=[b"%d" % count], badPasswordTime=[b"%d" % (now - minutes_ago * minute)])
+        dc.binds.clear()
+        with Directory(cfg(pki)) as d:
+            try:
+                d.check_password(str(GUID), "right")
+            except Refused as e:
+                assert DN not in dc.binds
+                return e.code
+        return "ok"
+    assert tries(3, 1) == "ok"
+    assert tries(4, 1) == "limited"
+    assert tries(4, 31) == "ok"  # out of the window: the domain starts again from zero
+    dc.person["lockoutThreshold"] = [b"0"]  # the domain never locks
+    assert tries(50, 1) == "ok"
+    dc.person["lockoutThreshold"] = [b"5"]
+    del dc.person["badPwdCount"]  # not readable by the service account
+    with Directory(cfg(pki)) as d:
+        assert d.check_password(str(GUID), "right").login == "mrossi"
 
 
 def test_group_members_include_nested_and_primary(dc, pki):

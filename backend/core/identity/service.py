@@ -18,6 +18,7 @@ from typing import Callable, Iterable, List, Optional
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.concurrency import spawn_background
 from core.secrets import decrypt_setting
 from core.timeutil import utcnow
 
@@ -128,9 +129,12 @@ async def read_accounts(session: AsyncSession, accounts: Iterable[IdentityAccoun
 
 # --- Closing sessions -----------------------------------------------------------------
 
-async def close_sessions(session: AsyncSession, accounts: Iterable[IdentityAccount], why: str) -> bool:
+async def close_sessions(session: AsyncSession, accounts: Iterable[IdentityAccount], why: str,
+                         after: float = 0) -> bool:
     """End what these accounts have open, now and until it worked. Commits.
-    False when a module could not yet."""
+    False when a module could not yet. `after`: the modules close some seconds
+    later, for a login being refused right now: closed first, the VPN client
+    would never get the answer."""
     from core.auth import service as auth
     from core.auth.models import User
     accounts = list(accounts)
@@ -149,7 +153,17 @@ async def close_sessions(session: AsyncSession, accounts: Iterable[IdentityAccou
     for a in accounts:
         events.system("identity.sessions_closed", f"sessions of {a.login} closed: {why}", level="warning",
                       obj=a.login, data={"reason": why})
+    if after:
+        spawn_background(_close_later(after), "identity-close")
+        return True
     return await close_pending(session)
+
+
+async def _close_later(seconds: float) -> None:
+    from core.database import async_session_maker
+    await asyncio.sleep(seconds)
+    async with async_session_maker() as session:
+        await close_pending(session)
 
 
 async def close_pending(session: AsyncSession) -> bool:

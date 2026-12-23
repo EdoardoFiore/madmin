@@ -8,6 +8,23 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.57.1] - 2026-12-23
+
+Fixes from the tests on two real machines, with a Samba domain controller.
+
+### Fixed
+
+- **Restoring a backup over a module in use**: the VPN modules failed to restore when a tunnel had traffic
+  statistics (IPsec) or a client had a download link (OpenVPN, WireGuard). Those rows, not in the archive,
+  are now removed with what they refer to.
+- **Wrong passwords no longer lock the account in the domain**: with the usual threshold of 5, five wrong
+  attempts on the VPN or the panel locked it everywhere. MADMIN reads the domain's threshold and leaves the last
+  attempt to its owner. The service account must be able to read `badPwdCount`; fine-grained password policies
+  are not read.
+- An account found disabled or expired at the login itself was refused without telling the VPN client why.
+- The directory picker shows at most 100 people also with servers that ignore the limit (Samba).
+- Clearer errors when the certificate is not accepted or the DNS server does not answer.
+
 ## [2.57.0] - 2026-12-23
 
 OpenVPN with user name and password, and Active Directory: people picked by searching the domain can

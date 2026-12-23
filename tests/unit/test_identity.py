@@ -53,7 +53,7 @@ def quiet(monkeypatch):
     monkeypatch.setattr(events, "emit", lambda *a, **k: None)
     closed = []
 
-    async def close(_session, accounts, why):
+    async def close(_session, accounts, why, after=0):
         for a in accounts:
             a.password_ok_at = None
             closed.append((a.login, why))

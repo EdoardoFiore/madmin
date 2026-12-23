@@ -1896,8 +1896,11 @@ async def _import_module_tables(session: AsyncSession, data_file: str, allowed_t
     # Sort tables by FK dependencies using SQLAlchemy metadata reflection
     sorted_tables = await _get_sorted_tables(session, table_names)
     
-    # Delete in reverse order (children first, parents last)
-    for table_name in reversed(sorted_tables):
+    # Delete in reverse order (children first, parents last); first of all what
+    # the archive does not hold but points at these rows (traffic statistics,
+    # download links): it would keep them from being replaced
+    extra = await _dependent_tables(session, sorted_tables)
+    for table_name in list(reversed(await _get_sorted_tables(session, extra))) + list(reversed(sorted_tables)):
         try:
             _validate_sql_identifier(table_name, "table name")
             await session.execute(text(f'DELETE FROM "{table_name}"'))
@@ -2071,6 +2074,27 @@ def _convert_value(v):
         except (ValueError, TypeError):
             return v
     return v
+
+
+async def _dependent_tables(session: AsyncSession, table_names: list) -> list:
+    """The other tables with a foreign key, direct or not, on these."""
+    rows = await session.execute(text("""
+        SELECT DISTINCT child.relname, parent.relname
+        FROM pg_constraint c
+        JOIN pg_class child ON child.oid = c.conrelid
+        JOIN pg_class parent ON parent.oid = c.confrelid
+        WHERE c.contype = 'f' AND child.relnamespace = 'public'::regnamespace
+    """))
+    children: Dict[str, set] = {}
+    for child, parent in rows:
+        children.setdefault(parent, set()).add(child)
+    found, todo = [], list(table_names)
+    while todo:
+        for child in sorted(children.get(todo.pop(), ())):
+            if child not in found and child not in table_names:
+                found.append(child)
+                todo.append(child)
+    return found
 
 
 async def _get_sorted_tables(session: AsyncSession, table_names: list) -> list:

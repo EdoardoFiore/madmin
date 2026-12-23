@@ -7,7 +7,7 @@ import time
 import pytest
 
 from madmin_client import login, request, restart_madmin, sh, wait_for, wait_healthy
-from test_installed import OVPN_HOST, OVPN_PEER_CONF, OVPN_PEER_PID, _ovpn_connected, ovpn_ns  # noqa: F401
+from test_installed import OVPN_HOST, OVPN_PEER_CONF, OVPN_PEER_PID, _db, _ovpn_connected, ovpn_ns  # noqa: F401
 
 BASE = "/api/modules/openvpn/instances"
 LOG = "/var/log/openvpn/e2e-peer.log"
@@ -385,25 +385,34 @@ def test_last_local_superuser_stays(token):
     assert status == 400, out
 
 
-def test_accounts_in_a_backup():
+def test_accounts_in_a_backup(token, server):
     """An archive brings the people back with the same ids: the modules' clients
-    point at them. Last: a restore restarts MADMIN."""
+    point at them. A download link still open, which no archive holds, does not
+    stop the restore of the clients. Last: a restore restarts MADMIN."""
     from test_yy_backup_files import after_restore, export, started
-    token = login()
     status, person = request("POST", "/api/identity/accounts", {
         "login": "e2ebackup", "password": LOCAL_PW, "display_name": "Backup"}, token=token)
     assert status == 201, person
     path = None
     try:
+        status, client = request("POST", f"{BASE}/{server}/clients",
+                                 {"name": "backup-pc", "account_id": person["id"]}, token=token, timeout=300)
+        assert status == 201, client
         name, path = export(token)
         assert request("DELETE", f"/api/identity/accounts/{person['id']}", token=token)[0] == 204
+        assert _db("INSERT INTO ovpn_magic_token (token, client_id, created_at, expires_at) "
+                   "SELECT 'e2e-link', id, now(), now() + interval '1 day' FROM ovpn_client "
+                   "WHERE name = 'backup-pc' RETURNING token")[:1] == ["e2e-link"]
         before = started()
         status, out = request("POST", f"/api/backup/restore/{name}", token=token, timeout=600)
         assert status == 200, out
         token = after_restore(before, out)
         found = request("GET", "/api/identity/accounts?q=e2ebackup", token=token)[1]
         assert [(a["id"], a["state"], a["display_name"]) for a in found] == [(person["id"], "ok", "Backup")]
+        clients = request("GET", f"{BASE}/{server}/clients", token=token)[1]
+        assert [(c["name"], (c["account"] or {}).get("login")) for c in clients] == [("backup-pc", "e2ebackup")]
     finally:
+        request("DELETE", f"{BASE}/{server}", token=token, timeout=180)
         request("DELETE", f"/api/identity/accounts/{person['id']}", token=token)
         if path:
             sh("rm", "-f", path)
