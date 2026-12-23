@@ -163,7 +163,7 @@ async def _give(session: AsyncSession, errors: Optional[Dict[uuid.UUID, List[str
             continue
         found = list((errors or {}).get(p.id, []))
         for g in p.grants:
-            result = results.get(g["module"], {})
+            result = results.get(g["module"]) or {}  # None: the module failed, said below
             if g["resource"] in result:
                 found.append(result[g["resource"]])
         failed = sorted({g["module"] for g in p.grants if results.get(g["module"], {}) is None})

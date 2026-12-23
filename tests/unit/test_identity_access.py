@@ -53,6 +53,20 @@ def test_grants_of_several_profiles():
     assert [g.resource for g in out["other"]] == ["x"]
 
 
+def test_a_module_that_failed_is_said_on_the_profile(monkeypatch):
+    """run_access_hooks gives None for it (madmind not answering)."""
+    from core.modules.loader import module_loader
+    p = _profile(_grant(), _grant(module="other", resource="x"))
+
+    async def hooks(_s, _grants):
+        return {"openvpn": None, "other": {"x": "x: full"}}
+    monkeypatch.setattr(module_loader, "run_access_hooks", hooks)
+    monkeypatch.setattr(profiles, "_pending", False)
+    assert asyncio.run(profiles._give(Rows([], [p]))) is False
+    assert "openvpn: accessi non aggiornati" in p.last_error and "x: full" in p.last_error
+    assert profiles._pending is True
+
+
 def test_forget():
     p = _profile(_grant(role="g1"), _grant(resource="lab"), _grant(module="other"))
     asyncio.run(profiles.forget(Rows([p]), "openvpn", "office", role="g1"))

@@ -13,7 +13,8 @@ and takes the answer back (`ovpn_auth_decide`). A client gets in when
 
 The certificate comes first, so without one nobody can try passwords. After
 the first login OpenVPN gives the client a token: renewals and reconnections
-with it come here too, and are refused when the account is no longer valid.
+with it come here too, and are refused when the account is no longer valid or
+its sessions were closed after that login (`login_key`).
 
 Nobody answering means nobody gets in: madmind refuses after 45 seconds. The
 sessions already open are not touched. The password is never logged.
@@ -21,6 +22,7 @@ sessions already open are not touched. The password is never logged.
 import asyncio
 import base64
 import binascii
+import hashlib
 import logging
 import re
 
@@ -58,6 +60,14 @@ def split_code(password: str) -> tuple[str, str]:
         return password, ""
 
 
+def login_key(req: dict) -> str:
+    """Which login a token comes from: OpenVPN's session id, the same from the
+    login to the last renewal, on this server and for this client. "" = not said."""
+    if not req.get("session_id"):
+        return ""
+    return hashlib.sha256("\n".join((req["instance"], req["common_name"], req["session_id"])).encode()).hexdigest()
+
+
 async def decide(session, req: dict) -> tuple[bool, str, str]:
     """(allowed, reason for the client, reason for the log)."""
     row = (await session.execute(
@@ -81,13 +91,13 @@ async def decide(session, req: dict) -> tuple[bool, str, str]:
         # connected before the codes were asked for
         return False, SESSION + "one-time code required", "one-time codes not set up"
     if state == "token":
-        verdict = await identity.still_valid(session, account.id)
+        verdict = await identity.still_valid(session, account.id, login_key(req))
         # the token is no use any more: the client asks for the password
         prefix = SESSION if verdict.code == "credentials" else ""
     elif state == "password":
         password, code = split_code(req.get("password") or "")
         verdict = await identity.verify_password(session, account.id, password, use="vpn",
-                                                 second_factor=row[2], code=code)
+                                                 second_factor=row[2], code=code, login_key=login_key(req))
         prefix = ""
         if row[2] and verdict.code == "credentials":
             return False, identity.MESSAGES["code"], verdict.code

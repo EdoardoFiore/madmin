@@ -171,6 +171,20 @@ def test_local_account(token, server):
         peer.connect("e2e.anna", LOCAL_PW)
         peer.wait_up()
 
+        # new password while this device is off, then a login from another one:
+        # the token it still has must not open anything again
+        peer.signal("STOP")
+        new_pw = LOCAL_PW + "-new"
+        status, out = request("PATCH", f"/api/identity/accounts/{person['id']}", {"password": new_pw}, token=token)
+        assert status == 200, out
+        assert _db(f"SELECT count(*) FROM identity_login WHERE account_id = '{person['id']}'")[:1] == ["0"]
+        _db(f"UPDATE identity_account SET password_ok_at = now() WHERE id = '{person['id']}' RETURNING id")
+        peer.signal("CONT")
+        peer.signal("USR1")
+        peer.wait_refused("AUTH_FAILED", was_up=True)
+        peer.connect("e2e.anna", new_pw)
+        peer.wait_up()
+
         # no password in any log
         for unit in ("madmin", "madmind", f"openvpn-server@{server}"):
             text = sh("journalctl", "-u", unit, "--no-pager", "-o", "cat").stdout

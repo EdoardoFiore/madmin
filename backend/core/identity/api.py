@@ -24,10 +24,11 @@ import asyncio
 import logging
 import uuid
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import List, Optional
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.timeutil import utcnow
@@ -35,7 +36,7 @@ from core.timeutil import utcnow
 from . import service, totp
 from .access import Grant, forget, give_soon, granted, users_of
 from .ldap_client import DirectoryError, Refused
-from .models import AccountRead, IdentityAccount, IdentityProvider, ImportRequest, SourceRead
+from .models import AccountRead, IdentityAccount, IdentityLogin, IdentityProvider, ImportRequest, SourceRead
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +64,8 @@ MESSAGES = {
 }
 # Not about the person: worth trying again with the same password
 TEMPORARY = ("unreachable", "limited")
+# Logins are forgotten after this: longer than any token lives (OpenVPN: 12 hours)
+LOGIN_KEPT = timedelta(hours=24)
 
 
 @dataclass(frozen=True)
@@ -98,12 +101,14 @@ def matches(account: IdentityAccount, typed: str) -> bool:
 
 async def verify_password(session: AsyncSession, account_id: uuid.UUID, password: str,
                           use: Optional[str] = None, second_factor: bool = False,
-                          code: Optional[str] = None) -> Verdict:
+                          code: Optional[str] = None, login_key: Optional[str] = None) -> Verdict:
     """The account's password, and that it may sign in. `second_factor`: also
     the one-time code, looked at first, so that with a wrong one the directory
     is not asked and no attempt is spent in the domain. `use` names who asks
     and counts the failures under MADMIN's own login limits, so guessing here
-    does not lock the account in the domain; without it the caller does. Commits."""
+    does not lock the account in the domain; without it the caller does.
+    `login_key`: this login gives a token, checked later with the same key
+    (`still_valid`). Commits."""
     from core.auth.rate_limiter import login_rate_limiter
 
     account = await session.get(IdentityAccount, account_id)
@@ -133,8 +138,16 @@ async def verify_password(session: AsyncSession, account_id: uuid.UUID, password
     if verdict.ok:
         account.password_ok_at = account.last_login = utcnow()
         session.add(account)
+        if login_key:
+            await _remember(session, account.id, login_key)
     await session.commit()
     return verdict
+
+
+async def _remember(session: AsyncSession, account_id: uuid.UUID, key: str) -> None:
+    await session.execute(delete(IdentityLogin).where(
+        (IdentityLogin.key == key) | (IdentityLogin.created_at < utcnow() - LOGIN_KEPT)))
+    session.add(IdentityLogin(key=key, account_id=account_id))
 
 
 async def _verify(session: AsyncSession, account: IdentityAccount, password: str) -> Verdict:
@@ -171,15 +184,17 @@ async def _verify(session: AsyncSession, account: IdentityAccount, password: str
     return Verdict("ok" if account.enabled else "blocked")
 
 
-async def still_valid(session: AsyncSession, account_id: uuid.UUID) -> Verdict:
-    """Whether an account may keep what a password opened before. Does not ask
-    the directory: the checks keep the state at most some minutes old."""
+async def still_valid(session: AsyncSession, account_id: uuid.UUID, login_key: str) -> Verdict:
+    """Whether an account may keep what the login with this key opened. Does not
+    ask the directory: the checks keep the state at most some minutes old."""
     account = await session.get(IdentityAccount, account_id)
     if account is None:
         return Verdict("missing")
     state = service.state_of(account, await service.provider_of(session, account))
-    if state == "ok" and account.password_ok_at is None:
-        state = "credentials"  # its sessions were closed: the password again
+    if state == "ok":
+        login = await session.get(IdentityLogin, login_key)
+        if account.password_ok_at is None or login is None or login.account_id != account.id:
+            state = "credentials"  # its sessions were closed: the password again
     return Verdict(state)
 
 

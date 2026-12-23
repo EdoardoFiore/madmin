@@ -12,7 +12,7 @@ from core.auth import service as auth
 from core.auth.rate_limiter import login_rate_limiter
 from core.identity import api, service
 from core.identity.ldap_client import DirectoryError, Person, Refused
-from core.identity.models import IdentityAccount, IdentityProvider, ProviderWrite
+from core.identity.models import IdentityAccount, IdentityLogin, IdentityProvider, ProviderWrite
 from core.identity.router import _password_for
 from core.timeutil import utcnow
 
@@ -29,9 +29,12 @@ class Session:
         return self.rows.get(key)
 
     def add(self, row):
-        self.rows[row.id] = row
+        self.rows[row.key if isinstance(row, IdentityLogin) else row.id] = row
 
     async def commit(self):
+        pass
+
+    async def execute(self, _q):
         pass
 
     async def refresh(self, _row, _names=None):
@@ -153,7 +156,9 @@ def test_local_password():
 
 def test_renewal():
     def valid(p, a):
-        return asyncio.run(api.still_valid(Session(*(r for r in (p, a) if r)), a.id)).code
+        s = Session(p, a)
+        s.add(IdentityLogin(key="k", account_id=a.id))
+        return asyncio.run(api.still_valid(s, a.id, "k")).code
     p, a = ad()
     assert valid(p, a) == "ok"
     p.last_ok = utcnow() - service.GRACE + timedelta(minutes=5)
@@ -164,7 +169,114 @@ def test_renewal():
                          ({"password_ok_at": None}, "credentials")):
         p, a = ad(**change)
         assert valid(p, a) == code
-    assert asyncio.run(api.still_valid(Session(), uuid.uuid4())).code == "missing"
+    assert asyncio.run(api.still_valid(Session(), uuid.uuid4(), "k")).code == "missing"
+
+
+def test_a_new_login_does_not_bring_older_tokens_back(directory):
+    p, a = ad(password_ok_at=None)
+    s = Session(p, a)
+
+    def valid(key):
+        return asyncio.run(api.still_valid(s, a.id, key)).code
+
+    def login(key):
+        return asyncio.run(api.verify_password(s, a.id, "x", use="vpn", login_key=key)).code
+    assert login("laptop") == "ok" and valid("laptop") == "ok"
+    # what close_sessions does
+    del s.rows["laptop"]
+    a.password_ok_at = None
+    assert login("phone") == "ok"
+    assert valid("phone") == "ok" and valid("laptop") == valid("") == "credentials"
+    s.add(IdentityLogin(key="other", account_id=uuid.uuid4()))
+    assert valid("other") == "credentials"
+    directory["value"] = Refused("credentials")
+    login("wrong")
+    assert "wrong" not in s.rows
+
+
+def test_closing_sessions_forgets_the_logins(monkeypatch):
+    monkeypatch.undo()  # the real close_sessions
+    from core.events import service as events
+    monkeypatch.setattr(events, "emit", lambda *a, **k: None)
+    _, a = ad()
+    asked = []
+
+    class Db(Session):
+        async def execute(self, q):
+            asked.append(str(q))
+            return NS(scalars=lambda: NS(all=lambda: []))
+    assert asyncio.run(service.close_sessions(Db(a), [a], "why")) is True
+    assert any(q.startswith("DELETE FROM identity_login") for q in asked) and a.password_ok_at is None
+
+
+def test_no_connection_held_while_the_directory_answers(monkeypatch):
+    """The transaction ends before the call: the pool is smaller than the logins at once."""
+    p, _ = ad()
+    order = []
+
+    class Db(Session):
+        async def commit(self):
+            order.append("commit")
+    monkeypatch.setattr(service.ldap_client, "with_directory", lambda *_a: order.append("directory"))
+    asyncio.run(service.ask(Db(p), p, None))
+    assert order[:2] == ["commit", "directory"]
+
+
+def test_checks_go_on_when_a_module_is_in_trouble(monkeypatch):
+    from core import database
+    from core.identity import access
+    checked, ids = [], [uuid.uuid4(), uuid.uuid4()]
+
+    class Db:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            pass
+
+        async def execute(self, _q):
+            return NS(scalars=lambda: NS(all=lambda: ids))
+
+        async def get(self, _model, key):
+            return NS(id=key)
+
+    async def broken(*_a):
+        raise RuntimeError("module")
+
+    async def check(_s, provider):
+        checked.append(provider.id)
+
+    async def stop(_seconds):
+        raise asyncio.CancelledError
+    monkeypatch.setattr(database, "async_session_maker", Db)
+    monkeypatch.setattr(service, "close_pending", broken)
+    monkeypatch.setattr(access, "retry", broken)
+    monkeypatch.setattr(access, "sync", broken)
+    monkeypatch.setattr(service, "check", check)
+    monkeypatch.setattr(service, "asyncio", NS(sleep=stop, CancelledError=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(service.run_checks())
+    assert checked == ids
+
+
+def test_restore_moves_a_person_to_the_user_of_the_archive():
+    from core.auth.models import User
+    from core.backup.service import _free_directory_people
+    person, other = uuid.uuid4(), uuid.uuid4()
+    now = User(username="mario", hashed_password="!", identity_account_id=person)
+    same = User(username="anna", hashed_password="!", identity_account_id=other)
+
+    class Db(Session):
+        async def execute(self, _q):
+            return NS(scalars=lambda: NS(all=lambda: [now, same]))
+
+        async def flush(self):
+            pass
+    asyncio.run(_free_directory_people(Db(), [
+        {"username": "mrossi", "identity_account_id": str(person)},
+        {"username": "anna", "identity_account_id": str(other)}, {"username": "admin"}]))
+    assert now.identity_account_id is None and not now.is_active and now.tokens_valid_after
+    assert same.identity_account_id == other and same.is_active
 
 
 def test_refresh_closes_once():

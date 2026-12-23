@@ -17,7 +17,7 @@ import uuid
 from datetime import timedelta
 from typing import Callable, Iterable, List, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.concurrency import spawn_background
@@ -26,7 +26,7 @@ from core.timeutil import utcnow
 
 from . import ldap_client, totp
 from .ldap_client import Config, DirectoryError, Person
-from .models import AccessMember, AccessProfile, AccountRead, IdentityAccount, IdentityProvider
+from .models import AccessMember, AccessProfile, AccountRead, IdentityAccount, IdentityLogin, IdentityProvider
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +52,9 @@ async def in_thread(fn: Callable, *args):
 async def ask(session: AsyncSession, provider: IdentityProvider, fn: Callable):
     """fn(Directory) on a provider, with its state kept up to date. Commits."""
     cfg = config_of(provider)
+    # The connection goes back to the pool: a slow directory would otherwise
+    # hold one for each login, and stop the whole panel
+    await session.commit()
     try:
         out = await in_thread(ldap_client.with_directory, cfg, fn)
     except DirectoryError as e:
@@ -156,6 +159,7 @@ async def close_sessions(session: AsyncSession, accounts: Iterable[IdentityAccou
         a.password_ok_at = None
         session.add(a)
     ids = [a.id for a in accounts]
+    await session.execute(delete(IdentityLogin).where(IdentityLogin.account_id.in_(ids)))
     for user in (await session.execute(select(User).where(User.identity_account_id.in_(ids)))).scalars().all():
         auth.revoke_sessions(user)
         session.add(user)
@@ -243,31 +247,41 @@ async def run_checks() -> None:
     from . import access
     from core.database import async_session_maker
     due: dict = {}
-    while True:
+
+    async def step(what: str, fn: Callable):
+        """One part of the round, in a session of its own: when it fails the
+        others go on, or a module in trouble would stop the directories' checks."""
         try:
             async with async_session_maker() as session:
-                await close_pending(session)
-                await access.retry(session)
-                ids = (await session.execute(
-                    select(IdentityProvider.id).where(IdentityProvider.enabled == True))).scalars().all()  # noqa: E712
-            for pid in ids:
-                if time.monotonic() < due.get(pid, 0):
-                    continue
-                due[pid] = time.monotonic() + CHECK_EVERY
-                async with async_session_maker() as session:
-                    provider = await session.get(IdentityProvider, pid)
-                    if provider is None:
-                        continue
-                    try:
-                        await check(session, provider)
-                        await access.sync(session, provider)
-                    except DirectoryError:
-                        await lapse(session, provider)
-        except asyncio.CancelledError:
-            raise
+                return await fn(session)
         except Exception as e:
-            logger.error(f"identity checks: {e}", exc_info=True)
+            logger.error(f"identity checks: {what}: {e}", exc_info=True)
+
+    async def enabled(session: AsyncSession) -> list:
+        return (await session.execute(
+            select(IdentityProvider.id).where(IdentityProvider.enabled == True))).scalars().all()  # noqa: E712
+
+    while True:
+        await step("sessions to close", close_pending)
+        await step("access profiles", access.retry)
+        for pid in await step("directories", enabled) or []:
+            if time.monotonic() < due.get(pid, 0):
+                continue
+            due[pid] = time.monotonic() + CHECK_EVERY
+            await step(f"directory {pid}", lambda session: _check_provider(session, pid))
         await asyncio.sleep(TICK)
+
+
+async def _check_provider(session: AsyncSession, provider_id: uuid.UUID) -> None:
+    from . import access
+    provider = await session.get(IdentityProvider, provider_id)
+    if provider is None:
+        return
+    try:
+        await check(session, provider)
+        await access.sync(session, provider)
+    except DirectoryError:
+        await lapse(session, provider)
 
 
 # --- Import --------------------------------------------------------------------------

@@ -474,6 +474,10 @@ pub struct OvpnAuthRequest {
     pub username: String,
     pub password: String,
     pub state: OvpnAuthState,
+    /// OpenVPN's id of the session the token belongs to: the same from the
+    /// login to its last renewal.
+    #[serde(default)]
+    pub session_id: String,
     /// Where the client connects from.
     pub address: String,
     /// The session is up: a renegotiation, not a new login.

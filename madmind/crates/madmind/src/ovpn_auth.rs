@@ -167,6 +167,7 @@ impl Reading {
             "password" => r.password = value,
             "common_name" => r.common_name = value,
             "untrusted_ip" | "untrusted_ip6" => r.address = value,
+            "session_id" => r.session_id = value,
             // OpenVPN checked the token's signature itself
             "session_state" => {
                 r.state = match value.as_str() {
@@ -392,7 +393,7 @@ mod tests {
 
     const LOGIN: &str = ">CLIENT:CONNECT,7,1\r\n>CLIENT:ENV,n_clients=0\r\n>CLIENT:ENV,username=mrossi\r\n\
         >CLIENT:ENV,password=p=w,\"d\r\n>CLIENT:ENV,common_name=laptop\r\n>CLIENT:ENV,untrusted_ip=198.51.100.7\r\n\
-        >CLIENT:ENV,session_state=Initial\r\n>CLIENT:ENV,END\r\n";
+        >CLIENT:ENV,session_state=Initial\r\n>CLIENT:ENV,session_id=c2Vzc2lvbi0x\r\n>CLIENT:ENV,END\r\n";
 
     async fn next(r: &mut Reader) -> String {
         let line = tokio::time::timeout(Duration::from_secs(5), r.next_line()).await;
@@ -456,6 +457,7 @@ mod tests {
         let r = &got[0];
         assert_eq!((r.instance.as_str(), r.common_name.as_str(), r.username.as_str()), ("office", "laptop", "mrossi"));
         assert_eq!((r.password.as_str(), r.address.as_str()), ("p=w,\"d", "198.51.100.7"));
+        assert_eq!(r.session_id, "c2Vzc2lvbi0x");
         assert!(!format!("{r:?}").contains("p=w"));
         // handed out once
         assert!(auth.wait(Duration::from_millis(20)).await.is_empty());

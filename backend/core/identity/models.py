@@ -71,12 +71,24 @@ class IdentityAccount(SQLModel, table=True):
     totp_last_step: Optional[int] = Field(default=None)
 
     # When a password was last accepted; emptied when the account's sessions are
-    # closed, so an OpenVPN token issued before opens nothing any more
+    # closed (which login a token comes from: IdentityLogin)
     password_ok_at: Optional[datetime] = Field(default=None)
     last_login: Optional[datetime] = Field(default=None)
     last_check: Optional[datetime] = Field(default=None)
     # Its sessions still have to be closed (retried until every module did)
     close_pending: bool = Field(default=False)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class IdentityLogin(SQLModel, table=True):
+    """A login a service gave a token for (an OpenVPN session): the token is
+    good only while its login is here. Closing the account's sessions deletes
+    them all, so a later login does not bring the older tokens back. Not in
+    the backup."""
+    __tablename__ = "identity_login"
+
+    key: str = Field(primary_key=True, max_length=64)  # SHA-256, made by the service
+    account_id: uuid.UUID = Field(index=True)
     created_at: datetime = Field(default_factory=utcnow)
 
 

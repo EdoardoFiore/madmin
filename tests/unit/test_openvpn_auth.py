@@ -36,18 +36,21 @@ class Session:
 
 def req(**kw):
     return {**dict(id=7, instance="office", common_name="laptop", username="ACME\\mrossi", password="s3cret",
-                   state="password", address="198.51.100.7", reauth=False), **kw}
+                   state="password", address="198.51.100.7", reauth=False, session_id="c2Vzc2lvbi0x"), **kw}
 
 
 @pytest.fixture(autouse=True)
 def verdicts(monkeypatch):
-    v = {"password": "ok", "token": "ok", "asked": []}
+    v = {"password": "ok", "token": "ok", "asked": [], "keys": []}
 
-    async def verify_password(_s, account_id, password, use=None, second_factor=False, code=None):
+    async def verify_password(_s, account_id, password, use=None, second_factor=False, code=None,
+                              login_key=None):
+        v["keys"].append(login_key)
         v["asked"].append(("password", password, use) + ((code,) if second_factor else ()))
         return identity.Verdict(v["password"])
 
-    async def still_valid(_s, account_id):
+    async def still_valid(_s, account_id, login_key):
+        v["keys"].append(login_key)
         v["asked"].append(("token",))
         return identity.Verdict(v["token"])
     monkeypatch.setattr(identity, "verify_password", verify_password)
@@ -90,6 +93,17 @@ def test_token(verdicts):
     for state in ("expired", None, "anything"):
         ok, reason, _ = decide(state=state)
         assert not ok and reason.startswith("SESSION:")
+
+
+def test_a_token_belongs_to_its_login(verdicts):
+    decide()
+    decide(state="token")
+    decide(state="token", session_id="another")
+    decide(state="token", common_name="phone")
+    decide(state="token", session_id="")
+    login, same, *others = verdicts["keys"]
+    assert login == same and len(login) == 64
+    assert login not in others and others[-1] == ""
 
 
 def test_one_time_code(verdicts):
