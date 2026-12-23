@@ -107,8 +107,8 @@ def test_nothing_half_configured(token):
     assert "Managed LAN NOT configured" in LOG and "nosuch0" in LOG
     state = managed(token)
     assert state["enabled"] is False and state["locked_interfaces"] == []
-    modules = request("GET", "/api/modules/", token=token)[1]
-    assert not [m for m in modules if m["id"] == "dhcp" and m.get("enabled")]
+    modules = request("GET", "/api/modules/available", token=token)[1]
+    assert not [m for m in modules if m["id"] == "dhcp" and m["enabled"]]
     assert request("GET", "/api/settings/system", token=token)[1]["wan_protection_enabled"] is False
 
 
