@@ -1038,10 +1038,11 @@ async def _export_identity(session: AsyncSession) -> dict:
 async def _import_identity(session: AsyncSession, identity_file: str) -> None:
     """Replace directories and people with the archive's, same ids: users and
     module rows refer to them."""
-    from core.identity.models import AccessMember, AccessProfile, IdentityAccount, IdentityProvider
+    from core.identity.models import AccessMember, AccessProfile, IdentityAccount, IdentityLogin, IdentityProvider
 
     with open(identity_file) as f:
         data = json.load(f)
+    await session.execute(delete(IdentityLogin))
     await session.execute(delete(AccessMember))
     await session.execute(delete(AccessProfile))
     await session.execute(delete(IdentityAccount))
@@ -1321,6 +1322,25 @@ def _uuid(value):
     return uuid.UUID(value) if value else None
 
 
+async def _free_directory_people(session: AsyncSession, users_data: list) -> None:
+    """A person of the directory has one panel user. Where the archive gives
+    them another than now, the present one lets go first (and cannot sign in,
+    unless the archive says otherwise): both at once would stop the restore."""
+    from core.auth.models import User
+    from core.auth.service import revoke_sessions
+    owner = {_uuid(u["identity_account_id"]): u["username"] for u in users_data if u.get("identity_account_id")}
+    if not owner:
+        return
+    for user in (await session.execute(select(User).where(User.identity_account_id.in_(list(owner))))).scalars().all():
+        if owner[user.identity_account_id] != user.username:
+            logger.warning(f"user {user.username} disabled: in the archive that person is "
+                           f"{owner[user.identity_account_id]}")
+            user.identity_account_id, user.is_active = None, False
+            revoke_sessions(user)
+            session.add(user)
+    await session.flush()
+
+
 async def _import_users(session: AsyncSession, users_file: str) -> int:
     """Import users from JSON. Creates if new, updates if existing (by username)."""
     from core.auth.models import User, UserPermission, Permission
@@ -1328,6 +1348,7 @@ async def _import_users(session: AsyncSession, users_file: str) -> int:
     with open(users_file) as f:
         users_data = json.load(f)
 
+    await _free_directory_people(session, users_data)
     count = 0
     for u_data in users_data:
         totp_secret, totp_enabled, totp_locked, backup_codes = _resolve_totp_fields(u_data)
