@@ -86,6 +86,20 @@ def test_madmind_answers():
     assert status == 200 and info["available"] is True, info
 
 
+def test_health_warmup_after_a_restart():
+    """HTTP 200 all along (updater and installer rely on it), `warmup` in the text;
+    a restart of madmind alone counts too."""
+    out = restart_madmin()
+    assert out["status"] == "warmup" and out["database"] == "connected", out
+    assert 200 < out["warmup_remaining_s"] <= 300, out
+    time.sleep(15)
+    before = wait_healthy()["warmup_remaining_s"]
+    assert before < out["warmup_remaining_s"] - 10
+    sh("systemctl", "restart", "madmind")
+    time.sleep(7)
+    assert wait_healthy()["warmup_remaining_s"] > before
+
+
 def test_madmind_refuses_other_users():
     """Only root (and the uids/gids given to it) may talk to madmind."""
     res = subprocess.run(["sudo", "-n", "-u", "nobody", "/opt/madmin/current/native/madmind", "health"],

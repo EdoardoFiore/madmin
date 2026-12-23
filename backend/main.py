@@ -594,6 +594,7 @@ def create_app() -> FastAPI:
     Creates and configures the FastAPI application.
     """
     from core.openapi import CORE_TAGS, setup_openapi
+    from core.system import warmup  # noqa: F401  the 5 minutes count from here, not from the first health check
 
     app = FastAPI(
         title="MADMIN",
@@ -715,18 +716,20 @@ def create_app() -> FastAPI:
         Health check endpoint, unauthenticated (installer, monitoring). 503
         when the database is unreachable, so a probe reading only the status
         code sees the outage. The version is not disclosed here.
+
+        `status` is `warmup` for the first 5 minutes after MADMIN or madmind
+        started, with the seconds left in `warmup_remaining_s`. The code stays
+        200: the updater and the installer take it as "it started".
         """
         from core.database import check_db_connection
+        from core.system.warmup import warmup_remaining
 
-        db_healthy = await check_db_connection()
-
-        return JSONResponse(
-            status_code=200 if db_healthy else 503,
-            content={
-                "status": "healthy" if db_healthy else "degraded",
-                "database": "connected" if db_healthy else "disconnected",
-            },
-        )
+        if not await check_db_connection():
+            return JSONResponse(status_code=503, content={"status": "degraded", "database": "disconnected"})
+        remaining = await warmup_remaining()
+        if remaining:
+            return {"status": "warmup", "database": "connected", "warmup_remaining_s": remaining}
+        return {"status": "healthy", "database": "connected"}
     
     # Mount static frontend files
     # This should be done after all API routes

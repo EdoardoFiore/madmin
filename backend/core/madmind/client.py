@@ -238,6 +238,7 @@ class MockMadmindClient(MadmindClient):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._started = time.monotonic()
         self.pending_until: Optional[int] = None
         self.last_commit: Optional[dict] = None
         # WireGuard: the interfaces of the last wg_apply, by name
@@ -453,7 +454,7 @@ class MockMadmindClient(MadmindClient):
         if method == "hello":
             return {"daemon": "mock", "protocol": PROTOCOL_VERSION}
         if method == "health":
-            return {"status": "ok", "uptime_s": 0, "pid": os.getpid()}
+            return {"status": "ok", "uptime_s": int(time.monotonic() - self._started), "pid": os.getpid()}
         if method == "firewall_compile":
             # No compiler in process: the counts, and a script that says so
             ruleset = params or {}

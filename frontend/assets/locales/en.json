@@ -180,6 +180,7 @@
         "registeredUsers": "Registered users",
         "operational": "Operational",
         "degraded": "Degraded",
+        "warmup": "Just started",
         "connected": "Connected",
         "disconnected": "Disconnected",
         "unknown": "Unknown",

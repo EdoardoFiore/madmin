@@ -8,6 +8,17 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.61.0] - 2026-12-23
+
+An automation can tell a machine that has just started from one that is stable.
+
+### Changed
+
+- `/api/health` answers `"status": "warmup"` for the first 5 minutes after MADMIN or madmind started, with the seconds
+  left in `warmup_remaining_s`; then `healthy` as before. A restart, an update or a reboot starts the 5 minutes again.
+  The HTTP code does not change (200, or 503 without the database): only who reads `status` sees the difference.
+  The dashboard shows "Just started".
+
 ## [2.60.0] - 2026-12-23
 
 One place to create users, and a directory that can be narrowed.

@@ -180,6 +180,7 @@
         "registeredUsers": "Utenti registrati",
         "operational": "Operativo",
         "degraded": "Degradato",
+        "warmup": "Avviato da poco",
         "connected": "Connesso",
         "disconnected": "Disconnesso",
         "unknown": "Sconosciuto",

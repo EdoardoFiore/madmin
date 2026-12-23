@@ -12,7 +12,8 @@ journalctl -u madmin -u madmind -b -n 200 --no-pager
 python3 /opt/madmin/updater/madmin-update status
 ```
 
-The health check answers `healthy`, or 503 when the database cannot be reached.
+The health check answers `warmup` for the first 5 minutes after MADMIN or madmind started, then `healthy`; 503 when
+the database cannot be reached.
 
 | Symptom | Where to start |
 |---|---|
