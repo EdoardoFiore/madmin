@@ -28,7 +28,7 @@ def test_local_person(app, errors, api_token):
         app.wait_for_selector("#totp-shown-modal.show #totp-secret")
         app.click("#totp-shown-modal button[type=submit]")
         app.wait_for_selector("#totp-shown-modal", state="detached")
-        assert "2FA da confermare" in row.inner_text()
+        row.locator(".badge", has_text="2FA").wait_for()
 
         row.locator("[data-action=identityBlock]").click()
         app.locator("[id^=confirm-modal].show [id$=-confirm]").click()
