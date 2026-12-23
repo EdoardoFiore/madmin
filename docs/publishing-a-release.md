@@ -127,8 +127,8 @@ In the repository, on a branch:
   reinstalled;
 - a change to the database schema has its step in `backend/core/migrations/` (see RELEASING.md).
 
-Commit, push, green CI, then an annotated tag `vX.Y.Z` (on the release branch, `feat/madmin-2` for
-MADMIN 2) and push of the tag.
+Commit, push, green CI, then an annotated tag `vX.Y.Z` (on `main` for MADMIN 2) and push
+of the tag.
 
 ## 2. Build
 

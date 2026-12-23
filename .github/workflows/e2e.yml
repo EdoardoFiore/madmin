@@ -6,7 +6,7 @@ name: e2e
 
 on:
   push:
-    branches: [feat/madmin-2]
+    branches: [main]
     tags: ["v2.*"]
   workflow_dispatch:
     inputs:

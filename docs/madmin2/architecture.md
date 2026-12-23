@@ -397,7 +397,7 @@ as `madmind module-task`. Outside madmind only unprivileged commands remain (`qr
 
 ## Versions
 
-- `feat/madmin-2` → 2.x (first block 2.0.0). Every pushed block carries a bump, a CHANGELOG entry and
+- `main` → 2.x (`feat/madmin-2` until 2.56.5; first block 2.0.0). Every pushed block carries a bump, a CHANGELOG entry and
   a tag.
 - The 1.5.x line (`feat/manager-agent`, 24.04) receives fixes only. Fixes are carried forward to 2.x
   with cherry-pick.

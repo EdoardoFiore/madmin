@@ -94,7 +94,7 @@ Use a committed revision and record its full SHA. `git archive` excludes uncommi
 ```powershell
 git status --short
 git fetch origin --tags      # origin: the GitHub repository; use your remote's name if different
-$Commit = (git rev-parse --verify "origin/feat/madmin-2^{commit}").Trim()   # or a tag, e.g. "v2.56.2^{commit}"
+$Commit = (git rev-parse --verify "origin/main^{commit}").Trim()   # or a tag, e.g. "v2.61.2^{commit}"
 $Archive = Join-Path $env:TEMP "madmin-$Commit.tar"
 git -c core.autocrlf=false archive --format=tar --output=$Archive $Commit
 & $MP transfer $Archive "madmin-stage:/tmp/madmin.tar"

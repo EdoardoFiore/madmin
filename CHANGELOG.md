@@ -8,6 +8,16 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.61.4] - 2026-12-23
+
+`main` is the branch of MADMIN 2; no change in behaviour.
+
+### Changed
+
+- The e2e tests run on every push to `main` (they followed `feat/madmin-2`), besides the `v2.*` tags.
+- The staging, release and architecture documents name `main` instead of `feat/madmin-2`. The staging procedure
+  installed 2.56.5.
+
 ## [2.61.3] - 2026-12-23
 
 Documentation only; no change in behaviour.
