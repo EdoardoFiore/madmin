@@ -35,6 +35,7 @@ One place to create users, and a directory that can be narrowed.
 - **Managed LAN** (`--provision-lan`): the address range changed in the DHCP module went back to the default at the
   next restart, and the DNS servers changed through the provisioning API did not reach the clients.
 - The installer says when it ignores an unknown option, such as `-flw` for `-f -l -w`.
+- A window closed while it was still appearing (a quick click on Close, a save answered at once) stayed open.
 
 ## [2.59.0] - 2026-12-23
 

@@ -64,6 +64,24 @@ def test_page_left_open_during_an_update(app, errors):
     assert not errors, errors
 
 
+def test_modal_closed_while_appearing(app, errors):
+    """Bootstrap alone ignores hide() during the fade in."""
+    app.evaluate("""() => {
+        const el = document.createElement('div');
+        el.id = 'quick-modal';
+        el.className = 'modal fade';
+        el.innerHTML = '<div class="modal-dialog"><div class="modal-content">x</div></div>';
+        document.body.append(el);
+        el.addEventListener('hidden.bs.modal', () => el.remove());
+        const modal = new bootstrap.Modal(el);
+        modal.show();
+        modal.hide();
+    }""")
+    app.wait_for_selector("#quick-modal", state="detached", timeout=5000)
+    assert app.locator(".modal-backdrop").count() == 0
+    assert not errors, errors
+
+
 def test_policy_object_created_from_editor(app, errors, cleanup_objects):
     app.goto(BASE + "/#firewall/standard")
     app.click("#btn-new-policy")
