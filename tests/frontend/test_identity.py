@@ -58,8 +58,9 @@ def test_directory_form(app, errors):
     new(app, "directory")
     app.wait_for_selector("#provider-modal.show")
     assert app.locator("#pv-discover").is_visible() and app.locator("#pv-test").is_visible()
-    # nothing typed: the server says what is missing, in the form
+    # nothing typed: the form points at what is missing, nothing is asked to the server
     app.click("#pv-browse-user")
-    app.wait_for_selector("#pv-browse .alert-danger")
+    assert app.evaluate("document.activeElement.id") == "pv-domain"
+    assert not app.locator("#pv-browse").is_visible()
     assert app.locator("#pane-directories").is_visible()
     assert not errors, errors

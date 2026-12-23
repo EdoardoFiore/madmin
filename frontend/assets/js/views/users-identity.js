@@ -470,9 +470,16 @@ function providerForm(p) {
         }));
     });
 
+    /** The connection is filled in; the browser points at what is missing. */
+    const complete = () => {
+        if (!value(el, '#pv-name')) el.querySelector('#pv-name').value = value(el, '#pv-domain');
+        return el.querySelector('form').reportValidity();
+    };
+
     const browse = el.querySelector('#pv-browse');
     for (const kind of ['user', 'group']) {
         onClick(`#pv-browse-${kind}`, browse, async () => {
+            if (!complete()) return;
             browse.classList.remove('d-none');
             browse.innerHTML = '<div class="text-center py-3"><div class="spinner-border spinner-border-sm"></div></div>';
             // what is typed in the fields may be the mistake being corrected
@@ -500,6 +507,7 @@ function providerForm(p) {
     }
 
     onClick('#pv-test', result, async () => {
+        if (!complete()) return;
         const found = await apiPost(`/identity/providers/test${p ? `?provider_id=${p.id}` : ''}`, read(el));
         result.innerHTML = `
             <div class="alert alert-success mb-0">
