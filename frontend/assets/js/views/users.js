@@ -5,16 +5,17 @@
 import { apiGet, apiPost, apiPatch, apiDelete, apiDeleteWithBody, apiPut } from '../api.js';
 import {
     showToast, confirmDialog, formatDate, emptyState, escapeHtml, escapeAttr, statusBadge,
-    copyButton, strengthMeter, clearOtpInput, refreshStrengthMeters
+    copyButton, strengthMeter, clearOtpInput, refreshStrengthMeters, actionAttrs, registerActions
 } from '../utils.js';
 import { setPageActions, checkPermission, getUser } from '../app.js';
 import { t } from '../i18n.js';
-import { renderPeople, renderDirectories } from './users-identity.js';
-import { renderAccessProfiles } from './users-access.js';
+import { renderPeople, renderDirectories, newLocalPerson, pickPeople, newDirectory } from './users-identity.js';
+import { renderAccessProfiles, newAccessProfile } from './users-access.js';
 
 let users = [];
 let permissions = [];
 let editingUser = null;
+let sources = []; // the directories connected
 
 /**
  * Permission slugs held by the logged-in user ('*' for superusers).
@@ -39,13 +40,8 @@ function canManageTarget(target) {
  * Render the users view
  */
 export async function render(container) {
-    if (checkPermission('users.manage')) {
-        setPageActions(`
-            <button class="btn btn-primary" id="btn-add-user">
-                <i class="ti ti-user-plus me-2"></i>${t('users.newUser')}
-            </button>
-        `);
-    }
+    sources = [];
+    renderNewMenu();
 
     container.innerHTML = `
         <!-- My Profile Security Section -->
@@ -107,7 +103,7 @@ export async function render(container) {
                     <i class="ti ti-id-badge-2 me-1"></i>${t('identity.people')}</button>
             </li>
             ${getUser()?.is_superuser ? `
-            <li class="nav-item" role="presentation">
+            <li class="nav-item d-none" role="presentation">
                 <button type="button" class="nav-link" data-bs-toggle="tab" data-bs-target="#pane-access" id="tab-access">
                     <i class="ti ti-users-group me-1"></i>${t('identity.access.title')}</button>
             </li>
@@ -397,6 +393,7 @@ export async function render(container) {
     `;
 
     setupEventListeners();
+    loadSources();
     await loadData();
 }
 
@@ -423,18 +420,13 @@ function downloadBackupCodes(codes) {
 }
 
 function setupEventListeners() {
-    const addBtn = document.getElementById('btn-add-user');
-    if (addBtn) {
-        addBtn.addEventListener('click', () => openUserModal());
-    }
-
     // Read again each time they are opened: the checks change them meanwhile
     document.getElementById('tab-people')?.addEventListener('shown.bs.tab',
         () => renderPeople(document.getElementById('pane-people'), showNewPanelUser));
     document.getElementById('tab-access')?.addEventListener('shown.bs.tab',
         () => renderAccessProfiles(document.getElementById('pane-access')));
     document.getElementById('tab-directories')?.addEventListener('shown.bs.tab',
-        () => renderDirectories(document.getElementById('pane-directories')));
+        () => renderDirectories(document.getElementById('pane-directories'), loadSources));
 
     const form = document.getElementById('user-form');
     if (form) {
@@ -497,6 +489,70 @@ function validatePasswordMatch() {
 }
 
 /** A person was given panel access: it has no permission yet, so ask for them. */
+/**
+ * Everything that can be created here, in one menu. What needs a directory is
+ * off, and says why, until one is connected.
+ */
+function renderNewMenu() {
+    if (!checkPermission('users.manage')) return;
+    const superuser = getUser()?.is_superuser;
+    const connected = sources.some(s => s.enabled);
+    const missing = t(superuser ? 'users.new.connectFirst' : 'users.new.askSuperuser');
+    const item = (kind, icon, off = false) => `
+        <button type="button" class="dropdown-item ${off ? 'disabled' : ''}" ${off ? 'disabled' : ''} ${actionAttrs('usersNew', kind)}>
+            <i class="ti ${icon} me-3 fs-2"></i>
+            <span class="d-block text-wrap">
+                <span class="d-block fw-medium">${escapeHtml(t(`users.new.${kind}`))}</span>
+                <span class="d-block text-muted small">${escapeHtml(off ? missing : t(`users.new.${kind}Hint`))}</span>
+            </span>
+        </button>`;
+    setPageActions(`
+        <div class="dropdown">
+            <button type="button" class="btn btn-primary dropdown-toggle" id="btn-new" data-bs-toggle="dropdown" aria-expanded="false">
+                <i class="ti ti-plus me-2"></i>${escapeHtml(t('users.new.button'))}
+            </button>
+            <div class="dropdown-menu dropdown-menu-end" style="width: min(24rem, 92vw);">
+                ${item('panel', 'ti-layout-dashboard')}
+                ${item('local', 'ti-user')}
+                ${item('directoryPeople', 'ti-address-book', !connected)}
+                ${superuser ? `
+                <div class="dropdown-divider"></div>
+                ${item('access', 'ti-users-group', !connected)}
+                ${item('directory', 'ti-server-2')}` : ''}
+            </div>
+        </div>`);
+}
+
+/** Again after a directory is added, disabled or removed. */
+async function loadSources() {
+    try {
+        sources = await apiGet('/identity/sources');
+    } catch (error) {
+        showToast(t('common.errorPrefix') + error.message, 'error');
+        return;
+    }
+    renderNewMenu();
+    // access profiles are about groups of a directory
+    document.getElementById('tab-access')?.parentElement.classList.toggle('d-none', !sources.length);
+}
+
+const NEW = {
+    panel: ['tab-users', () => openUserModal()],
+    local: ['tab-people', newLocalPerson],
+    directoryPeople: ['tab-people', pickPeople],
+    access: ['tab-access', newAccessProfile],
+    directory: ['tab-directories', newDirectory],
+};
+
+registerActions({
+    usersNew: (kind) => {
+        const [tab, open] = NEW[kind];
+        // where the new one will be listed
+        bootstrap.Tab.getOrCreateInstance(document.getElementById(tab)).show();
+        open();
+    },
+});
+
 async function showNewPanelUser(username) {
     await loadData();
     bootstrap.Tab.getOrCreateInstance(document.getElementById('tab-users')).show();

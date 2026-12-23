@@ -27,8 +27,6 @@ export async function renderAccessProfiles(container) {
                     <h3 class="card-title"><i class="ti ti-users-group me-2"></i>${escapeHtml(t('identity.access.title'))}</h3>
                     <div class="text-muted small">${escapeHtml(t('identity.access.hint'))}</div>
                 </div>
-                <button type="button" class="btn btn-primary" ${actionAttrs('accessNew')}>
-                    <i class="ti ti-plus me-1"></i>${escapeHtml(t('identity.access.new'))}</button>
             </div>
             <div class="table-responsive">
                 <table class="table table-vcenter card-table">
@@ -44,13 +42,19 @@ export async function renderAccessProfiles(container) {
     await load();
 }
 
+/** What the modules can give, with their texts. */
+async function loadOffers() {
+    const found = await apiGet('/identity/profiles/resources');
+    await Promise.all(found.map(o => loadModuleTranslations(o.module)));
+    offers = found;
+}
+
 async function load() {
     clearTimeout(poll);
     const body = document.getElementById('access-body');
     if (!body) return;
     try {
-        [profiles, offers] = await Promise.all([apiGet('/identity/profiles'), apiGet('/identity/profiles/resources')]);
-        await Promise.all(offers.map(o => loadModuleTranslations(o.module)));
+        [profiles] = await Promise.all([apiGet('/identity/profiles'), loadOffers()]);
     } catch (error) {
         body.innerHTML = `<tr><td colspan="6" class="text-danger">${escapeHtml(error.message)}</td></tr>`;
         return;
@@ -95,6 +99,16 @@ function row(p) {
 }
 
 // ---------------------------------------------------------------- editor
+
+export async function newAccessProfile() {
+    try {
+        await loadOffers();
+    } catch (error) {
+        showToast(error.message, 'error');
+        return;
+    }
+    await profileForm(null);
+}
 
 async function profileForm(profile) {
     let sources;
@@ -279,7 +293,6 @@ async function profileForm(profile) {
 }
 
 registerActions({
-    accessNew: () => profileForm(null),
     accessEdit: (id) => profileForm(profiles.find(p => p.id === id)),
     accessDelete: async (id) => {
         const p = profiles.find(x => x.id === id);

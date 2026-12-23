@@ -233,7 +233,7 @@ export async function render(container) {
 
                                 <!-- Action Specific Fields -->
                                 <div class="col-md-6 field-dnat" style="display:none">
-                                    <label class="form-label">
+                                    <label class="form-label required">
                                         To Destination 
                                         <i class="ti ti-help text-muted" data-bs-toggle="tooltip" title="Address to redirect to, e.g. 192.168.1.50:80"></i>
                                     </label>

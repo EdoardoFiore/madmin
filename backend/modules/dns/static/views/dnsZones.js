@@ -734,7 +734,7 @@ function renderNewZoneModal() {
                     </div>
                     <div class="modal-body">
                         <div class="mb-3">
-                            <label class="form-label">${t('dns.zoneName')}</label>
+                            <label class="form-label required">${t('dns.zoneName')}</label>
                             <input type="text" class="form-control" id="new-zone-name" placeholder="es. lab.local">
                             <div class="input-group input-group-sm mt-2">
                                 <input type="text" class="form-control" id="new-zone-subnet" placeholder="192.0.2.0/24">
@@ -753,7 +753,7 @@ function renderNewZoneModal() {
                             </select>
                         </div>
                         <div class="mb-3" id="new-zone-fwd-group" style="display:none;">
-                            <label class="form-label">${t('dns.remoteServers')}</label>
+                            <label class="form-label required">${t('dns.remoteServers')}</label>
                             <input type="text" class="form-control" id="new-zone-fwd-servers" placeholder="10.0.0.1, 10.0.0.2">
                             <small class="form-hint">${t('dns.ipSeparated')}</small>
                         </div>
@@ -795,7 +795,7 @@ function renderNewRecordModal(zone) {
                         </div>
                         <div class="row">
                             <div class="col-md-5 mb-3">
-                                <label class="form-label">${t('dns.name')}</label>
+                                <label class="form-label required">${t('dns.name')}</label>
                                 <div class="input-group">
                                     <input type="text" class="form-control" id="new-record-name" placeholder="@">
                                     <span class="input-group-text">.${escapeHtml(zone.name)}</span>
@@ -803,7 +803,7 @@ function renderNewRecordModal(zone) {
                                 <small class="form-hint">${t('dns.recordNameHint')}</small>
                             </div>
                             <div class="col-md-7 mb-3">
-                                <label class="form-label">${t('dns.value')}</label>
+                                <label class="form-label required">${t('dns.value')}</label>
                                 <input type="text" class="form-control" id="new-record-value" placeholder="192.168.1.1">
                                 <small class="form-hint" id="new-record-value-hint">${t('dns.hintA')}</small>
                             </div>
@@ -866,11 +866,11 @@ function renderEditRecordModal() {
                         </div>
                         <div class="row">
                             <div class="col-md-5 mb-3">
-                                <label class="form-label">${t('dns.name')}</label>
+                                <label class="form-label required">${t('dns.name')}</label>
                                 <input type="text" class="form-control" id="edit-record-name" placeholder="@">
                             </div>
                             <div class="col-md-7 mb-3">
-                                <label class="form-label">${t('dns.value')}</label>
+                                <label class="form-label required">${t('dns.value')}</label>
                                 <input type="text" class="form-control" id="edit-record-value">
                                 <small class="form-hint" id="edit-record-value-hint"></small>
                             </div>
@@ -929,7 +929,7 @@ function renderEditZoneModal(zone) {
                             </select>
                         </div>
                         <div class="mb-3" id="edit-zone-fwd-group" style="display:none;">
-                            <label class="form-label">${t('dns.remoteServers')}</label>
+                            <label class="form-label required">${t('dns.remoteServers')}</label>
                             <input type="text" class="form-control" id="edit-zone-fwd-servers" placeholder="10.0.0.1, 10.0.0.2">
                             <small class="form-hint">${t('dns.ipSeparated')}</small>
                         </div>

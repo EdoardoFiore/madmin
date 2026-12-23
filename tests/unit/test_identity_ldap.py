@@ -173,6 +173,32 @@ def test_search(dc, pki):
     assert not truncated and dc.binds == ["svc@acme.test"]
 
 
+def test_only_under_the_chosen_path(dc, pki):
+    ou, groups = "OU=Rome,DC=acme,DC=test", "OU=Groups,DC=acme,DC=test"
+    with Directory(cfg(pki, user_base=ou, group_base=groups)) as d:
+        d.check_bases()
+        for look, base in ((lambda: d.users("ross"), ou), (lambda: d.by_subject([str(GUID)]), ou),
+                           (lambda: d.members(str(GUID), 10), ou), (lambda: d.groups("x"), groups)):
+            look()
+            assert tlv(dc.searches[-1])[1].decode() == base
+        dc.found = False
+        with pytest.raises(DirectoryError, match="non trovato"):
+            d.check_bases()
+    with Directory(cfg(pki, user_base="OU=Rome,DC=other,DC=test")) as d:
+        with pytest.raises(DirectoryError, match="non è nel dominio"):
+            d.check_bases()
+
+
+def test_containers_are_a_tree(dc, pki, monkeypatch):
+    units = ["OU=Rome\\, Italy,OU=Offices,DC=acme,DC=test", "OU=Offices,DC=acme,DC=test"]
+    with Directory(cfg(pki)) as d:
+        assert d.base
+        monkeypatch.setattr(d, "_search", lambda base, flt, *_a, **_kw: (
+            [{"dn": dn} for dn in (units if "organizationalUnit" in flt else ["CN=Users,DC=acme,DC=test"])], False))
+        found, more = d.containers()
+    assert [(c["name"], c["depth"]) for c in found] == [("Users", 0), ("Offices", 0), ("Rome, Italy", 1)] and not more
+
+
 def test_more_people_than_the_limit(dc, pki):
     """A server that ignores the size limit (Samba) must not fill the page."""
     dc.copies = 101

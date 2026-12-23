@@ -169,17 +169,17 @@ export function renderChildSaForm(tunnelId, onSave, initialData = null) {
                 <!-- Basic Options -->
                 <div class="row g-2 mb-3">
                     <div class="col-md-4">
-                        <label class="form-label small mb-1">${t('strongswan.phase2NameLabel')}</label>
+                        <label class="form-label required small mb-1">${t('strongswan.phase2NameLabel')}</label>
                         <input type="text" class="form-control form-control-sm" id="phase2-name" 
                                value="${escapeHtml(data.name || '')}" placeholder="es. LAN-to-LAN" required>
                     </div>
                     <div class="col-md-4">
-                        <label class="form-label small mb-1">Local Subnet *</label>
+                        <label class="form-label required small mb-1">Local Subnet</label>
                         <input type="text" class="form-control form-control-sm" id="phase2-local" 
                                value="${escapeHtml(data.local_ts || '')}" placeholder="192.168.1.0/24" required>
                     </div>
                     <div class="col-md-4">
-                        <label class="form-label small mb-1">Remote Subnet *</label>
+                        <label class="form-label required small mb-1">Remote Subnet</label>
                         <input type="text" class="form-control form-control-sm" id="phase2-remote" 
                                value="${escapeHtml(data.remote_ts || '')}" placeholder="10.0.0.0/24" required>
                     </div>

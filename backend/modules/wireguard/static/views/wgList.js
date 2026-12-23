@@ -59,15 +59,15 @@ export async function renderWgList(container, canManage) {
                     <div class="modal-body">
                         <div class="row">
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">${t('wireguard.name')}</label>
+                                <label class="form-label required">${t('wireguard.name')}</label>
                                 <input type="text" class="form-control" id="new-instance-name" placeholder="Office VPN">
                             </div>
                             <div class="col-md-3 mb-3">
-                                <label class="form-label">${t('wireguard.udpPort')}</label>
+                                <label class="form-label required">${t('wireguard.udpPort')}</label>
                                 <input type="number" class="form-control" id="new-instance-port" value="51820">
                             </div>
                             <div class="col-md-3 mb-3">
-                                <label class="form-label">${t('wireguard.subnet')}</label>
+                                <label class="form-label required">${t('wireguard.subnet')}</label>
                                 <input type="text" class="form-control" id="new-instance-subnet" placeholder="10.10.0.0/24">
                             </div>
                         </div>
@@ -150,12 +150,12 @@ export async function renderWgList(container, canManage) {
                     <div class="modal-body">
                         <div id="import-step-1">
                             <div class="mb-3">
-                                <label class="form-label">${t('wireguard.importNameLabel')}</label>
+                                <label class="form-label required">${t('wireguard.importNameLabel')}</label>
                                 <input type="text" class="form-control" id="import-name" placeholder="my-wg-client">
                                 <small class="form-hint">${t('wireguard.importNameHint')}</small>
                             </div>
                             <div class="mb-3">
-                                <label class="form-label">${t('wireguard.importFileLabel')}</label>
+                                <label class="form-label required">${t('wireguard.importFileLabel')}</label>
                                 <input type="file" class="form-control" id="import-file" accept=".conf">
                             </div>
                             <div class="mb-3">

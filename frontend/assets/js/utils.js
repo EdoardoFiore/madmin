@@ -701,3 +701,38 @@ export function resetChartLegend(legendEl) {
         btn.setAttribute('aria-pressed', 'true');
     });
 }
+
+const openCards = new Set();
+
+/**
+ * A card that opens on its title, closed at first; it stays as the person left
+ * it when the view is painted again. `sections` go one under the other.
+ * @param {Object} o
+ * @param {string} o.id - of the card
+ * @param {string} o.key - what the open state belongs to (an instance, for one)
+ * @param {string} o.title
+ * @param {string} [o.summary] - markup beside the title (trusted), to say what is on while closed
+ * @param {HTMLElement[]} o.sections
+ */
+export function collapsibleCard({ id, key, title, summary = '', sections }) {
+    const open = openCards.has(key);
+    const card = document.createElement('div');
+    card.className = 'card mb-3';
+    card.id = id;
+    card.innerHTML = `
+        <button type="button" class="card-header collapse-toggle ${open ? '' : 'collapsed'}" data-bs-toggle="collapse"
+                data-bs-target="#${id}-body" aria-expanded="${open}" aria-controls="${id}-body">
+            <span class="card-title mb-0"><i class="ti ti-adjustments me-2"></i>${escapeHtml(title)}</span>
+            <span class="d-flex flex-wrap gap-1 ms-3 me-auto collapse-summary">${summary}</span>
+            <i class="ti ti-chevron-down ms-2"></i>
+        </button>
+        <div class="collapse ${open ? 'show' : ''}" id="${id}-body"></div>`;
+    const body = card.querySelector('.collapse');
+    sections.forEach((section, i) => {
+        section.classList.toggle('border-top', i > 0);
+        body.appendChild(section);
+    });
+    body.addEventListener('show.bs.collapse', () => openCards.add(key));
+    body.addEventListener('hide.bs.collapse', () => openCards.delete(key));
+    return card;
+}

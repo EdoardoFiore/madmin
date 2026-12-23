@@ -335,7 +335,22 @@
         "hideDetail": "Nascondi dettaglio",
         "moduleDefaultsTitle": "Moduli attivati in futuro",
         "moduleDefaultsHint": "I permessi di un modulo non esistono ancora quando crei questo account. Imposta cosa ottiene sui moduli attivati d'ora in poi — così chi può installare un modulo può anche gestirlo.",
-        "moduleDefaultsCaps": "Includi i permessi specifici del modulo (client, zone, certificati…)"
+        "moduleDefaultsCaps": "Includi i permessi specifici del modulo (client, zone, certificati…)",
+        "new": {
+            "button": "Nuovo",
+            "panel": "Utente del pannello",
+            "panelHint": "Amministra MADMIN, con i permessi che scegli. Nome e password di questa macchina.",
+            "local": "Persona locale",
+            "localHint": "Accede ai servizi (la VPN) e non al pannello. Nome e password di questa macchina.",
+            "directoryPeople": "Persone da Active Directory",
+            "directoryPeopleHint": "Accedono ai servizi con la password del dominio. L'accesso al pannello si può dare dopo, dall'elenco.",
+            "access": "Profilo di accesso",
+            "accessHint": "I membri di un gruppo del dominio ricevono l'accesso da soli.",
+            "directory": "Directory (Active Directory)",
+            "directoryHint": "Collega un domain controller per usarne utenti e gruppi.",
+            "connectFirst": "Prima collega una directory, con la voce qui sotto.",
+            "askSuperuser": "Nessuna directory collegata: la collega un superuser."
+        }
     },
     "firewall": {
         "hub": {
@@ -1727,7 +1742,7 @@
         "people": "Persone",
         "peopleHint": "Account con cui accedere ai servizi, ad esempio OpenVPN. L'accesso al pannello si dà a parte.",
         "noPeople": "Nessuna persona",
-        "noPeopleHint": "Aggiungile dalla directory aziendale oppure crea un account locale.",
+        "noPeopleHint": "Aggiungile con Nuovo, in alto.",
         "fromDirectory": "Aggiungi dalla directory",
         "addPeople": "Aggiungi",
         "peopleAdded": "Persone aggiunte: {n}",
@@ -1758,7 +1773,7 @@
         "directories": "Directory",
         "directoriesHint": "Domini Active Directory da cui scegliere le persone. MADMIN li legge soltanto.",
         "noDirectories": "Nessuna directory",
-        "noDirectoriesHint": "Collega il dominio Active Directory per scegliere le persone cercandole.",
+        "noDirectoriesHint": "Collega il dominio Active Directory con Nuovo, in alto, per scegliere le persone cercandole.",
         "newDirectory": "Nuova directory",
         "connected": "Collegata",
         "lastOk": "Ultima risposta: {date}",
@@ -1793,7 +1808,7 @@
             "blocked": "Bloccato qui",
             "disabled": "Disabilitato nella directory",
             "expired": "Scaduto nella directory",
-            "missing": "Non più nella directory",
+            "missing": "Non nella directory o fuori dal percorso di ricerca",
             "provider_off": "Directory disattivata",
             "unreachable": "Directory non raggiungibile"
         },
@@ -1848,6 +1863,17 @@
             "onHint": "La persona usa già i codici. Con uno nuovo, quello vecchio smette di funzionare e le sessioni aperte vengono chiuse.",
             "removeHint": "Telefono perso: rimuovilo e mandale un nuovo link del profilo VPN, dalla pagina che si apre lo configura di nuovo. Le sessioni aperte vengono chiuse.",
             "scan": "Da inquadrare con un'app di autenticazione. La chiave viene mostrata solo ora."
-        }
+        },
+        "userBase": "Dove cercare le persone",
+        "userBaseHint": "Unità organizzativa: chi è fuori non compare e non può accedere, anche se già aggiunto.",
+        "groupBase": "Dove cercare i gruppi",
+        "groupBaseHint": "Limita solo i gruppi proposti nella scelta.",
+        "baseEmpty": "Tutto il dominio",
+        "browse": "Sfoglia",
+        "wholeDomain": "Tutto il dominio ({base})",
+        "containersTruncated": "Elenco parziale: se manca, scrivi il percorso a mano.",
+        "testBase": "Persone cercate in",
+        "testOutside": "{n} persone già aggiunte sono fuori da questo percorso e non potranno più accedere: {names}",
+        "outsideConfirm": "{n} persone già aggiunte sono fuori da questo percorso: le loro sessioni si chiudono e non potranno più accedere finché restano fuori. {names}"
     }
 }

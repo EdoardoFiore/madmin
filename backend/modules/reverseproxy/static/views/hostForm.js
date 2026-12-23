@@ -44,7 +44,7 @@ export async function openHostForm({ host = null, onSaved, perms = {} }) {
                     <div class="tab-content">
                         <div class="tab-pane fade show active" id="rphf-details">
                             <div class="mb-3">
-                                <label class="form-label">${t('reverseproxy.domainNames')}</label>
+                                <label class="form-label required">${t('reverseproxy.domainNames')}</label>
                                 <div id="rphf-domains-tags" class="form-control" style="min-height:42px; cursor:text; display:flex; flex-wrap:wrap; gap:4px; align-items:center;"></div>
                                 <small class="form-hint">${t('reverseproxy.domainNamesHint')}</small>
                             </div>
@@ -57,11 +57,11 @@ export async function openHostForm({ host = null, onSaved, perms = {} }) {
                                     </select>
                                 </div>
                                 <div class="col-6 mb-3">
-                                    <label class="form-label">${t('reverseproxy.forwardHost')}</label>
+                                    <label class="form-label required">${t('reverseproxy.forwardHost')}</label>
                                     <input type="text" class="form-control" id="rphf-host" placeholder="192.168.1.10" value="${escapeHtml(host?.forward_host || '')}">
                                 </div>
                                 <div class="col-3 mb-3">
-                                    <label class="form-label">${t('reverseproxy.forwardPort')}</label>
+                                    <label class="form-label required">${t('reverseproxy.forwardPort')}</label>
                                     <input type="number" min="1" max="65535" class="form-control" id="rphf-port" value="${host?.forward_port || 8080}">
                                 </div>
                             </div>

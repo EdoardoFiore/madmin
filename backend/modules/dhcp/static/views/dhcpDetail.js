@@ -278,16 +278,16 @@ function renderHostModal(subnet) {
                     </div>
                     <div class="modal-body">
                         <div class="mb-3">
-                            <label class="form-label">${t('dhcp.hostname')}</label>
+                            <label class="form-label required">${t('dhcp.hostname')}</label>
                             <input type="text" class="form-control" id="new-host-name" placeholder="es. server-web">
                         </div>
                         <div class="mb-3">
-                            <label class="form-label">${t('dhcp.macAddress')}</label>
+                            <label class="form-label required">${t('dhcp.macAddress')}</label>
                             <input type="text" class="form-control" id="new-host-mac" placeholder="AA:BB:CC:DD:EE:FF">
                             <small class="form-hint">${t('dhcp.macFormat')}</small>
                         </div>
                         <div class="mb-3">
-                            <label class="form-label">${t('dhcp.ipAddress')}</label>
+                            <label class="form-label required">${t('dhcp.ipAddress')}</label>
                             <input type="text" class="form-control" id="new-host-ip" placeholder="es. ${escapeHtml(subnet.range_start)}">
                             <small class="form-hint">${t('dhcp.ipHint', { subnet: escapeHtml(subnet.network) })}</small>
                         </div>
@@ -327,11 +327,11 @@ function renderEditSubnetModal(subnet) {
                         </div>
                         <div class="row">
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">${t('dhcp.name')}</label>
+                                <label class="form-label required">${t('dhcp.name')}</label>
                                 <input type="text" class="form-control" id="edit-subnet-name" value="${escapeHtml(subnet.name)}">
                             </div>
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">${t('dhcp.interface')}</label>
+                                <label class="form-label required">${t('dhcp.interface')}</label>
                                 <select class="form-select" id="edit-subnet-interface" ${subnet.managed ? 'disabled' : ''}>
                                     <option value="${escapeHtml(subnet.interface)}" selected>${escapeHtml(subnet.interface)}</option>
                                 </select>
@@ -339,17 +339,17 @@ function renderEditSubnetModal(subnet) {
                         </div>
                         <div class="row">
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">${t('dhcp.rangeStart')}</label>
+                                <label class="form-label required">${t('dhcp.rangeStart')}</label>
                                 <input type="text" class="form-control" id="edit-subnet-range-start" value="${escapeHtml(subnet.range_start)}">
                             </div>
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">${t('dhcp.rangeEnd')}</label>
+                                <label class="form-label required">${t('dhcp.rangeEnd')}</label>
                                 <input type="text" class="form-control" id="edit-subnet-range-end" value="${escapeHtml(subnet.range_end)}">
                             </div>
                         </div>
                         <div class="row">
                             <div class="col-md-4 mb-3">
-                                <label class="form-label">Gateway</label>
+                                <label class="form-label required">Gateway</label>
                                 <input type="text" class="form-control" id="edit-subnet-gateway" value="${escapeHtml(subnet.gateway)}" ${subnet.managed ? 'disabled' : ''}>
                                 ${subnet.managed ? `<small class="form-hint">${t('dhcp.managedGatewayHint')}</small>` : ''}
                             </div>

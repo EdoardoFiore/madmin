@@ -235,5 +235,6 @@
   "clientModeStatus": "Status",
   "clientModeEndpoint": "Endpoint",
   "clientModeTrafficIn": "Traffic in",
-  "clientModeTrafficOut": "Traffic out"
+  "clientModeTrafficOut": "Traffic out",
+  "advancedSettings": "Advanced settings"
 }

@@ -815,3 +815,24 @@ tr.fw-row-flash > td {
 }
 .fw-diff tr.head td:last-child { color: var(--tblr-secondary); font-style: italic; }
 .fw-diff-stat .text-success, .fw-diff-stat .text-danger { font-weight: 600; }
+
+/* The title of a collapsible card is a button */
+.collapse-toggle {
+    width: 100%;
+    background: transparent;
+    border-width: 0 0 1px;
+    color: inherit;
+    text-align: start;
+}
+
+.collapse-toggle.collapsed {
+    border-bottom-color: transparent;
+}
+
+.collapse-toggle .ti-chevron-down {
+    transition: transform .2s;
+}
+
+.collapse-toggle:not(.collapsed) .ti-chevron-down {
+    transform: rotate(180deg);
+}

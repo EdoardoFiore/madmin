@@ -21,9 +21,10 @@ from typing import Callable, List, Optional
 
 with warnings.catch_warnings():
     warnings.simplefilter("ignore", DeprecationWarning)  # ldap3 2.9 on pyasn1 0.6
-    from ldap3 import BASE, NONE, SIMPLE, SUBTREE, SYNC, Connection, Server, Tls
+    from ldap3 import BASE, LEVEL, NONE, SIMPLE, SUBTREE, SYNC, Connection, Server, Tls
     from ldap3.core.exceptions import LDAPException
     from ldap3.utils.conv import escape_filter_chars
+    from ldap3.utils.dn import parse_dn
 
 CONNECT_TIMEOUT = 4
 RECEIVE_TIMEOUT = 8
@@ -64,6 +65,8 @@ class Config:
     dns_server: Optional[str]
     bind_user: str
     bind_password: str = field(repr=False)
+    user_base: Optional[str] = None  # where to look; None = the whole domain
+    group_base: Optional[str] = None
 
 
 @dataclass
@@ -282,6 +285,19 @@ def person(entry: dict) -> Optional[Person]:
                   dn=entry.get("dn") or "")
 
 
+def dn_parts(dn: str) -> List[tuple]:
+    """[(attribute, value)] of a distinguished name, to compare it. ValueError when it is not one."""
+    try:
+        return [(a.strip().casefold(), v.strip().casefold()) for a, v, _ in parse_dn(dn)]
+    except LDAPException as e:
+        raise ValueError(f"percorso LDAP non valido: {dn[:100]!r}") from e
+
+
+def dn_name(dn: str) -> str:
+    """The first value of a distinguished name, as people read it."""
+    return re.sub(r"\\(.)", r"\1", parse_dn(dn)[0][1])
+
+
 def guid_filter(subject: str) -> str:
     return "(objectGUID=" + "".join(f"\\{b:02x}" for b in uuid.UUID(subject).bytes_le) + ")"
 
@@ -379,6 +395,34 @@ class Directory:
                 raise DirectoryError("search", f"{self.host}: non è un domain controller Active Directory")
         return self._base
 
+    @property
+    def user_base(self) -> str:
+        return self.cfg.user_base or self.base
+
+    def check_bases(self) -> None:
+        """The places to look in are there, and in this domain."""
+        domain = dn_parts(self.base)
+        for dn in filter(None, (self.cfg.user_base, self.cfg.group_base)):
+            if dn_parts(dn)[-len(domain):] != domain:
+                raise DirectoryError("search", f"{dn}: non è nel dominio {self.base}")
+            try:
+                there, _ = self._search(dn, "(objectClass=*)", ["objectGUID"], scope=BASE)
+            except DirectoryError:
+                there = []
+            if not there:
+                raise DirectoryError("search", f"{dn}: percorso non trovato")
+
+    def containers(self) -> tuple:
+        """([{dn, name, depth}], truncated): where people and groups can be, as a
+        tree. Every organizational unit, and the domain's own containers (Users)."""
+        units, more = self._search(self.base, "(objectCategory=organizationalUnit)", ["objectGUID"])
+        plain, _ = self._search(self.base, "(&(objectCategory=container)(!(showInAdvancedViewOnly=TRUE)))",
+                                ["objectGUID"], scope=LEVEL)
+        root = len(dn_parts(self.base))
+        found = {tuple(reversed(dn_parts(dn))): dn for dn in (e["dn"] for e in units + plain)}
+        return [{"dn": dn, "name": dn_name(dn), "depth": len(path) - root - 1}
+                for path, dn in sorted(found.items())], more
+
     def users(self, text: str = "", group: Optional[str] = None, limit: int = 100) -> tuple:
         """People by name, or the members of a group (nested ones too)."""
         member = ""
@@ -386,7 +430,7 @@ class Directory:
             member = self._member_filter(group)
             if member is None:
                 raise DirectoryError("search", "gruppo non trovato")
-        entries, truncated = self._search(self.base, f"(&{USERS}{member}{text_filter(text)})", USER_ATTRS, limit=limit)
+        entries, truncated = self._search(self.user_base, f"(&{USERS}{member}{text_filter(text)})", USER_ATTRS, limit=limit)
         people = [p for p in map(person, entries) if p]
         return sorted(people, key=lambda p: (p.display_name.casefold(), p.login)), truncated
 
@@ -411,7 +455,7 @@ class Directory:
         found, cookie = {}, None
         while True:
             try:
-                self._conn.search(self.base, f"(&{USERS}{member})", search_scope=SUBTREE, attributes=USER_ATTRS,
+                self._conn.search(self.user_base, f"(&{USERS}{member})", search_scope=SUBTREE, attributes=USER_ATTRS,
                                   paged_size=PAGE, paged_cookie=cookie, time_limit=RECEIVE_TIMEOUT - 1)
             except (LDAPException, OSError) as e:
                 raise DirectoryError("search", f"{self.host}: {_reason(e)}") from e
@@ -428,7 +472,7 @@ class Directory:
     def groups(self, text: str = "", limit: int = 50) -> tuple:
         t = escape_filter_chars(text.strip())
         entries, truncated = self._search(
-            self.base, f"(&(objectCategory=group)(sAMAccountName=*{t}*))" if t else "(objectCategory=group)",
+            self.cfg.group_base or self.base, f"(&(objectCategory=group)(sAMAccountName=*{t}*))" if t else "(objectCategory=group)",
             GROUP_ATTRS, limit=limit)
         out = []
         for e in entries:
@@ -439,13 +483,14 @@ class Directory:
         return sorted(out, key=lambda g: g.name.casefold()), truncated
 
     def by_subject(self, subjects: List[str]) -> dict:
-        """{subject: Person}; one not there is not in the directory. Raises
+        """{subject: Person}; one not there is not in the directory, or not
+        under user_base. Raises
         rather than giving a partial answer: missing means access closed."""
         found = {}
         for i in range(0, len(subjects), 50):
             part = subjects[i:i + 50]
             entries, truncated = self._search(
-                self.base, f"(&{USERS}(|{''.join(map(guid_filter, part))}))", USER_ATTRS)
+                self.user_base, f"(&{USERS}(|{''.join(map(guid_filter, part))}))", USER_ATTRS)
             if truncated:
                 raise DirectoryError("search", f"{self.host}: risposta incompleta")
             found.update((p.subject, p) for p in map(person, entries) if p)

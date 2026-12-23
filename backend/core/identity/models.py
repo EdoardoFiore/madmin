@@ -32,6 +32,11 @@ class IdentityProvider(SQLModel, table=True):
     dns_server: Optional[str] = Field(default=None, max_length=45)
     bind_user: str = Field(max_length=255)
     bind_password: Optional[str] = Field(default=None, sa_column=Column(Text))  # core.secrets
+    # Where to look (distinguished names); None = the whole domain. A person
+    # outside user_base is not in the directory for MADMIN, group_base only
+    # limits the groups offered.
+    user_base: Optional[str] = Field(default=None, max_length=1000)
+    group_base: Optional[str] = Field(default=None, max_length=1000)
 
     # The last time the directory answered: accounts stay valid for a while without it
     last_ok: Optional[datetime] = Field(default=None)
@@ -159,6 +164,17 @@ class ProviderWrite(_DnsServer):
     ca_pem: Optional[str] = None
     bind_user: str
     bind_password: Optional[str] = None
+    user_base: Optional[str] = None
+    group_base: Optional[str] = None
+
+    @field_validator("user_base", "group_base")
+    @classmethod
+    def _v_base(cls, v):
+        v = _text(v, 1000)
+        if v:
+            from .ldap_client import dn_parts
+            dn_parts(v)
+        return v
 
     @field_validator("name")
     @classmethod
@@ -212,6 +228,8 @@ class ProviderRead(SQLModel):
     ca_pem: Optional[str]
     dns_server: Optional[str]
     bind_user: str
+    user_base: Optional[str]
+    group_base: Optional[str]
     last_ok: Optional[datetime]
     last_error: Optional[str]
     accounts: int = 0

@@ -41,7 +41,7 @@ _slots = asyncio.Semaphore(8)
 def config_of(p: IdentityProvider) -> Config:
     return Config(domain=p.domain, servers=tuple(p.servers or ()), tls=p.tls, ca_pem=p.ca_pem,
                   dns_server=p.dns_server, bind_user=p.bind_user,
-                  bind_password=decrypt_setting(p.bind_password) or "")
+                  bind_password=decrypt_setting(p.bind_password) or "", user_base=p.user_base, group_base=p.group_base)
 
 
 async def in_thread(fn: Callable, *args):

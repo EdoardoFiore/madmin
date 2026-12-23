@@ -66,11 +66,11 @@ export async function renderOvpnList(container, canManage) {
                     <div class="modal-body">
                         <div class="row">
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">${t('openvpn.instanceName')}</label>
+                                <label class="form-label required">${t('openvpn.instanceName')}</label>
                                 <input type="text" class="form-control" id="new-instance-name" placeholder="Office VPN">
                             </div>
                             <div class="col-md-3 mb-3">
-                                <label class="form-label">${t('openvpn.port')}</label>
+                                <label class="form-label required">${t('openvpn.port')}</label>
                                 <input type="number" class="form-control" id="new-instance-port" value="1194">
                             </div>
                             <div class="col-md-3 mb-3">
@@ -83,7 +83,7 @@ export async function renderOvpnList(container, canManage) {
                         </div>
                         <div class="row">
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">${t('openvpn.vpnSubnet')}</label>
+                                <label class="form-label required">${t('openvpn.vpnSubnet')}</label>
                                 <input type="text" class="form-control" id="new-instance-subnet" placeholder="10.8.0.0/24">
                             </div>
                             <div class="col-md-6 mb-3">
@@ -191,12 +191,12 @@ export async function renderOvpnList(container, canManage) {
                         <!-- Step 1: Upload -->
                         <div id="import-step-1">
                             <div class="mb-3">
-                                <label class="form-label">${t('openvpn.importNameLabel')}</label>
+                                <label class="form-label required">${t('openvpn.importNameLabel')}</label>
                                 <input type="text" class="form-control" id="import-name" placeholder="my-vpn-client">
                                 <small class="form-hint">${t('openvpn.importNameHint')}</small>
                             </div>
                             <div class="mb-3">
-                                <label class="form-label">${t('openvpn.importFileLabel')}</label>
+                                <label class="form-label required">${t('openvpn.importFileLabel')}</label>
                                 <input type="file" class="form-control" id="import-file" accept=".ovpn,.conf">
                             </div>
                             <div class="mb-3">

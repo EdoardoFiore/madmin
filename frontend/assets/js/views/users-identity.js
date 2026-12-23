@@ -23,6 +23,7 @@ const PATHS = {
 let accounts = [];
 let providers = [];
 let onPanelUser = async () => {};
+let onDirectories = async () => {};
 
 /** Show an error of an API call; true when it went well. */
 async function attempt(fn, done = null) {
@@ -43,7 +44,6 @@ const value = (el, selector) => el.querySelector(selector).value.trim();
 /** @param {(username: string) => Promise<void>} panelUserCreated - opens the new user in the editor */
 export async function renderPeople(container, panelUserCreated) {
     onPanelUser = panelUserCreated;
-    const canManage = checkPermission('users.manage');
     container.innerHTML = `
         <div class="card">
             <div class="card-header d-flex flex-wrap gap-2">
@@ -53,11 +53,6 @@ export async function renderPeople(container, panelUserCreated) {
                 </div>
                 <input type="search" class="form-control w-auto" id="people-search" maxlength="100"
                        placeholder="${escapeHtml(t('common.search'))}" aria-label="${escapeHtml(t('common.search'))}">
-                ${canManage ? `
-                    <button type="button" class="btn" ${actionAttrs('identityNewLocal')}>
-                        <i class="ti ti-plus me-1"></i>${escapeHtml(t('identity.newLocal'))}</button>
-                    <button type="button" class="btn btn-primary" ${actionAttrs('identityPick')}>
-                        <i class="ti ti-address-book me-1"></i>${escapeHtml(t('identity.fromDirectory'))}</button>` : ''}
             </div>
             <div class="table-responsive">
                 <table class="table table-vcenter card-table">
@@ -122,6 +117,17 @@ function personRow(a) {
                 ${iconButton('ti-trash', 'common.delete', 'identityDelete', a.id, 'danger')}` : ''}</td>
         </tr>`;
 }
+
+export const newLocalPerson = () => localForm(null);
+
+export const pickPeople = () => pickFromDirectory({
+    paths: PATHS, title: t('identity.fromDirectory'), submitLabel: t('identity.addPeople'),
+    submit: async (choice) => {
+        const added = await apiPost('/identity/accounts/import', choice);
+        showToast(t('identity.peopleAdded', { n: added.length }), 'success');
+        await loadPeople();
+    },
+});
 
 const person = (id) => accounts.find(a => a.id === id);
 
@@ -236,7 +242,9 @@ function showTotp(account, shown) {
 
 // ----------------------------------------------------------- directories
 
-export async function renderDirectories(container) {
+/** @param {() => Promise<void>} changed - called when one is added, changed or removed */
+export async function renderDirectories(container, changed) {
+    onDirectories = changed;
     container.innerHTML = `
         <div class="card">
             <div class="card-header">
@@ -244,8 +252,6 @@ export async function renderDirectories(container) {
                     <h3 class="card-title"><i class="ti ti-server-2 me-2"></i>${escapeHtml(t('identity.directories'))}</h3>
                     <div class="text-muted small">${escapeHtml(t('identity.directoriesHint'))}</div>
                 </div>
-                <button type="button" class="btn btn-primary" ${actionAttrs('identityNewProvider')}>
-                    <i class="ti ti-plus me-1"></i>${escapeHtml(t('identity.newDirectory'))}</button>
             </div>
             <div class="table-responsive">
                 <table class="table table-vcenter card-table">
@@ -275,7 +281,8 @@ async function loadProviders() {
             : p.last_error ? ['bg-red-lt', t('identity.states.unreachable')] : ['bg-green-lt', t('identity.connected')];
         return `
         <tr>
-            <td><div>${escapeHtml(p.name)}</div><div class="text-muted small">${escapeHtml(p.domain)}</div></td>
+            <td><div>${escapeHtml(p.name)}</div><div class="text-muted small">${escapeHtml(p.domain)}</div>
+                ${p.user_base ? `<div class="text-muted small"><i class="ti ti-folder me-1"></i>${escapeHtml(p.user_base)}</div>` : ''}</td>
             <td>${p.servers.map(s => `<div><code>${escapeHtml(s)}</code></div>`).join('')}</td>
             <td><span class="badge ${state[0]}">${escapeHtml(state[1])}</span>
                 ${p.enabled && p.last_error ? `<div class="text-danger small">${escapeHtml(p.last_error)}</div>` : ''}
@@ -288,6 +295,21 @@ async function loadProviders() {
         </tr>`;
     }).join('') : `<tr><td colspan="5">${emptyState('ti-server-2', t('identity.noDirectories'), t('identity.noDirectoriesHint'))}</td></tr>`;
 }
+
+function baseField(kind, p) {
+    return `
+        <div class="col-md-6">
+            <label class="form-label" for="pv-${kind}-base">${escapeHtml(t(`identity.${kind}Base`))}</label>
+            <div class="input-group">
+                <input type="text" class="form-control" id="pv-${kind}-base" maxlength="1000"
+                       placeholder="${escapeHtml(t('identity.baseEmpty'))}" value="${escapeHtml(p?.[`${kind}_base`] || '')}">
+                <button type="button" class="btn" id="pv-browse-${kind}">${escapeHtml(t('identity.browse'))}</button>
+            </div>
+            <small class="form-hint">${escapeHtml(t(`identity.${kind}BaseHint`))}</small>
+        </div>`;
+}
+
+export const newDirectory = () => providerForm(null);
 
 function providerForm(p) {
     const el = formModal({
@@ -351,6 +373,9 @@ function providerForm(p) {
                     <input type="password" class="form-control" id="pv-password" autocomplete="new-password" ${p ? '' : 'required'}>
                     ${p ? `<small class="form-hint">${escapeHtml(t('identity.bindPasswordHint'))}</small>` : ''}
                 </div>
+                ${baseField('user', p)}
+                ${baseField('group', p)}
+                <div class="col-12 d-none" id="pv-browse"></div>
                 <div class="col-12">
                     <label class="form-check form-switch">
                         <input class="form-check-input" type="checkbox" id="pv-enabled" ${p?.enabled ?? true ? 'checked' : ''}>
@@ -369,10 +394,16 @@ function providerForm(p) {
                 && !await confirmDialog(t('identity.disableDirectory'), t('identity.disableDirectoryConfirm'), t('common.confirm'))) {
                 throw new Error(t('identity.notSaved'));
             }
+            if (p?.accounts && data.enabled && data.user_base !== p.user_base) {
+                const { outside } = await apiPost(`/identity/providers/test?provider_id=${p.id}`, data);
+                if (outside.length && !await confirmDialog(t('identity.userBase'), t('identity.outsideConfirm', {
+                    n: outside.length, names: outside.slice(0, 10).join(', ') + (outside.length > 10 ? '…' : ''),
+                }), t('common.confirm'))) throw new Error(t('identity.notSaved'));
+            }
             if (p) await apiPut(`/identity/providers/${p.id}`, data);
             else await apiPost('/identity/providers', data);
             showToast(t('identity.saved'), 'success');
-            await loadProviders();
+            await Promise.all([loadProviders(), onDirectories()]);
         },
     });
 
@@ -387,6 +418,8 @@ function providerForm(p) {
             dns_server: value(form, '#pv-dns') || null,
             bind_user: value(form, '#pv-user'),
             bind_password: form.querySelector('#pv-password').value || null,
+            user_base: value(form, '#pv-user-base') || null,
+            group_base: value(form, '#pv-group-base') || null,
         };
     }
 
@@ -437,6 +470,35 @@ function providerForm(p) {
         }));
     });
 
+    const browse = el.querySelector('#pv-browse');
+    for (const kind of ['user', 'group']) {
+        onClick(`#pv-browse-${kind}`, browse, async () => {
+            browse.classList.remove('d-none');
+            browse.innerHTML = '<div class="text-center py-3"><div class="spinner-border spinner-border-sm"></div></div>';
+            // what is typed in the fields may be the mistake being corrected
+            const { base, containers, truncated } = await apiPost(
+                `/identity/providers/containers${p ? `?provider_id=${p.id}` : ''}`, { ...read(el), user_base: null, group_base: null });
+            const field = el.querySelector(`#pv-${kind}-base`);
+            const rows = [{ dn: '', name: t('identity.wholeDomain', { base }), depth: -1 }, ...containers];
+            browse.innerHTML = `
+                <div class="card">
+                    <div class="card-header py-2"><strong>${escapeHtml(t(`identity.${kind}Base`))}</strong></div>
+                    <div class="list-group list-group-flush" style="max-height: 16rem; overflow-y: auto;">
+                        ${rows.map(c => `
+                        <button type="button" class="list-group-item list-group-item-action py-2 ${c.dn === field.value.trim() ? 'active' : ''}"
+                                data-dn="${escapeHtml(c.dn)}" title="${escapeHtml(c.dn)}" style="padding-left: ${1 + (c.depth + 1) * 1.25}rem;">
+                            <i class="ti ${c.dn ? 'ti-folder' : 'ti-world'} me-1"></i>${escapeHtml(c.name)}</button>`).join('')}
+                    </div>
+                    ${truncated ? `<div class="card-footer text-muted small">${escapeHtml(t('identity.containersTruncated'))}</div>` : ''}
+                </div>`;
+            browse.querySelectorAll('[data-dn]').forEach(b => b.addEventListener('click', () => {
+                field.value = b.dataset.dn;
+                browse.innerHTML = '';
+                browse.classList.add('d-none');
+            }));
+        });
+    }
+
     onClick('#pv-test', result, async () => {
         const found = await apiPost(`/identity/providers/test${p ? `?provider_id=${p.id}` : ''}`, read(el));
         result.innerHTML = `
@@ -444,6 +506,9 @@ function providerForm(p) {
                 <div><strong>${escapeHtml(t('identity.testOk', { server: found.server }))}</strong></div>
                 <div>${escapeHtml(t('identity.testPeople'))}: ${escapeHtml(found.users.map(u => u.display_name || u.login).join(', '))}${found.more_users ? '…' : ''}</div>
                 ${found.groups.length ? `<div>${escapeHtml(t('identity.testGroups'))}: ${escapeHtml(found.groups.join(', '))}…</div>` : ''}
+                <div>${escapeHtml(t('identity.testBase'))}: <code>${escapeHtml(found.base)}</code></div>
+                ${found.outside.length ? `<div class="text-warning mt-1">${escapeHtml(t('identity.testOutside',
+                    { n: found.outside.length, names: found.outside.slice(0, 10).join(', ') + (found.outside.length > 10 ? '…' : '') }))}</div>` : ''}
             </div>`;
     });
 }
@@ -452,15 +517,6 @@ function providerForm(p) {
 
 registerActions({
     identityTotp: (id) => totpForm(person(id)),
-    identityPick: () => pickFromDirectory({
-        paths: PATHS, title: t('identity.fromDirectory'), submitLabel: t('identity.addPeople'),
-        submit: async (choice) => {
-            const added = await apiPost('/identity/accounts/import', choice);
-            showToast(t('identity.peopleAdded', { n: added.length }), 'success');
-            await loadPeople();
-        },
-    }),
-    identityNewLocal: () => localForm(null),
     identityEditLocal: (id) => localForm(person(id)),
     identityPanel: (id) => panelForm(person(id)),
     identityCheck: async (id) => {
@@ -483,7 +539,6 @@ registerActions({
         await attempt(() => apiDelete(`/identity/accounts/${id}`), t('identity.deleted'));
         await loadPeople();
     },
-    identityNewProvider: () => providerForm(null),
     identityEditProvider: (id) => providerForm(providers.find(p => p.id === id)),
     identityCheckProvider: async (id) => {
         await attempt(() => apiPost(`/identity/providers/${id}/check`), t('identity.checked'));
@@ -494,6 +549,6 @@ registerActions({
         if (!await confirmDialog(t('common.delete'), t('identity.deleteDirectoryConfirm', { name: p.name, n: p.accounts }),
             t('common.delete'))) return;
         await attempt(() => apiDelete(`/identity/providers/${id}`), t('identity.deleted'));
-        await loadProviders();
+        await Promise.all([loadProviders(), onDirectories()]);
     },
 });

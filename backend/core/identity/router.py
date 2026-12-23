@@ -81,7 +81,8 @@ async def _get_provider(session: AsyncSession, provider_id: uuid.UUID) -> Identi
 
 
 def _apply(p: IdentityProvider, data: ProviderWrite) -> IdentityProvider:
-    for field in ("name", "enabled", "domain", "servers", "tls", "ca_pem", "dns_server", "bind_user"):
+    for field in ("name", "enabled", "domain", "servers", "tls", "ca_pem", "dns_server", "bind_user",
+                  "user_base", "group_base"):
         setattr(p, field, getattr(data, field))
     if data.bind_password:
         p.bind_password = encrypt_setting(data.bind_password)
@@ -102,25 +103,35 @@ def _password_for(data: ProviderWrite, stored: Optional[IdentityProvider]) -> No
         raise HTTPException(400, "Collegamento modificato: reinserire la password dell'account di servizio")
 
 
-async def _try(data: ProviderWrite, stored: Optional[IdentityProvider]) -> dict:
-    """Sign in with the service account and look: what the wizard shows."""
+async def _with(data: ProviderWrite, stored: Optional[IdentityProvider], look) -> dict:
+    """look(Directory) with settings that are not saved."""
     _password_for(data, stored)
     cfg = service.config_of(IdentityProvider(
         **data.model_dump(exclude={"bind_password"}),
         bind_password=encrypt_setting(data.bind_password) if data.bind_password else stored.bind_password))
-
-    def look(d: ldap_client.Directory) -> dict:
-        people, more = d.users(limit=5)
-        groups, _ = d.groups(limit=5)
-        return {"server": d.host, "base": d.base, "more_users": more,
-                "users": [{"login": p.login, "display_name": p.display_name} for p in people],
-                "groups": [g.name for g in groups]}
     try:
-        found = await service.in_thread(ldap_client.with_directory, cfg, look)
+        return await service.in_thread(ldap_client.with_directory, cfg, look)
     except DirectoryError as e:
         raise _bad_gateway(e)
+
+
+async def _try(data: ProviderWrite, stored: Optional[IdentityProvider], known: Optional[dict] = None) -> dict:
+    """Sign in with the service account and look: what the wizard shows.
+    `known` = {subject: login} of the accounts there are: who of them is no
+    longer found with these settings is in `outside`."""
+    def look(d: ldap_client.Directory) -> dict:
+        d.check_bases()
+        people, more = d.users(limit=5)
+        groups, _ = d.groups(limit=5)
+        found = d.by_subject(list(known)) if known else {}
+        return {"server": d.host, "base": d.user_base, "more_users": more,
+                "outside": sorted(login for s, login in (known or {}).items() if s not in found),
+                "users": [{"login": p.login, "display_name": p.display_name} for p in people],
+                "groups": [g.name for g in groups]}
+    found = await _with(data, stored, look)
     if not found["users"]:
-        raise HTTPException(400, "Collegamento riuscito, ma l'account di servizio non vede alcun utente")
+        raise HTTPException(400, "Collegamento riuscito, ma l'account di servizio non vede alcun utente"
+                                 + (f" in {data.user_base}" if data.user_base else ""))
     return found
 
 
@@ -128,7 +139,22 @@ async def _try(data: ProviderWrite, stored: Optional[IdentityProvider]) -> dict:
 async def test_provider(data: ProviderWrite, provider_id: Optional[uuid.UUID] = Query(None),
                         _user: User = Depends(require_superuser()), session: AsyncSession = Depends(get_session)):
     """Try the settings without saving them."""
-    return await _try(data, await _get_provider(session, provider_id) if provider_id else None)
+    if provider_id is None:
+        return await _try(data, None)
+    p = await _get_provider(session, provider_id)
+    known = dict((await session.execute(select(IdentityAccount.subject, IdentityAccount.login).where(
+        IdentityAccount.provider_id == p.id, IdentityAccount.directory_state != "missing"))).all())
+    return await _try(data, p, known)
+
+
+@router.post("/providers/containers")
+async def list_containers(data: ProviderWrite, provider_id: Optional[uuid.UUID] = Query(None),
+                          _user: User = Depends(require_superuser()), session: AsyncSession = Depends(get_session)):
+    """The organizational units of the domain, to choose where to look."""
+    def look(d: ldap_client.Directory) -> dict:
+        containers, truncated = d.containers()
+        return {"base": d.base, "containers": containers, "truncated": truncated}
+    return await _with(data, await _get_provider(session, provider_id) if provider_id else None, look)
 
 
 @router.post("/providers", response_model=ProviderRead, status_code=201)
@@ -153,7 +179,7 @@ async def update_provider(provider_id: uuid.UUID, data: ProviderWrite, user: Use
     if data.domain != p.domain and accounts:
         raise HTTPException(409, "Il dominio non si cambia: gli account importati appartengono a questo. "
                                  "Aggiungere una nuova directory")
-    was = p.enabled
+    was, moved = p.enabled, data.user_base != p.user_base
     if data.enabled:
         await _try(data, p)
         p.last_ok, p.last_error, p.lapsed = utcnow(), None, False
@@ -166,6 +192,13 @@ async def update_provider(provider_id: uuid.UUID, data: ProviderWrite, user: Use
         rows = (await session.execute(
             select(IdentityAccount).where(IdentityAccount.provider_id == p.id))).scalars().all()
         await service.close_sessions(session, rows, "provider_off")
+    if moved and p.enabled:
+        # who is now outside loses access at once, who is back inside gets it again
+        try:
+            await service.check(session, p)
+            await access.sync(session, p)
+        except DirectoryError as e:
+            logger.warning(f"directory {p.name}: not read again after the change: {e}")
     events.user("identity.provider_updated", f"directory {p.name} changed", obj=p.name, data={"enabled": p.enabled})
     return _provider_read(p, accounts)
 

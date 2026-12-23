@@ -182,10 +182,12 @@ def provider(**kw):
 
 
 def test_provider_values():
+    assert provider(user_base=" OU=Rome,DC=acme,DC=test ", group_base="").user_base == "OU=Rome,DC=acme,DC=test"
     p = provider()
     assert p.domain == "acme.test" and p.servers == ["dc1.acme.test"] and p.tls == "ldaps"
     for bad in ({"servers": []}, {"servers": ["dc1/../x"]}, {"domain": "a b"}, {"tls": "none"}, {"name": " "},
-                {"ca_pem": "not a certificate"}, {"dns_server": "dns.acme.test"}, {"bind_user": "a\nb"}):
+                {"ca_pem": "not a certificate"}, {"dns_server": "dns.acme.test"}, {"bind_user": "a\nb"},
+                {"user_base": "Rome"}, {"group_base": "OU=a\nb,DC=acme"}):
         with pytest.raises(ValidationError):
             provider(**bad)
 
@@ -194,7 +196,7 @@ def test_stored_password_only_goes_where_it_was_saved_for():
     from fastapi import HTTPException
     stored = IdentityProvider(name="ACME", domain="acme.test", servers=["dc1.acme.test", "dc2.acme.test"],
                               tls="ldaps", bind_user="svc", bind_password="sealed")
-    _password_for(provider(name="New name"), stored)
+    _password_for(provider(name="New name", user_base="OU=Rome,DC=acme,DC=test"), stored)
     _password_for(provider(servers=["evil.test"], bind_password="typed"), stored)
     for change in ({"servers": ["evil.test"]}, {"dns_server": "192.0.2.9"}, {"tls": "starttls"},
                    {"bind_user": "other"}):

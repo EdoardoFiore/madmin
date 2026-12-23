@@ -570,7 +570,7 @@ function repoForm(v) {
         `<option value="${c}" ${v.check === c ? 'selected' : ''}>${escapeHtml(t(`manager.custom.checkShort.${c}`))}</option>`).join('');
     return `
         <div class="mb-3">
-            <label class="form-label" for="mgr-repo-url">${escapeHtml(t('manager.custom.url'))}</label>
+            <label class="form-label required" for="mgr-repo-url">${escapeHtml(t('manager.custom.url'))}</label>
             <input type="url" class="form-control font-monospace" id="mgr-repo-url" maxlength="300" required
                    placeholder="https://manager.example.com:8443/repo" value="${escapeHtml(v.url || '')}">
             <div class="form-hint">${escapeHtml(t('manager.custom.urlHint'))}</div>

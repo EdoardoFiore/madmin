@@ -147,9 +147,14 @@ directory does not answer.
 **Users → People** lists the accounts used to sign in to services, today OpenVPN. Being in this list gives
 no access to the panel. It needs `users.view`, and `users.manage` to change it.
 
-- **Add from directory**: search by name, user name or email, or open **Groups** and pick from the members of
+People and everything else on this page are created with **New**, at the top: a **panel user**, a **local
+person**, **people from Active Directory**, an **access profile**, a **directory**. The entries that need a
+directory are off until one is connected.
+
+- **People from Active Directory**: search by name, user name or email, or open **Groups** and pick from the members of
   one. Here the group is only a way to find people: to follow a group, use an [access profile](#access-profiles).
-- **New local account**: a name and a password kept on this machine, for people who are not in the directory.
+- **Local person**: a name and a password kept on this machine, for people who are not in the directory. For
+  somebody who has to use the panel, create a **panel user** instead.
 - **Give panel access** (people of a directory only): creates a panel user who signs in with the domain
   password, as `name`, `DOMAIN\name` or `name@domain`. It has no permission until you assign some; the user
   editor opens for that. If a panel user with that name exists already, choose another name: the two are never
@@ -175,7 +180,7 @@ the panel cannot lock a person out of the domain. Meanwhile they see "too many a
 profile names one or more groups of a directory, nested ones included, and the OpenVPN servers their
 members can use, with an optional firewall group for each server.
 
-1. Press **New profile**, search the groups and pick them. The number of people they contain is shown before
+1. Press **New → Access profile**, search the groups and pick them. The number of people they contain is shown before
    saving.
 2. Choose the servers. Only servers that require user name and password can be given.
 3. Turn on **Email the link to the VPN profile** if each new client should receive its download link. It needs
@@ -200,14 +205,23 @@ permissions: those are assigned in the user editor.
 **Users → Directories**, for superusers only. MADMIN reads the domain and never writes to it.
 
 1. Create a plain user in the domain for MADMIN, with no privilege and a password that does not expire.
-2. Press **New directory** and type the **Domain** (e.g. `acme.local`). If this machine's DNS does not know
+2. Press **New → Directory** and type the **Domain** (e.g. `acme.local`). If this machine's DNS does not know
    the domain, put the IP of a domain controller in **DNS server**.
 3. **Find in the domain** fills in the domain controllers. They are names, not IPs: the certificate is checked
    against them.
 4. **CA certificate**: paste the certificate of the company's CA, or press **Read from the server** and compare the
    SHA-256 fingerprint with the one shown on the domain controller. Do not skip the comparison: a wrong
    certificate hands the passwords to whoever poses as the server.
-5. Enter the service account and press **Test connection**, then **Save**.
+5. Enter the service account.
+6. **Where to look for people** limits MADMIN to one organizational unit and those inside it, e.g.
+   `OU=Offices,DC=acme,DC=local`: **Browse** shows the ones of the domain. Empty means the whole domain.
+   **Where to look for groups** does the same for the groups offered, which are often kept elsewhere.
+7. Press **Test connection**, then **Save**.
+
+> Who is outside **Where to look for people** is not in the directory for MADMIN: not listed, not a member of any
+> access profile, and not able to sign in, even if added before. When a change leaves out people already added,
+> their names are shown before saving. If the unit is later renamed or deleted, the directory shows an error, as
+> when it does not answer: correct the path.
 
 The domain controllers must offer LDAPS (port 636) or StartTLS (port 389), so they need a certificate;
 unencrypted connections are not possible. Disabling a directory closes the sessions of all its people.
@@ -657,9 +671,13 @@ deleting.
 
 #### User name and password
 
-With **Require user name and password**, on the instance's page, the certificate is no longer enough: the client
+With **Require user name and password**, under **Advanced settings** on the instance's page, the certificate is no longer enough: the client
 also asks for the password of the account it belongs to, local or from
 [Active Directory](#directories-active-directory). A stolen profile alone opens nothing.
+
+It applies to every client of the instance: one without an account cannot connect, and with the option off the
+accounts are not used. For some clients on the certificate only (a router of a remote site, for one), create a second
+instance.
 
 1. Give every client an account: with the **Assign account** button on its row, or by creating the clients
    with **Search the directory** (one client for each person picked).

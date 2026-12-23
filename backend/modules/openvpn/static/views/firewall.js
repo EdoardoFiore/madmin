@@ -115,7 +115,7 @@ function render(container) {
                     </div>
                     <div class="modal-body">
                         <div class="mb-3">
-                            <label class="form-label">${t('openvpn.groupName')}</label>
+                            <label class="form-label required">${t('openvpn.groupName')}</label>
                             <input type="text" class="form-control" id="new-group-name" placeholder="${t('openvpn.groupNamePlaceholder')}">
                         </div>
                         <div class="mb-3">

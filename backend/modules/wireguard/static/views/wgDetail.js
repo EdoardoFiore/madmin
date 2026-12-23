@@ -6,7 +6,7 @@
 
 import { t } from '/static/js/i18n.js';
 import { apiGet, apiPost, apiPatch, apiDelete } from '/static/js/api.js';
-import { showToast, confirmDialog, escapeHtml, isValidCIDR } from '/static/js/utils.js';
+import { showToast, confirmDialog, escapeHtml, isValidCIDR, collapsibleCard } from '/static/js/utils.js';
 import { actionAttrs, registerActions } from '/static/js/utils.js';
 
 const MODULE_API = '/modules/wireguard';
@@ -341,7 +341,7 @@ async function renderInstanceDetail(container, canManage, canClients) {
                     </div>
                     <div class="modal-body">
                         <div class="mb-3">
-                            <label class="form-label" for="new-client-name">${t('wireguard.clientNameLabel')}</label>
+                            <label class="form-label required" for="new-client-name">${t('wireguard.clientNameLabel')}</label>
                             <input type="text" class="form-control" id="new-client-name" placeholder="es. iPhone-Mario">
                         </div>
                         <div class="mb-3" id="new-client-group-container" style="display: none;">
@@ -498,7 +498,7 @@ async function renderInstanceDetail(container, canManage, canClients) {
                     <div class="modal-body">
                         <input type="hidden" id="send-email-client-name">
                         <div class="mb-3">
-                            <label class="form-label" for="send-email-address">${t('wireguard.recipientEmail')}</label>
+                            <label class="form-label required" for="send-email-address">${t('wireguard.recipientEmail')}</label>
                             <input type="email" class="form-control" id="send-email-address" placeholder="utente@example.com">
                             <small class="form-hint">${t('wireguard.emailHint')}</small>
                         </div>
@@ -514,14 +514,16 @@ async function renderInstanceDetail(container, canManage, canClients) {
         </div>
         `;
 
-        // Inject site-to-site panel before tabs (server mode)
+        // The advanced settings go before the tabs (server mode)
         const tabsEl = container.querySelector('.nav.nav-tabs');
         if (tabsEl) {
-            const natPanel = createNatLanPanel(instance, canManage);
-            tabsEl.parentNode.insertBefore(natPanel, tabsEl);
+            tabsEl.parentNode.insertBefore(collapsibleCard({
+                id: 'advanced-settings', key: `wireguard:${instance.id}`, title: t('wireguard.advancedSettings'),
+                summary: advancedSummary(instance),
+                sections: [createNatLanPanel(instance, canManage),
+                    createS2SPanel(instance, canManage)],
+            }), tabsEl);
             setupNatLanHandler(instance);
-            const s2sPanel = createS2SPanel(instance, canManage);
-            tabsEl.parentNode.insertBefore(s2sPanel, tabsEl);
             setupS2SHandlers(instance, canManage, canClients);
         }
 
@@ -1011,13 +1013,21 @@ async function renderClientModeDetail(container, instance, canManage) {
     };
 }
 
+/** What is on, readable while the advanced settings are closed. */
+function advancedSummary(instance) {
+    const on = [
+        instance.nat_lan && t('wireguard.natLanLabel'),
+        instance.site_to_site && 'Site-to-Site',
+    ].filter(Boolean).map(name => `<span class="badge bg-green-lt">${escapeHtml(name)}</span>`);
+    return on.join('');
+}
+
 // ============================================================
 //  NAT TOWARDS THE LANS (server mode)
 // ============================================================
 
 function createNatLanPanel(instance, canManage) {
     const panel = document.createElement('div');
-    panel.className = 'card mb-3';
     panel.id = 'nat-lan-panel';
     panel.innerHTML = `
         <div class="card-body d-flex align-items-start">
@@ -1041,6 +1051,8 @@ function setupNatLanHandler(instance) {
         box.disabled = true;
         try {
             await apiPatch(`${MODULE_API}/instances/${instance.id}`, { nat_lan: box.checked });
+            instance.nat_lan = box.checked;
+            document.querySelector('#advanced-settings .collapse-summary').innerHTML = advancedSummary(instance);
             showToast(t('wireguard.natLanUpdated'), 'success');
         } catch (err) {
             box.checked = !box.checked;
@@ -1057,15 +1069,12 @@ function setupNatLanHandler(instance) {
 
 function createS2SPanel(instance, canManage) {
     const panel = document.createElement('div');
-    panel.className = 'card mb-3';
     panel.id = 'site-to-site-panel';
     const isEnabled = !!instance.site_to_site;
     const lans = (instance.site_to_site_lans || []).join('\n');
     panel.innerHTML = `
-        <div class="card-header">
-            <h4 class="card-title mb-0"><i class="ti ti-network me-2"></i>${t('wireguard.s2sTitle')}</h4>
-        </div>
         <div class="card-body">
+            <h4><i class="ti ti-network me-2"></i>${t('wireguard.s2sTitle')}</h4>
             <div class="d-flex align-items-start mb-3">
                 <div class="form-check form-switch me-3 mt-1">
                     <input class="form-check-input" type="checkbox" id="s2s-enabled" ${isEnabled ? 'checked' : ''} ${!canManage ? 'disabled' : ''}>
@@ -1077,7 +1086,7 @@ function createS2SPanel(instance, canManage) {
             </div>
             <div id="s2s-config" ${!isEnabled ? 'style="display:none;"' : ''}>
                 <div class="mb-3">
-                    <label class="form-label">${t('wireguard.s2sLanCidrLabel')}</label>
+                    <label class="form-label required" for="s2s-lans">${t('wireguard.s2sLanCidrLabel')}</label>
                     <textarea class="form-control" id="s2s-lans" rows="3" placeholder="${t('wireguard.s2sLanCidrPlaceholder')}" ${!canManage ? 'readonly' : ''}>${escapeHtml(lans)}</textarea>
                     <small class="form-hint">${t('wireguard.s2sLanCidrHint')}</small>
                 </div>

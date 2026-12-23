@@ -335,7 +335,22 @@
         "hideDetail": "Hide detail",
         "moduleDefaultsTitle": "Modules activated later",
         "moduleDefaultsHint": "A module's permissions do not exist yet when this account is created. Set what this user gets on modules activated from now on — so someone who can install a module can also run it.",
-        "moduleDefaultsCaps": "Include the module's specific permissions (clients, zones, certificates…)"
+        "moduleDefaultsCaps": "Include the module's specific permissions (clients, zones, certificates…)",
+        "new": {
+            "button": "New",
+            "panel": "Panel user",
+            "panelHint": "Manages MADMIN, with the permissions you choose. User name and password of this machine.",
+            "local": "Local person",
+            "localHint": "Signs in to services (the VPN), not to the panel. User name and password of this machine.",
+            "directoryPeople": "People from Active Directory",
+            "directoryPeopleHint": "They sign in to services with their domain password. Panel access can be given later, from the list.",
+            "access": "Access profile",
+            "accessHint": "The members of a domain group get access on their own.",
+            "directory": "Directory (Active Directory)",
+            "directoryHint": "Connect a domain controller to use its users and groups.",
+            "connectFirst": "Connect a directory first, with the entry below.",
+            "askSuperuser": "No directory connected: a superuser connects one."
+        }
     },
     "firewall": {
         "hub": {
@@ -1727,7 +1742,7 @@
         "people": "People",
         "peopleHint": "Accounts used to sign in to services such as OpenVPN. Panel access is given separately.",
         "noPeople": "No people yet",
-        "noPeopleHint": "Add them from the company directory or create a local account.",
+        "noPeopleHint": "Add them with New, at the top.",
         "fromDirectory": "Add from directory",
         "addPeople": "Add",
         "peopleAdded": "People added: {n}",
@@ -1758,7 +1773,7 @@
         "directories": "Directories",
         "directoriesHint": "Active Directory domains people are picked from. MADMIN only reads them.",
         "noDirectories": "No directory",
-        "noDirectoriesHint": "Connect your Active Directory domain to pick people by searching.",
+        "noDirectoriesHint": "Connect the Active Directory domain with New, at the top, to choose people by searching.",
         "newDirectory": "New directory",
         "connected": "Connected",
         "lastOk": "Last answer: {date}",
@@ -1793,7 +1808,7 @@
             "blocked": "Blocked here",
             "disabled": "Disabled in the directory",
             "expired": "Expired in the directory",
-            "missing": "No longer in the directory",
+            "missing": "Not in the directory, or outside the search path",
             "provider_off": "Directory disabled",
             "unreachable": "Directory unreachable"
         },
@@ -1848,6 +1863,17 @@
             "onHint": "This person already uses the codes. With new ones, the old ones stop working and open sessions are closed.",
             "removeHint": "Phone lost: remove them and send a new link to the VPN profile, the page it opens sets them up again. Open sessions are closed.",
             "scan": "To be scanned with an authenticator app. The key is shown only now."
-        }
+        },
+        "userBase": "Where to look for people",
+        "userBaseHint": "An organizational unit: who is outside is not listed and cannot sign in, even if already added.",
+        "groupBase": "Where to look for groups",
+        "groupBaseHint": "Only limits the groups offered to choose from.",
+        "baseEmpty": "The whole domain",
+        "browse": "Browse",
+        "wholeDomain": "The whole domain ({base})",
+        "containersTruncated": "Partial list: if yours is missing, type its path.",
+        "testBase": "People looked for in",
+        "testOutside": "{n} people already added are outside this path and will no longer be able to sign in: {names}",
+        "outsideConfirm": "{n} people already added are outside this path: their sessions are closed and they cannot sign in while they are outside. {names}"
     }
 }

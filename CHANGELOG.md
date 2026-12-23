@@ -8,6 +8,26 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.60.0] - 2026-12-23
+
+One place to create users, and a directory that can be narrowed.
+
+### Added
+
+- **Directories → Where to look for people / for groups**: limit a domain to an organizational unit, chosen with
+  **Browse** or typed. Who is outside is not listed and cannot sign in; people already added who would be left out
+  are named before saving.
+- **OpenVPN 1.17.0, WireGuard 1.14.0**: login, NAT and site-to-site options of a server are in one **Advanced settings**
+  card, closed at first. Its title shows what is on, and how many clients still lack an account.
+
+### Changed
+
+- **Users → New**: one menu creates panel users, local people, people from Active Directory, access profiles and
+  directories, each with a line that says what it is for. What needs a directory is off until one is
+  connected; the Access profiles tab and the directory buttons of OpenVPN are hidden.
+- Mandatory fields are marked with `*` in the forms of the panel and of the modules. A new OpenVPN client needs an
+  account when the server asks for a user name and password.
+
 ## [2.59.0] - 2026-12-23
 
 A second factor on the VPN.

@@ -2,6 +2,11 @@
 from madmin_client import BASE, request
 
 
+def new(app, kind):
+    app.click("#btn-new")
+    app.click(f""".dropdown-menu.show [data-args='["{kind}"]']""")
+
+
 def _remove(token, login):
     for a in request("GET", "/api/identity/accounts", token=token)[1] or []:
         if a["login"] == login and not a["provider_id"]:
@@ -12,8 +17,7 @@ def test_local_person(app, errors, api_token):
     _remove(api_token, "ui-person")
     try:
         app.goto(BASE + "/#users")
-        app.click("#tab-people")
-        app.click("[data-action=identityNewLocal]")
+        new(app, "local")
         app.fill("#person-login", "ui-person")
         app.fill("#person-name", "Ui <b>Person</b>")
         app.fill("#person-password", "Ui-Person-2026!")
@@ -38,21 +42,24 @@ def test_local_person(app, errors, api_token):
     assert not errors, errors
 
 
-def test_access_profiles_empty(app, errors):
-    """No directory: the list is there, a new profile says what is missing."""
+def test_without_a_directory(app, errors):
+    """What needs one is off or not there; the rest can be created."""
     app.goto(BASE + "/#users")
-    app.click("#tab-access")
-    app.wait_for_selector("#access-body .empty-state")
-    app.click("[data-action=accessNew]")
-    app.wait_for_selector(".toast")
-    assert app.locator("#access-modal").count() == 0
+    app.click("#btn-new")
+    off = app.locator(".dropdown-menu.show .dropdown-item:disabled")
+    assert off.count() == 2
+    assert app.locator(".dropdown-menu.show .dropdown-item:enabled").count() == 3
+    assert not app.locator("#tab-access").is_visible()
     assert not errors, errors
 
 
 def test_directory_form(app, errors):
     app.goto(BASE + "/#users")
-    app.click("#tab-directories")
-    app.click("[data-action=identityNewProvider]")
+    new(app, "directory")
     app.wait_for_selector("#provider-modal.show")
     assert app.locator("#pv-discover").is_visible() and app.locator("#pv-test").is_visible()
+    # nothing typed: the server says what is missing, in the form
+    app.click("#pv-browse-user")
+    app.wait_for_selector("#pv-browse .alert-danger")
+    assert app.locator("#pane-directories").is_visible()
     assert not errors, errors
