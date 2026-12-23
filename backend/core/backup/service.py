@@ -1052,18 +1052,9 @@ async def _import_identity(session: AsyncSession, identity_file: str) -> None:
 
 def _identity_row(model, row: dict) -> dict:
     """The archive's row with the types of the table (known columns only)."""
-    out = {}
-    for key, value in row.items():
-        column = model.__table__.columns.get(key)
-        if column is None:
-            continue
-        kind = column.type.python_type if not isinstance(value, (list, dict)) else None
-        if value is not None and kind is uuid.UUID:
-            value = uuid.UUID(value)
-        elif value is not None and kind is datetime:
-            value = _parse_dt(value)
-        out[key] = value
-    return out
+    from pydantic import TypeAdapter
+    return {key: TypeAdapter(model.model_fields[key].annotation).validate_python(value)
+            for key, value in row.items() if key in model.model_fields}
 
 
 async def _export_firewall_rules(session: AsyncSession) -> List[dict]:

@@ -642,6 +642,8 @@ also asks for the password of the account it belongs to, local or from
 - After the first login the session renews itself without asking for the password again.
 - Site-to-site routers cannot type a password: keep them on an instance with the certificate alone.
 - While the MADMIN service is stopped, new logins are refused and open sessions stay.
+- When an account is blocked or disabled its traffic stops at once; the client on the person's computer may show
+  "connected" for up to 2 minutes, until it notices.
 - Logins and refusals, with the reason, are in **Logs → Events**.
 
 #### Firewall ("Firewall" tab of the instance)

@@ -204,6 +204,18 @@ def test_stored_password_only_goes_where_it_was_saved_for():
         _password_for(provider(), None)
 
 
+def test_backup_rows_come_back_with_their_types():
+    """As the archive has them: JSON text. A date left as text breaks the restore."""
+    import json
+
+    from core.backup.service import _identity_row
+    p = IdentityProvider(name="ACME", domain="acme.test", servers=["dc1.acme.test"], bind_user="svc", last_ok=utcnow())
+    a = IdentityAccount(provider_id=p.id, subject=GUID, login="mrossi", last_login=utcnow())
+    for row in (p, a):
+        archived = json.loads(json.dumps(row.model_dump(mode="json")))
+        assert _identity_row(type(row), {**archived, "from_a_later_version": 1}) == row.model_dump()
+
+
 # --- Panel ---------------------------------------------------------------------------
 
 def panel_user(**kw):

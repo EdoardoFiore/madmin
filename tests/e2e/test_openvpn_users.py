@@ -74,14 +74,15 @@ class Peer:
                 print(sh("journalctl", "-u", unit, "-n", "60", "--no-pager", check=False).stdout)
             raise
 
-    def wait_refused(self, text):
+    def wait_refused(self, text, was_up=False):
+        """`was_up`: the session before was open; the server drops it later (ping)."""
         try:
             wait_for(lambda: text in self.log(), timeout=60, what=f"{text!r} in the client's log")
         except AssertionError:
             print(self.log())
             raise
         assert "10.194.0." not in sh("ip", "-n", "ovc", "-4", "addr").stdout, self.log()
-        assert not self.connected(), self.log()
+        assert was_up or not self.connected(), self.log()
 
 
 @pytest.fixture
@@ -150,9 +151,9 @@ def test_local_account(token, server):
         status, out = request("PATCH", f"/api/identity/accounts/{person['id']}", {"enabled": False}, token=token)
         assert status == 200 and out["state"] == "blocked", out
         wait_for(lambda: not peer.connected(), timeout=20, what="anna-pc disconnected")
-        time.sleep(8)
-        assert not peer.connected()
-        assert "AUTH_FAILED" in peer.log(), peer.log()
+        # (the client is not told and would try again after its ping timeout)
+        peer.signal("USR1")
+        peer.wait_refused("AUTH_FAILED")
 
         # allowed again: with the password, not with what was open before
         request("PATCH", f"/api/identity/accounts/{person['id']}", {"enabled": True}, token=token)
@@ -304,8 +305,6 @@ def test_directory_people_on_the_vpn(token, provider, server):
         status, out = request("POST", f"/api/identity/accounts/{account}/check", token=token)
         assert status == 200 and out["state"] == "disabled", out
         wait_for(lambda: not peer.connected(), timeout=20, what="mrossi disconnected")
-        time.sleep(8)
-        assert not peer.connected()
         peer.connect("mrossi", USER_PW)
         peer.wait_refused("account disabled")
     finally:
@@ -323,7 +322,7 @@ def test_directory_people_on_the_vpn(token, provider, server):
         time.sleep(3)
         peer.wait_up()
         peer.connect("mrossi", USER_PW)
-        peer.wait_refused("authentication service not available")
+        peer.wait_refused("authentication service not available", was_up=True)
     finally:
         _ad_start()
     peer.stop()
