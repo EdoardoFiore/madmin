@@ -8,6 +8,45 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.57.0] - 2026-12-23
+
+OpenVPN with user name and password, and Active Directory: people picked by searching the domain can
+use the VPN and, when chosen, the panel.
+
+### Added
+
+- **Users → Directories** (superusers): Active Directory domains, over LDAPS or StartTLS with the
+  certificate always verified. The domain controllers are found in DNS, their certificate can be read
+  and compared, and the connection is tried before it is saved. MADMIN only reads the directory.
+- **Users → People**: the accounts used to sign in to services, picked by searching the directory (also by
+  group) or local. They can be blocked here, whatever the directory says.
+- **Panel access for people of a directory**: they sign in with their domain password (`name`,
+  `DOMAIN\name` or `name@domain`), with MADMIN's 2FA. The user starts with no permission.
+- **OpenVPN 1.14.0**: a server can require user name and password besides the certificate. Each client
+  belongs to one account, and only that account can use it. Clients can be created straight from
+  the directory.
+- Accounts of a directory are read again every 5 minutes: whoever is disabled, expired or gone loses the VPN
+  and the panel. When the directory does not answer, open sessions last 4 more hours.
+- Modules: `identity_hook` in the manifest, called when the sessions of some accounts must be closed;
+  `core/identity/api.py` for the rest.
+- Events for logins to the VPN, refusals with their reason, and changes to people and directories.
+
+### Changed
+
+- The last active local superuser cannot be disabled, demoted or deleted: it is the way in when the
+  directory does not answer.
+
+### Fixed
+
+- OpenVPN: a client still signing in, or just refused, was shown as connected.
+
+### Notes
+
+- Servers stay on the certificate alone until the option is turned on. Turning it on restarts the server; the
+  profiles must be downloaded again and the clients without an account are refused.
+- The backend decides every VPN login: while it is stopped nobody new connects, and open sessions stay.
+- A password changed in the directory does not close a VPN session already open.
+
 ## [2.56.6] - 2026-12-22
 
 Documentation in English; no change in behaviour.

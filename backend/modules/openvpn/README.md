@@ -8,6 +8,7 @@ A comprehensive OpenVPN server management module with PKI, certificate renewal, 
 - **Full PKI Management** - CA, server certificates, client certificates, CRL
 - **Certificate Renewal** - Renew server and client certificates via UI
 - **TCP & UDP Support** - Choose protocol per instance
+- **User Logins** - User name and password besides the certificate, local or Active Directory accounts
 - **Client Management** - Create, revoke clients with QR code and config download
 - **Firewall Groups** - Group clients and apply specific firewall rules
 - **Firewall Group Priority** - Drag-and-drop ordering to define rule precedence
@@ -22,6 +23,7 @@ openvpn/
 ├── router.py       # FastAPI routes
 ├── service.py      # Business logic, .ovpn import parser
 ├── pki.py          # Certificates and keys, made and sealed by madmind
+├── auth.py         # User logins: decided here, asked by madmind
 ├── sync.py         # Desired instances → madmind (ovpn_apply/status/kill)
 ├── hooks/          # firewall_ir, service_ports, on_startup, post_restore, ...
 ├── migrations/     # Tables, on activation

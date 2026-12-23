@@ -1,5 +1,11 @@
 # OpenVPN: user authentication with local credentials
 
+> **State (2.57.0)**: blocks 1 and 2 are done; TOTP and the self-service link (block 3) are not. One
+> difference from the design below: **the backend decides every login, local accounts included**, instead of
+> madmind verifying local hashes. There is one path instead of two and the hashes never leave the core;
+> the price is that new logins are refused while the backend is stopped (open sessions stay). The
+> calls are `ovpn_auth_wait` and `ovpn_auth_decide`; the login limits are the panel's.
+
 ## Goal
 
 OpenVPN clients authenticate with a **username and password defined in MADMIN**, on top of their

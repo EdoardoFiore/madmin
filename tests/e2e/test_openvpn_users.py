@@ -80,7 +80,8 @@ class Peer:
         except AssertionError:
             print(self.log())
             raise
-        assert not self.connected()
+        assert "10.194.0." not in sh("ip", "-n", "ovc", "-4", "addr").stdout, self.log()
+        assert not self.connected(), self.log()
 
 
 @pytest.fixture
@@ -381,3 +382,27 @@ def test_last_local_superuser_stays(token):
         pytest.skip("another superuser exists")
     status, out = request("PATCH", f"/api/auth/users/{me['username']}", {"is_superuser": False}, token=token)
     assert status == 400, out
+
+
+def test_accounts_in_a_backup():
+    """An archive brings the people back with the same ids: the modules' clients
+    point at them. Last: a restore restarts MADMIN."""
+    from test_yy_backup_files import after_restore, export, started
+    token = login()
+    status, person = request("POST", "/api/identity/accounts", {
+        "login": "e2ebackup", "password": LOCAL_PW, "display_name": "Backup"}, token=token)
+    assert status == 201, person
+    path = None
+    try:
+        name, path = export(token)
+        assert request("DELETE", f"/api/identity/accounts/{person['id']}", token=token)[0] == 204
+        before = started()
+        status, out = request("POST", f"/api/backup/restore/{name}", token=token, timeout=600)
+        assert status == 200, out
+        token = after_restore(before, out)
+        found = request("GET", "/api/identity/accounts?q=e2ebackup", token=token)[1]
+        assert [(a["id"], a["state"], a["display_name"]) for a in found] == [(person["id"], "ok", "Backup")]
+    finally:
+        request("DELETE", f"/api/identity/accounts/{person['id']}", token=token)
+        if path:
+            sh("rm", "-f", path)

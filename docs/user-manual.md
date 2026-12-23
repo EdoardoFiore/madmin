@@ -68,8 +68,9 @@ The traffic chart refreshes by itself. History is kept for the last 24 hours.
 
 ## 3. User management
 
-Reached from the side menu. The section has two parts: your own profile and the management of the
-other users (for administrators only).
+Reached from the side menu. Your own profile is at the top; below it are the users of the panel, the
+[people](#people) who sign in to services such as OpenVPN, and the [directories](#directories-active-directory)
+they come from.
 
 ### My Profile
 
@@ -135,6 +136,52 @@ Every module adds its own permissions (e.g. `wireguard.view`, `dhcp.manage`, and
 **Disabling a user**: use the switch on the row (the user cannot log in, but the data stays).
 **Deleting a user**: bin icon → confirm.
 **Resetting a user's 2FA**: dedicated button in the edit panel.
+
+The last active local superuser cannot be disabled, demoted or deleted: it is the way in when a
+directory does not answer.
+
+---
+
+### People
+
+**Users → People** lists the accounts used to sign in to services, today OpenVPN. Being in this list gives
+no access to the panel. It needs `users.view`, and `users.manage` to change it.
+
+- **Add from directory**: search by name, user name or email, or open **Groups** and pick from the members of
+  one. The group is only a way to find people: who joins it later is not added by itself.
+- **New local account**: a name and a password kept on this machine, for people who are not in the directory.
+- **Give panel access** (people of a directory only): creates a panel user who signs in with the domain
+  password, as `name`, `DOMAIN\name` or `name@domain`. It has no permission until you assign some; the user
+  editor opens for that. If a panel user with that name exists already, choose another name: the two are never
+  joined.
+- **Block**: stops the person here whatever the directory says, and closes what they have open.
+- **Check now**: reads the person again from the directory.
+
+The accounts of a directory are read again every 5 minutes. Whoever is disabled, expired or deleted there
+loses the VPN and the panel. If the directory does not answer, nobody new gets in; open sessions stay for 4
+hours, then they are closed.
+
+> A password changed in the directory does not close a VPN session already open. To cut someone off, disable
+> the account in the directory or **Block** it here.
+
+---
+
+### Directories (Active Directory)
+
+**Users → Directories**, for superusers only. MADMIN reads the domain and never writes to it.
+
+1. Create a plain user in the domain for MADMIN, with no privilege and a password that does not expire.
+2. Press **New directory** and type the **Domain** (e.g. `acme.local`). If this machine's DNS does not know
+   the domain, put the IP of a domain controller in **DNS server**.
+3. **Find in the domain** fills in the domain controllers. They are names, not IPs: the certificate is checked
+   against them.
+4. **CA certificate**: paste the certificate of the company's CA, or press **Read from the server** and compare the
+   SHA-256 fingerprint with the one shown on the domain controller. Do not skip the comparison: a wrong
+   certificate hands the passwords to whoever poses as the server.
+5. Enter the service account and press **Test connection**, then **Save**.
+
+The domain controllers must offer LDAPS (port 636) or StartTLS (port 389), so they need a certificate;
+unencrypted connections are not possible. Disabling a directory closes the sessions of all its people.
 
 ---
 
@@ -578,6 +625,24 @@ deleting.
 - A started instance starts again by itself after a reboot of the machine. If routing changes (tunnel
   mode, routes, DNS, site to site, a client's remote LANs) an active instance is restarted and the
   clients reconnect by themselves; adding or revoking a client without remote LANs does not restart it.
+
+#### User name and password
+
+With **Require user name and password**, on the instance's page, the certificate is no longer enough: the client
+also asks for the password of the account it belongs to, local or from
+[Active Directory](#directories-active-directory). A stolen profile alone opens nothing.
+
+1. Give every client an account: with the **Assign account** button on its row, or by creating the clients
+   with **Search the directory** (one client for each person picked).
+2. Turn the option on. The page lists the clients still without an account: they will not be able to connect.
+3. Download the profiles again and hand them out: the old ones do not ask for the password.
+
+- Turning the option on or off restarts the server and drops the open sessions.
+- Only the account the client belongs to can use it; one person can have several clients.
+- After the first login the session renews itself without asking for the password again.
+- Site-to-site routers cannot type a password: keep them on an instance with the certificate alone.
+- While the MADMIN service is stopped, new logins are refused and open sessions stay.
+- Logins and refusals, with the reason, are in **Logs → Events**.
 
 #### Firewall ("Firewall" tab of the instance)
 

@@ -441,13 +441,14 @@ fn mgmt(sock: &Path, cmd: &str) -> io::Result<Vec<String>> {
     Ok(out)
 }
 
-/// The CLIENT_LIST lines of `status 3` (tab separated).
+/// The CLIENT_LIST lines of `status 3` (tab separated). OpenVPN lists who is
+/// still signing in, or was just refused, as well: they have no address yet.
 pub fn parse_status(lines: &[String]) -> Vec<OvpnConnected> {
     lines
         .iter()
         .filter_map(|l| {
             let f: Vec<&str> = l.split('\t').collect();
-            if f.first() != Some(&"CLIENT_LIST") || f.len() < 9 {
+            if f.first() != Some(&"CLIENT_LIST") || f.len() < 9 || f[3].is_empty() {
                 return None;
             }
             let n = |i: usize| f.get(i).and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -982,6 +983,7 @@ mod tests {
             "TITLE\tOpenVPN 2.7.0",
             "HEADER\tCLIENT_LIST\tCommon Name\tReal Address",
             "CLIENT_LIST\talice\t198.51.100.7:51000\t10.8.0.2\t\t1200\t3400\t2026-12-07 10:00:00\t1796637600\tUNDEF\t0\t0\tAES-256-GCM",
+            "CLIENT_LIST\tbob\t198.51.100.8:51000\t\t\t3100\t3000\t2026-12-07 10:00:00\t1796637600\tUNDEF\t1\t0\tAES-256-GCM",
             "ROUTING_TABLE\t10.8.0.2\talice\t198.51.100.7:51000",
         ]
         .map(String::from)

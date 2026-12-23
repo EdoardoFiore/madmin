@@ -365,6 +365,14 @@ set from the DB, checks every value again and sends it to madmind (`*_apply`); t
 after every write, and so do the `on_startup` and `post_restore` hooks. There is no generic interface
 in the loader: each service has its own request and response type.
 
+**People and logins (2.57.0, `core/identity`)**: directories (Active Directory, read only) and accounts
+are in the core; a module uses them only through `core/identity/api.py` and keeps an account's id, with
+no foreign key. `identity_hook` in its manifest names a script with
+`async def run(session, account_ids)`: close what those accounts have open. It must be repeatable, since
+the core calls it again until it succeeds. OpenVPN logins reach madmind on the server's management socket; the
+backend takes them with a long call (`ovpn_auth_wait`) and answers with `ovpn_auth_decide`, because madmind has
+no network and cannot ask a directory. No answer = refused.
+
 **NAT of VPN servers (2.32.0, WireGuard and OpenVPN, `core/firewall/ir_vpn.py`)**: client traffic to
 internal networks (RFC 1918 and 100.64.0.0/10 among the instance's routes or a client's AllowedIPs)
 leaves with the VPN client's address; MASQUERADE applies only towards the WAN. `nat_lan` (per

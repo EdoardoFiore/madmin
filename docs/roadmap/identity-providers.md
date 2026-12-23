@@ -1,5 +1,20 @@
 # Identity: Active Directory
 
+> **State (2.57.0)**: OpenVPN and the panel work with Active Directory. What is different from the design below:
+>
+> - **People are picked one by one by searching the directory** (by name or by group), not admitted by group.
+>   Access profiles, and with them permissions and firewall groups that follow the directory's groups, are
+>   **not built yet**.
+> - Panel permissions are given by hand in the user editor, after giving panel access to a person.
+> - Local VPN accounts are verified by the backend too, so they do not work while it is stopped.
+> - The hook is `identity_hook` in the manifest; there is no `resources` hook, which only the profiles need.
+> - The library is `ldap3`.
+> - A password reset in the directory does not end an open VPN session; disabling the account does.
+>
+> Still to do: access profiles, reverse proxy (block 5), self-service page (block 6),
+> [a domain controller at a remote site](#later-a-domain-controller-at-a-remote-site), and the manual test on a
+> real Windows domain: CI uses Samba AD.
+
 ## Goal
 
 People sign in to what MADMIN protects with their company account:
@@ -114,6 +129,31 @@ the CA; enter the service account; *Test* shows a user's groups before anything 
 
 The first two need no new address. The sign-in page extends the existing public site with its own paths
 only: **the panel is not opened to the internet for this**. It needs a certificate the browsers trust.
+
+### Later: a domain controller at a remote site
+
+A company whose only domain controller is in another office, reached through an IPsec tunnel (strongSwan).
+Postponed: what follows comes from reading the code, not from a test.
+
+IPsec here has no interface: a packet enters the tunnel only if its **source and destination** are inside a
+Child SA. MADMIN's own connections leave with the address of the interface the route points at, usually the
+WAN's, which is in no Child SA: the packet goes out in clear to the internet, or nowhere. So today it can work
+only when the machine happens to use an address inside the Child SA's local network.
+
+To build:
+
+- a **source address** field in the directory (LDAP and DNS connections), offered from the machine's
+  addresses inside a local network of an active Child SA; where the machine has none, a dedicated `/32`
+  added to the Child SA on both sides;
+- the user's explicit consent, since it opens the gateway itself, not only its LAN, towards the other site;
+- a **test in steps** that says which one fails: tunnel up, address covered by a Child SA, DNS, TCP port,
+  certificate, service account;
+- a warning when no Child SA covers the path, and when a change to the tunnel takes it away;
+- the other site must admit that address on its firewall (53, 389 or 636);
+- an e2e test with the domain controller behind a real IPsec tunnel.
+
+A tunnel that is down is the case "the directory does not answer": 4 hours of grace, then sessions close, and
+a local superuser is the way in. The VPN people use must not depend on a tunnel that depends on them.
 
 ## Uses
 
