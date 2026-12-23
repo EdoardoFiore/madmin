@@ -21,6 +21,11 @@ A second factor on the VPN.
 - The code is checked before the password: with a wrong one the directory is not asked. A code works once,
   and the client is not told whether the password or the code was wrong.
 
+### Fixed
+
+- The download page of a VPN profile (OpenVPN, WireGuard 1.13.1) was cut off at the top on phones, and showed when the
+  link expires in UTC without saying so.
+
 ## [2.58.0] - 2026-12-23
 
 VPN access that follows the groups of Active Directory.
