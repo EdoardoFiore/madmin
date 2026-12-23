@@ -1067,6 +1067,7 @@
                 "auth.login": "{actor} logged in",
                 "auth.login_failed": "Login refused for {actor}",
                 "auth.logout": "{actor} logged out",
+                "auth.directory_refused": "Login of {actor} refused by the directory ({reason})",
                 "auth.locked_out": "Logins from {object} blocked for {seconds} s",
                 "auth.2fa_failed": "Wrong 2FA code for {actor} (attempt {attempts})",
                 "auth.2fa_locked": "2FA of {actor} locked after too many wrong codes",

@@ -1067,6 +1067,7 @@
                 "auth.login": "Accesso di {actor}",
                 "auth.login_failed": "Accesso rifiutato per {actor}",
                 "auth.logout": "Uscita di {actor}",
+                "auth.directory_refused": "Accesso di {actor} rifiutato dalla directory ({reason})",
                 "auth.locked_out": "Accessi da {object} bloccati per {seconds} s",
                 "auth.2fa_failed": "Codice 2FA errato per {actor} (tentativo {attempts})",
                 "auth.2fa_locked": "2FA di {actor} bloccata dopo troppi codici errati",

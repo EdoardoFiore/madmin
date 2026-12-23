@@ -371,7 +371,8 @@ no foreign key. `identity_hook` in its manifest names a script with
 `async def run(session, account_ids)`: close what those accounts have open. It must be repeatable, since
 the core calls it again until it succeeds. OpenVPN logins reach madmind on the server's management socket; the
 backend takes them with a long call (`ovpn_auth_wait`) and answers with `ovpn_auth_decide`, because madmind has
-no network and cannot ask a directory. No answer = refused.
+no network and cannot ask a directory. No answer = refused. Every login is kept in `identity_login` under a hash of
+OpenVPN's session id: a token is good only while its login is there, and closing an account's sessions deletes them.
 
 **Access profiles (2.58.0, `core/identity/access.py`)**: directory groups → what their members get in the modules.
 The core reads the members at every check and never knows what it is giving. A module that can be given has
@@ -417,7 +418,8 @@ as `madmind module-task`. Outside madmind only unprivileged commands remain (`qr
 
 After GA (plans in [docs/roadmap](../roadmap/README.md)):
 - [OpenVPN user authentication](../roadmap/openvpn-user-auth.md) with local credentials;
-- [identity providers](../roadmap/identity-providers.md): Active Directory and Entra ID;
+- [identity providers](../roadmap/identity-providers.md): Active Directory for the reverse proxy, panel permissions
+  by group (Entra ID is postponed);
 - [multi-WAN](../roadmap/multi-wan.md) (FRR/dynamic routing later);
 - [Suricata IDS/IPS](../roadmap/suricata-ids-ips.md);
 - [HA](../roadmap/high-availability.md) (keepalived + conntrackd);
