@@ -3,6 +3,7 @@ name: e2e
 # Full install on a clean Ubuntu 26.04 runner, then tests against the
 # running system: tests/e2e (API, firewall, modules, restarts) and
 # tests/frontend (Playwright on the SPA behind nginx).
+# Only in EdoardoFiore/madmin: the copies of the repository skip the jobs.
 
 on:
   push:
@@ -31,7 +32,7 @@ jobs:
   # The options automations install with (-f, -l, -w), each on a clean machine
   # with the interfaces they expect
   provisioning:
-    if: ${{ !inputs.tests || inputs.tests == 'provisioning' }}
+    if: ${{ github.repository == 'EdoardoFiore/madmin' && (!inputs.tests || inputs.tests == 'provisioning') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     strategy:
@@ -90,7 +91,7 @@ jobs:
           sudo nft list ruleset
 
   install-and-test:
-    if: ${{ inputs.tests != 'provisioning' }}
+    if: ${{ github.repository == 'EdoardoFiore/madmin' && inputs.tests != 'provisioning' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 75
     steps:

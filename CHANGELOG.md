@@ -8,6 +8,14 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.61.5] - 2026-12-23
+
+Tests only; no change in behaviour.
+
+### Changed
+
+- The e2e tests run only in the main repository, not in its copies.
+
 ## [2.61.4] - 2026-12-23
 
 `main` is the branch of MADMIN 2; no change in behaviour.
