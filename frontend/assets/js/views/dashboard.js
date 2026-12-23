@@ -1132,9 +1132,13 @@ async function loadStatCards() {
     // Health check → system status
     try {
         const health = await apiGet('/health');
+        const [dot, label] = {
+            healthy: ['status-dot-active', 'dashboard.operational'],
+            warmup: ['bg-info', 'dashboard.warmup'],
+        }[health.status] || ['status-dot-warning', 'dashboard.degraded'];
         document.getElementById('system-status').innerHTML = `
-            <span class="status-dot status-dot-${health.status === 'healthy' ? 'active' : 'warning'} me-2"></span>
-            ${health.status === 'healthy' ? t('dashboard.operational') : t('dashboard.degraded')}
+            <span class="status-dot ${dot} me-2"></span>
+            ${t(label)}
         `;
         document.getElementById('db-status').innerHTML = `
             <span class="badge bg-${health.database === 'connected' ? 'success' : 'danger'}">

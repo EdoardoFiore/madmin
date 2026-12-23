@@ -124,7 +124,7 @@ curl.exe -k --fail --silent --show-error https://<VM-IP>:7443/api/health
 curl.exe -k --fail --silent --show-error https://<VM-IP>:7443/
 ```
 
-The health endpoint should return HTTP 200 with `status: healthy` and `database: connected`; the dashboard should return HTTP 200. Checks inside the guest, such as `sudo named-checkconf -z` for DNS, need the [SSH access](#keep-ssh-access) on port 22123. Record actual outputs, tested commit, Ubuntu image/hash and Multipass version. These checks cover the local guest only, not provider networking or production behavior.
+The health endpoint should return HTTP 200 with `status: healthy` (`warmup` for the first 5 minutes) and `database: connected`; the dashboard should return HTTP 200. Checks inside the guest, such as `sudo named-checkconf -z` for DNS, need the [SSH access](#keep-ssh-access) on port 22123. Record actual outputs, tested commit, Ubuntu image/hash and Multipass version. These checks cover the local guest only, not provider networking or production behavior.
 
 ## References
 

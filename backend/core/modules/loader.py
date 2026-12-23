@@ -637,6 +637,96 @@ class ModuleLoader:
                 logger.error(f"firewall_ir hook of {module_id} failed: {e}", exc_info=True)
         return out
 
+    async def run_identity_hooks(self, session: AsyncSession, account_ids: list) -> List[str]:
+        """
+        Tell every active module that these identity accounts are no longer
+        valid ('identity_hook' of the manifest). Returns the modules that
+        could not close what they had open: the caller tries again.
+        """
+        result = await session.execute(
+            select(InstalledModule.id).where(InstalledModule.enabled == True)  # noqa: E712
+        )
+        failed: List[str] = []
+        for module_id in sorted(result.scalars().all()):
+            if not MODULE_ID_RE.match(module_id):
+                continue
+            module_path = (self.modules_dir / module_id).resolve()
+            manifest = self._parse_manifest(module_path / "manifest.json")
+            if manifest is None:
+                failed.append(module_id)  # cannot tell whether it has something open
+                continue
+            if not manifest.identity_hook:
+                continue
+            hook_file = (module_path / manifest.identity_hook).resolve()
+            try:
+                if module_path not in hook_file.parents or not hook_file.is_file():
+                    raise FileNotFoundError(manifest.identity_hook)
+                spec = importlib.util.spec_from_file_location(f"identity_{module_id}", hook_file)
+                hook_module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(hook_module)
+                await hook_module.run(session, list(account_ids))
+            except Exception as e:
+                logger.error(f"identity hook of {module_id} failed: {e}")
+                failed.append(module_id)
+        return failed
+
+    async def _access_hooks(self, session: AsyncSession) -> Dict[str, object]:
+        """The 'identity_access_hook' of every active module that has one:
+        {module_id: the loaded script, or None when it does not load}."""
+        result = await session.execute(
+            select(InstalledModule.id).where(InstalledModule.enabled == True)  # noqa: E712
+        )
+        out: Dict[str, object] = {}
+        for module_id in sorted(result.scalars().all()):
+            if not MODULE_ID_RE.match(module_id):
+                continue
+            module_path = (self.modules_dir / module_id).resolve()
+            manifest = self._parse_manifest(module_path / "manifest.json")
+            if manifest is None or not manifest.identity_access_hook:
+                continue
+            hook_file = (module_path / manifest.identity_access_hook).resolve()
+            try:
+                if module_path not in hook_file.parents or not hook_file.is_file():
+                    raise FileNotFoundError(manifest.identity_access_hook)
+                spec = importlib.util.spec_from_file_location(f"identity_access_{module_id}", hook_file)
+                hook_module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(hook_module)
+                out[module_id] = hook_module
+            except Exception as e:
+                logger.error(f"identity access hook of {module_id} not loaded: {e}")
+                out[module_id] = None
+        return out
+
+    async def collect_access_resources(self, session: AsyncSession) -> List[dict]:
+        """What access profiles can give, by module. A failing one is left out."""
+        out = []
+        for module_id, hook in (await self._access_hooks(session)).items():
+            try:
+                if hook is not None:
+                    out.append({**await hook.resources(session), "module": module_id})
+            except Exception as e:
+                logger.error(f"identity access resources of {module_id} failed: {e}", exc_info=True)
+        return out
+
+    async def run_access_hooks(self, session: AsyncSession, grants: Dict[str, list]) -> Dict[str, Optional[dict]]:
+        """
+        Tell every active module who has what through the access profiles, also
+        when it is nobody. {module_id: {resource: error}}, None for a module
+        that has to be told again. Each one works in a session of its own.
+        """
+        from core.database import async_session_maker
+        out: Dict[str, Optional[dict]] = {}
+        for module_id, hook in (await self._access_hooks(session)).items():
+            out[module_id] = None
+            if hook is None:
+                continue
+            try:
+                async with async_session_maker() as own:
+                    out[module_id] = await hook.sync(own, grants.get(module_id, [])) or {}
+            except Exception as e:
+                logger.error(f"identity access of {module_id} failed: {e}", exc_info=True)
+        return out
+
     def get_icon_path(self, module_id: str) -> Optional[Path]:
         """
         Resolve the bundled icon file of a module, active or not.
@@ -954,6 +1044,13 @@ class ModuleLoader:
             from core import migrations
             from core.database import engine
             await migrations.forget_module(engine, module_id)
+            try:
+                # what is made after a new activation is not for the old profiles
+                from core.identity.access import forget
+                await forget(session, module_id)
+            except Exception as e:
+                logger.error(f"Access profiles of {module_id} not cleaned: {e}")
+                errors.append(f"Profili di accesso non aggiornati: {e}")
             
             logger.info(f"Fully deactivated module: {module_id}")
             

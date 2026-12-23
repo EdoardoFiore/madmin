@@ -370,12 +370,12 @@ function formFields(rule) {
                 </select>
             </div>
             <div class="col-md-3">
-                <label class="form-label">${t('firewall.editor.extPort')}</label>
+                <label class="form-label required" for="ed-port">${t('firewall.editor.extPort')}</label>
                 <input type="text" class="form-control" id="ed-port" value="${escapeHtml(rule?.port || '')}" placeholder="443">
             </div>
             ${addrFieldHtml('destination', t('firewall.editor.extIp'), t('firewall.editor.extIpHint'))}
             <div class="col-md-6">
-                <label class="form-label">${t('firewall.editor.intIp')}</label>
+                <label class="form-label required" for="ed-intip">${t('firewall.editor.intIp')}</label>
                 <input type="text" class="form-control" id="ed-intip" value="${escapeHtml(ip)}"
                        placeholder="10.0.0.5">
             </div>

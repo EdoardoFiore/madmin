@@ -500,6 +500,9 @@ async def lifespan(app: FastAPI):
     # A kernel on trial on an instance without a manager is confirmed here
     from core.manager.osactions import local_kernel_confirm
     kernel_confirm_task = spawn_background(local_kernel_confirm(), "kernel-local-confirm")
+    # Accounts of the directories: still valid? (2.57.0)
+    from core.identity.service import run_checks as identity_checks
+    identity_task = spawn_background(identity_checks(), "identity-checks")
 
     logger.info("MADMIN ready!")
     sdnotify.notify("READY=1")
@@ -535,6 +538,7 @@ async def lifespan(app: FastAPI):
     manager_updates_task.cancel()
     manager_autoupdate_task.cancel()
     kernel_confirm_task.cancel()
+    identity_task.cancel()
     traffic_task.cancel()
     capture_task.cancel()
     restore_task.cancel()
@@ -590,6 +594,7 @@ def create_app() -> FastAPI:
     Creates and configures the FastAPI application.
     """
     from core.openapi import CORE_TAGS, setup_openapi
+    from core.system import warmup  # noqa: F401  the 5 minutes count from here, not from the first health check
 
     app = FastAPI(
         title="MADMIN",
@@ -649,6 +654,7 @@ def create_app() -> FastAPI:
     from core.traffic.router import router as traffic_router
     from core.provisioning.router import router as provisioning_router
     from core.manager.router import router as manager_router
+    from core.identity.router import router as identity_router
     
     app.include_router(auth_router)
     app.include_router(firewall_router)
@@ -668,6 +674,7 @@ def create_app() -> FastAPI:
     app.include_router(traffic_router)
     app.include_router(provisioning_router)
     app.include_router(manager_router)
+    app.include_router(identity_router)
     
     # UI Router for frontend
     from core.auth.dependencies import get_current_user
@@ -709,18 +716,20 @@ def create_app() -> FastAPI:
         Health check endpoint, unauthenticated (installer, monitoring). 503
         when the database is unreachable, so a probe reading only the status
         code sees the outage. The version is not disclosed here.
+
+        `status` is `warmup` for the first 5 minutes after MADMIN or madmind
+        started, with the seconds left in `warmup_remaining_s`. The code stays
+        200: the updater and the installer take it as "it started".
         """
         from core.database import check_db_connection
+        from core.system.warmup import warmup_remaining
 
-        db_healthy = await check_db_connection()
-
-        return JSONResponse(
-            status_code=200 if db_healthy else 503,
-            content={
-                "status": "healthy" if db_healthy else "degraded",
-                "database": "connected" if db_healthy else "disconnected",
-            },
-        )
+        if not await check_db_connection():
+            return JSONResponse(status_code=503, content={"status": "degraded", "database": "disconnected"})
+        remaining = await warmup_remaining()
+        if remaining:
+            return {"status": "warmup", "database": "connected", "warmup_remaining_s": remaining}
+        return {"status": "healthy", "database": "connected"}
     
     # Mount static frontend files
     # This should be done after all API routes

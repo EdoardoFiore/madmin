@@ -365,6 +365,22 @@ set from the DB, checks every value again and sends it to madmind (`*_apply`); t
 after every write, and so do the `on_startup` and `post_restore` hooks. There is no generic interface
 in the loader: each service has its own request and response type.
 
+**People and logins (2.57.0, `core/identity`)**: directories (Active Directory, read only) and accounts
+are in the core; a module uses them only through `core/identity/api.py` and keeps an account's id, with
+no foreign key. `identity_hook` in its manifest names a script with
+`async def run(session, account_ids)`: close what those accounts have open. It must be repeatable, since
+the core calls it again until it succeeds. OpenVPN logins reach madmind on the server's management socket; the
+backend takes them with a long call (`ovpn_auth_wait`) and answers with `ovpn_auth_decide`, because madmind has
+no network and cannot ask a directory. No answer = refused. Every login is kept in `identity_login` under a hash of
+OpenVPN's session id: a token is good only while its login is there, and closing an account's sessions deletes them.
+
+**Access profiles (2.58.0, `core/identity/access.py`)**: directory groups → what their members get in the modules.
+The core reads the members at every check and never knows what it is giving. A module that can be given has
+`identity_access_hook` in its manifest, a script with `async def resources(session)` (what the editor offers, texts
+as keys of the module's translations) and `async def sync(session, grants)`. `sync` receives everything every time, makes
+its rows match and returns `{resource: error}`; if it raises it is called again. A module that deletes a resource
+calls `identity.forget`, so that a new one with the same id is not given to the old people.
+
 **NAT of VPN servers (2.32.0, WireGuard and OpenVPN, `core/firewall/ir_vpn.py`)**: client traffic to
 internal networks (RFC 1918 and 100.64.0.0/10 among the instance's routes or a client's AllowedIPs)
 leaves with the VPN client's address; MASQUERADE applies only towards the WAN. `nat_lan` (per
@@ -400,9 +416,12 @@ as `madmind module-task`. Outside madmind only unprivileged commands remain (`qr
 | 3 | Modules as specs, native VPNs, secrets in madmind (2.20-2.31: done) | No privileged file or command in the modules (the reverse proxy since 2.35.0) |
 | 4 | Backend without privileges (2.33-2.38: done) | GA |
 
-After GA:
+After GA (plans in [docs/roadmap](../roadmap/README.md)):
+- [OpenVPN user authentication](../roadmap/openvpn-user-auth.md) with local credentials;
+- [identity providers](../roadmap/identity-providers.md): Active Directory for the reverse proxy, panel permissions
+  by group (Entra ID is postponed);
+- [multi-WAN](../roadmap/multi-wan.md) (FRR/dynamic routing later);
+- [Suricata IDS/IPS](../roadmap/suricata-ids-ips.md);
+- [HA](../roadmap/high-availability.md) (keepalived + conntrackd);
 - conntrack metrics per IP or user;
-- XDP;
-- multi-WAN/FRR;
-- Suricata;
-- HA (keepalived + conntrackd).
+- XDP.

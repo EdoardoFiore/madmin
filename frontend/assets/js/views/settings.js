@@ -301,7 +301,7 @@ export async function render(container, params = []) {
                                 </label>
                             </div>
                             <div class="col-md-4">
-                                <label class="form-label">${t('settings.syslogHost')}</label>
+                                <label class="form-label" for="syslog-host" id="syslog-host-label">${t('settings.syslogHost')}</label>
                                 <input type="text" class="form-control" id="syslog-host" placeholder="10.0.0.10 / siem.example.com" ${canManageSyslog ? '' : 'disabled'}>
                             </div>
                             <div class="col-md-2">
@@ -627,12 +627,12 @@ export async function render(container, params = []) {
               </div>
               <div class="modal-body">
                 <div class="mb-3">
-                  <label class="form-label">${t('settings.certFile')}</label>
+                  <label class="form-label required">${t('settings.certFile')}</label>
                   <input type="file" class="form-control" id="upload-ssl-crt" accept=".crt,.pem,.cer">
                   <small class="form-hint">${t('settings.certFileHint')}</small>
                 </div>
                 <div class="mb-3">
-                  <label class="form-label">${t('settings.keyFile')}</label>
+                  <label class="form-label required">${t('settings.keyFile')}</label>
                   <input type="file" class="form-control" id="upload-ssl-key" accept=".key,.pem">
                   <small class="form-hint">${t('settings.keyFileHint')}</small>
                 </div>
@@ -728,7 +728,11 @@ async function loadSyslogSection() {
 
     try {
         const syslog = await apiGet('/settings/syslog');
-        document.getElementById('syslog-enabled').checked = !!syslog.enabled;
+        const enabled = document.getElementById('syslog-enabled');
+        enabled.checked = !!syslog.enabled;
+        const mark = () => document.getElementById('syslog-host-label').classList.toggle('required', enabled.checked);
+        enabled.addEventListener('change', mark);
+        mark();
         document.getElementById('syslog-host').value = syslog.host || '';
         document.getElementById('syslog-port').value = syslog.port || 514;
         document.getElementById('syslog-protocol').value = syslog.protocol || 'udp';

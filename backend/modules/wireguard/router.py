@@ -1182,7 +1182,7 @@ async def download_landing_page(
     html_content = template_path.read_text(encoding="utf-8")
     
     # Format expiry date
-    expires_str = magic_token.expires_at.strftime("%d/%m/%Y alle %H:%M")
+    expires_str = magic_token.expires_at.strftime("%d/%m/%Y alle %H:%M UTC")
     
     # Build URLs
     base_path = f"/api/modules/wireguard/download/{token}"

@@ -11,6 +11,7 @@
     <style>
         body {
             background: #f1f5f9;
+            height: auto; /* tabler: 100%, the top of a taller page was cut off */
             min-height: 100vh;
         }
 
@@ -123,6 +124,8 @@
                     <i class="ti ti-clock me-2"></i>
                     Questo link scade il <strong>{expires_at}</strong>.
                 </div>
+
+                {totp}
 
                 <!-- Main Card -->
                 <div class="card shadow-lg">

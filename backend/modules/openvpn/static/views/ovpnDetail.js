@@ -5,9 +5,11 @@
  */
 
 import { t } from '/static/js/i18n.js';
-import { apiGet, apiPost, apiPatch, apiDelete } from '/static/js/api.js';
-import { showToast, confirmDialog, escapeHtml, isValidCIDR } from '/static/js/utils.js';
+import { apiGet, apiPost, apiPatch, apiPut, apiDelete } from '/static/js/api.js';
+import { showToast, confirmDialog, escapeHtml, isValidCIDR, collapsibleCard } from '/static/js/utils.js';
 import { actionAttrs, registerActions } from '/static/js/utils.js';
+import { pickFromDirectory, accountStateBadge } from '/static/js/directory-picker.js';
+import { combobox } from '/static/js/combobox.js';
 
 const MODULE_API = '/modules/openvpn';
 
@@ -16,6 +18,17 @@ let currentContainer = null;
 let networkInterfaces = [];
 let clientsInterval = null;
 let currentCanClients = false;
+let currentAuthMode = 'cert';
+let currentTotp = false;
+let currentClients = [];
+
+let hasDirectory = false;
+
+const IDENTITY_PATHS = {
+    sources: `${MODULE_API}/identity/sources`,
+    users: `${MODULE_API}/identity/users`,
+    groups: `${MODULE_API}/identity/groups`,
+};
 
 // openvpn rewrites its status file every 10s (see the generated server config),
 // so polling faster would just re-read the same snapshot.
@@ -82,7 +95,20 @@ function renderCertStatus(daysRemaining, revoked) {
     return `<span class="badge bg-success-lt">${daysRemaining} ${t('openvpn.days')}</span>`;
 }
 
+/** Whose client it is, and why it would be refused on a server with passwords. */
+function renderClientAccount(c) {
+    if (c.account) {
+        return `<div class="text-muted small"><i class="ti ti-user me-1"></i>${escapeHtml(c.account.display_name || c.account.login)}
+            (${escapeHtml(c.account.login)}) ${accountStateBadge(c.account.state)}
+            ${currentTotp && !c.revoked && c.account.totp !== 'on'
+                ? `<span class="badge bg-orange-lt" title="${escapeHtml(t('openvpn.totp.notReadyHint'))}">${t('openvpn.totp.notReady')}</span>` : ''}</div>`;
+    }
+    return currentAuthMode === 'cert_password' && !c.revoked
+        ? `<div><span class="badge bg-orange-lt" title="${escapeHtml(t('openvpn.noAccountHint'))}">${t('openvpn.noAccount')}</span></div>` : '';
+}
+
 function renderClientRows(clients, canClients) {
+    currentClients = clients;
     return clients.map(c => `
         <tr class="${c.revoked ? 'text-muted' : ''}">
             <td>
@@ -93,6 +119,9 @@ function renderClientRows(clients, canClients) {
             <td>
                 <strong>${escapeHtml(c.name)}</strong>
                 ${c.revoked ? `<span class="badge bg-danger-lt ms-1">${t('openvpn.revoked')}</span>` : ''}
+                ${c.suspended ? `<span class="badge bg-orange-lt ms-1" title="${escapeHtml(t('openvpn.access.suspendedHint'))}">${t('openvpn.access.suspended')}</span>`
+                    : c.managed ? `<span class="badge bg-azure-lt ms-1" title="${escapeHtml(t('openvpn.access.managedHint'))}">${t('openvpn.access.managed')}</span>` : ''}
+                ${renderClientAccount(c)}
             </td>
             <td><code>${escapeHtml(c.allocated_ip)}</code></td>
             <td>${renderCertStatus(c.cert_days_remaining, c.revoked)}</td>
@@ -111,12 +140,19 @@ function renderClientRows(clients, canClients) {
             </td>
             <td>
                 <div class="btn-group">
+                    ${c.suspended && !c.revoked && canClients ? `
+                    <button class="btn btn-sm btn-outline-success" ${actionAttrs('ovpnKeepClient', c.name)} title="${t('openvpn.access.keep')}">
+                        <i class="ti ti-user-check"></i>
+                    </button>` : ''}
                     ${!c.revoked && canClients ? `
                     <button class="btn btn-sm btn-outline-primary" ${actionAttrs('downloadConfig', c.name)} title="${t('openvpn.downloadConfig')}">
                         <i class="ti ti-download"></i>
                     </button>
                     <button class="btn btn-sm btn-outline-success" ${actionAttrs('openSendEmailModal', c.name)} title="${t('openvpn.sendEmail')}">
                         <i class="ti ti-mail"></i>
+                    </button>
+                    <button class="btn btn-sm btn-outline-secondary" ${actionAttrs('ovpnClientAccount', c.name)} title="${t('openvpn.setAccount')}">
+                        <i class="ti ti-user-cog"></i>
                     </button>
                     <button class="btn btn-sm btn-outline-warning" ${actionAttrs('renewClientCert', c.name)} title="${t('openvpn.renewCert')}">
                         <i class="ti ti-refresh"></i>
@@ -179,7 +215,13 @@ async function renderInstanceDetail(container, canManage, canClients) {
             return;
         }
 
+        currentAuthMode = instance.auth_mode;
+        currentTotp = instance.require_totp;
         const clients = await apiGet(`${MODULE_API}/instances/${currentInstanceId}/clients`);
+        currentClients = clients;
+        // without a directory there is nobody to look for in one
+        hasDirectory = canClients && await apiGet(IDENTITY_PATHS.sources)
+            .then(sources => sources.some(s => s.enabled)).catch(() => false);
 
         container.innerHTML = `
             <div class="mb-3">
@@ -299,6 +341,10 @@ async function renderInstanceDetail(container, canManage, canClients) {
                                     <i class="ti ti-refresh"></i>
                                 </button>
                                 ${canClients ? `
+                                ${hasDirectory ? `
+                                <button class="btn btn-outline-primary" id="btn-clients-from-directory">
+                                    <i class="ti ti-address-book me-1"></i>${t('openvpn.fromDirectory')}
+                                </button>` : ''}
                                 <button class="btn btn-primary" id="btn-new-client">
                                     <i class="ti ti-user-plus me-1"></i>${t('openvpn.newClient')}
                                 </button>` : ''}
@@ -365,9 +411,14 @@ async function renderInstanceDetail(container, canManage, canClients) {
                     </div>
                     <div class="modal-body">
                         <div class="mb-3">
-                            <label class="form-label" for="new-client-name">${t('openvpn.clientNameLabel')}</label>
+                            <label class="form-label required" for="new-client-name">${t('openvpn.clientNameLabel')}</label>
                             <input type="text" class="form-control" id="new-client-name" placeholder="${t('openvpn.clientNamePlaceholder')}">
                             <small class="form-hint">${t('openvpn.clientNameHint')}</small>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label ${instance.auth_mode === 'cert_password' ? 'required' : ''}" for="new-client-account">${t('openvpn.account')}</label>
+                            <select class="form-select" id="new-client-account"></select>
+                            <small class="form-hint">${t('openvpn.accountHint')}</small>
                         </div>
                         <div class="mb-3">
                             <label class="form-label">${t('openvpn.clientCertDays')}</label>
@@ -486,7 +537,7 @@ async function renderInstanceDetail(container, canManage, canClients) {
                     <div class="modal-body">
                         <input type="hidden" id="send-email-client-name">
                         <div class="mb-3">
-                            <label class="form-label" for="send-email-address">${t('openvpn.emailRecipient')}</label>
+                            <label class="form-label required" for="send-email-address">${t('openvpn.emailRecipient')}</label>
                             <input type="email" class="form-control" id="send-email-address" placeholder="${t('openvpn.emailRecipientPlaceholder')}">
                             <small class="form-hint">${t('openvpn.emailHint')}</small>
                         </div>
@@ -502,14 +553,17 @@ async function renderInstanceDetail(container, canManage, canClients) {
         </div>
         `;
 
-        // Inject site-to-site panel before tabs (server mode)
+        // The advanced settings go before the tabs (server mode)
         const tabsEl = container.querySelector('.nav.nav-tabs');
         if (tabsEl) {
-            const natPanel = createNatLanPanel(instance, canManage);
-            tabsEl.parentNode.insertBefore(natPanel, tabsEl);
+            tabsEl.parentNode.insertBefore(collapsibleCard({
+                id: 'advanced-settings', key: `openvpn:${instance.id}`, title: t('openvpn.advancedSettings'),
+                summary: advancedSummary(instance),
+                sections: [createAuthPanel(instance, canManage), createNatLanPanel(instance, canManage),
+                    createS2SPanel(instance, canManage)],
+            }), tabsEl);
+            setupAuthHandler(instance, () => renderInstanceDetail(container, canManage, canClients));
             setupNatLanHandler(instance);
-            const s2sPanel = createS2SPanel(instance, canManage);
-            tabsEl.parentNode.insertBefore(s2sPanel, tabsEl);
             setupS2SHandlers(instance, canManage, canClients);
         }
 
@@ -527,6 +581,9 @@ async function renderInstanceDetail(container, canManage, canClients) {
 
         startClientsPolling();
 
+        document.getElementById('btn-clients-from-directory')?.addEventListener('click',
+            () => clientsFromDirectory(() => renderInstanceDetail(container, canManage, canClients)));
+
         // New client - open modal and load groups
         document.getElementById('btn-new-client')?.addEventListener('click', async () => {
             document.getElementById('new-client-name').value = '';
@@ -539,6 +596,7 @@ async function renderInstanceDetail(container, canManage, canClients) {
                     groupSelect.innerHTML += `<option value="${escapeHtml(g.id)}">${escapeHtml(g.name)}</option>`;
                 });
             } catch (e) { /* Groups not available */ }
+            await fillAccounts(document.getElementById('new-client-account'), null);
             new bootstrap.Modal(document.getElementById('modal-new-client')).show();
         });
 
@@ -547,15 +605,21 @@ async function renderInstanceDetail(container, canManage, canClients) {
             const name = document.getElementById('new-client-name').value.trim();
             const certDays = document.getElementById('new-client-cert-days').value;
             const groupId = document.getElementById('new-client-group').value || null;
+            const accountId = document.getElementById('new-client-account').value || null;
             if (!name) {
                 showToast(t('openvpn.clientNameLabel') + ' ' + t('openvpn.insertName'), 'error');
+                return;
+            }
+            if (!accountId && instance.auth_mode === 'cert_password') {
+                showToast(t('openvpn.accountRequired'), 'error');
                 return;
             }
             try {
                 await apiPost(`${MODULE_API}/instances/${currentInstanceId}/clients`, {
                     name,
                     cert_duration_days: certDays ? parseInt(certDays) : null,
-                    group_id: groupId
+                    group_id: groupId,
+                    account_id: accountId
                 });
                 showToast(t('openvpn.clientCreated'), 'success');
                 bootstrap.Modal.getInstance(document.getElementById('modal-new-client'))?.hide();
@@ -1088,13 +1152,25 @@ async function renderClientModeDetail(container, instance, canManage) {
     };
 }
 
+/** What is on, readable while the advanced settings are closed. */
+function advancedSummary(instance) {
+    const on = [
+        instance.auth_mode === 'cert_password' && t('openvpn.advancedUsers'),
+        instance.auth_mode === 'cert_password' && instance.require_totp && '2FA',
+        instance.nat_lan && t('openvpn.natLanLabel'),
+        instance.site_to_site && 'Site-to-Site',
+    ].filter(Boolean).map(name => `<span class="badge bg-green-lt">${escapeHtml(name)}</span>`);
+    const without = instance.auth_mode === 'cert_password' ? clientsWithoutAccount().length : 0;
+    if (without) on.push(`<span class="badge bg-orange-lt">${escapeHtml(t('openvpn.advancedWithout', { n: without }))}</span>`);
+    return on.join('');
+}
+
 // ============================================================
 //  NAT TOWARDS THE LANS (server mode)
 // ============================================================
 
 function createNatLanPanel(instance, canManage) {
     const panel = document.createElement('div');
-    panel.className = 'card mb-3';
     panel.id = 'nat-lan-panel';
     panel.innerHTML = `
         <div class="card-body d-flex align-items-start">
@@ -1118,6 +1194,8 @@ function setupNatLanHandler(instance) {
         box.disabled = true;
         try {
             await apiPatch(`${MODULE_API}/instances/${instance.id}`, { nat_lan: box.checked });
+            instance.nat_lan = box.checked;
+            document.querySelector('#advanced-settings .collapse-summary').innerHTML = advancedSummary(instance);
             showToast(t('openvpn.natLanUpdated'), 'success');
         } catch (err) {
             box.checked = !box.checked;
@@ -1129,20 +1207,214 @@ function setupNatLanHandler(instance) {
 }
 
 // ============================================================
+//  USER LOGINS (server mode)
+// ============================================================
+
+function createAuthPanel(instance, canManage) {
+    const panel = document.createElement('div');
+    panel.id = 'user-auth-panel';
+    const on = instance.auth_mode === 'cert_password';
+    const without = clientsWithoutAccount();
+    panel.innerHTML = `
+        <div class="card-body d-flex align-items-start">
+            <div class="form-check form-switch me-3 mt-1">
+                <input class="form-check-input" type="checkbox" id="user-auth-enabled" ${on ? 'checked' : ''} ${!canManage ? 'disabled' : ''}>
+            </div>
+            <div>
+                <label for="user-auth-enabled"><strong>${t('openvpn.userAuthLabel')}</strong></label><br>
+                <small class="text-muted">${t('openvpn.userAuthDesc')}</small>
+                ${on && without.length ? `<div class="text-warning mt-1"><i class="ti ti-alert-triangle me-1"></i>
+                    ${escapeHtml(t('openvpn.userAuthMissing', { names: nameList(without) }))}</div>` : ''}
+            </div>
+        </div>
+        ${on ? `
+        <div class="card-body d-flex align-items-start">
+            <div class="form-check form-switch me-3 mt-1">
+                <input class="form-check-input" type="checkbox" id="user-totp-required" ${instance.require_totp ? 'checked' : ''} ${!canManage ? 'disabled' : ''}>
+            </div>
+            <div>
+                <label for="user-totp-required"><strong>${t('openvpn.totp.label')}</strong></label><br>
+                <small class="text-muted">${t('openvpn.totp.desc')}</small>
+            </div>
+        </div>` : ''}
+    `;
+    return panel;
+}
+
+const clientsWithoutAccount = () => currentClients.filter(c => !c.revoked && !c.account).map(c => c.name);
+const nameList = (names) => names.slice(0, 10).join(', ') + (names.length > 10 ? ` (+${names.length - 10})` : '');
+
+function setupAuthHandler(instance, rerender) {
+    document.getElementById('user-totp-required')?.addEventListener('change', async (e) => {
+        const box = e.currentTarget;
+        const on = box.checked;
+        box.disabled = true;
+        if (await confirmDialog(t('openvpn.totp.label'), t(on ? 'openvpn.totp.onConfirm' : 'openvpn.totp.offConfirm'),
+            t('common.confirm'), on ? 'btn-primary' : 'btn-danger', false, '')) {
+            try {
+                await apiPatch(`${MODULE_API}/instances/${instance.id}`, { require_totp: on });
+                showToast(t('openvpn.userAuthUpdated'), 'success');
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+            rerender();
+            return;
+        }
+        box.checked = !on;
+        box.disabled = false;
+    });
+    document.getElementById('user-auth-enabled')?.addEventListener('change', async (e) => {
+        const box = e.currentTarget;
+        const on = box.checked;
+        const without = clientsWithoutAccount();
+        const message = `<p>${t(on ? 'openvpn.userAuthOnConfirm' : 'openvpn.userAuthOffConfirm')}</p>`
+            + (on && without.length
+                ? `<div class="alert alert-warning mb-0">${escapeHtml(t('openvpn.userAuthMissing', { names: nameList(without) }))}</div>` : '');
+        box.disabled = true;
+        if (!await confirmDialog(t('openvpn.userAuthLabel'), message, t('common.confirm'), on ? 'btn-primary' : 'btn-danger', true, '')) {
+            box.checked = !on;
+            box.disabled = false;
+            return;
+        }
+        try {
+            await apiPatch(`${MODULE_API}/instances/${instance.id}`, { auth_mode: on ? 'cert_password' : 'cert' });
+            showToast(t('openvpn.userAuthUpdated'), 'success');
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+        // also after an error: it may be saved and not applied yet
+        rerender();
+    });
+}
+
+/** Fill a select with the people MADMIN knows ("" = nobody). */
+async function fillAccounts(select, chosen) {
+    let accounts = [];
+    try {
+        accounts = await apiGet(`${MODULE_API}/identity/accounts`);
+    } catch (err) {
+        showToast(err.message, 'error');
+    }
+    select.innerHTML = `<option value="">${escapeHtml(t('openvpn.noAccount'))}</option>` + accounts.map(a => `
+        <option value="${escapeHtml(a.id)}" ${a.id === chosen ? 'selected' : ''}>${escapeHtml(
+            `${a.display_name || a.login} (${a.login}${a.provider ? ` · ${a.provider}` : ''})`)}</option>`).join('');
+    combobox(select);
+}
+
+function setClientAccount(name) {
+    const client = currentClients.find(c => c.name === name);
+    if (!client) return;
+    const el = document.createElement('div');
+    el.className = 'modal modal-blur fade';
+    el.id = 'modal-client-account';
+    el.tabIndex = -1;
+    el.innerHTML = `
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">${escapeHtml(t('openvpn.accountOf', { name }))}</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <select class="form-select" id="client-account" aria-label="${escapeHtml(t('openvpn.account'))}"></select>
+                    <small class="form-hint">${t('openvpn.accountHint')}</small>
+                    ${hasDirectory ? `
+                    <button type="button" class="btn btn-sm mt-3" id="client-account-search">
+                        <i class="ti ti-address-book me-1"></i>${t('openvpn.fromDirectory')}</button>` : ''}
+                </div>
+                <div class="modal-footer">
+                    ${client.account ? `<button type="button" class="btn btn-outline-danger me-auto" id="client-account-clear">${t('openvpn.accountRemove')}</button>` : ''}
+                    <button type="button" class="btn btn-link" data-bs-dismiss="modal">${t('openvpn.cancel')}</button>
+                    <button type="button" class="btn btn-primary" id="client-account-save">${t('common.save')}</button>
+                </div>
+            </div>
+        </div>`;
+    document.body.appendChild(el);
+    const modal = new bootstrap.Modal(el);
+    const save = async (accountId) => {
+        await apiPut(`${MODULE_API}/instances/${currentInstanceId}/clients/${encodeURIComponent(name)}/account`,
+            { account_id: accountId });
+        showToast(t('openvpn.accountSaved'), 'success');
+        await refreshClients();
+    };
+    const saveAndClose = async (accountId) => {
+        try {
+            await save(accountId);
+            modal.hide();
+        } catch (err) { showToast(err.message, 'error'); }
+    };
+    el.querySelector('#client-account-save').addEventListener('click',
+        () => saveAndClose(el.querySelector('#client-account').value || null));
+    el.querySelector('#client-account-clear')?.addEventListener('click', () => saveAndClose(null));
+    el.querySelector('#client-account-search')?.addEventListener('click', () => {
+        modal.hide();
+        pickFromDirectory({
+            paths: IDENTITY_PATHS, single: true,
+            title: t('openvpn.accountOf', { name }), submitLabel: t('common.save'),
+            submit: async (choice) => {
+                const [account] = await apiPost(`${MODULE_API}/identity/accounts`, choice);
+                await save(account.id);
+            },
+        });
+    });
+    el.addEventListener('hidden.bs.modal', () => el.remove());
+    modal.show();
+    fillAccounts(el.querySelector('#client-account'), client.account?.id);
+}
+
+async function keepClient(name) {
+    if (!await confirmDialog(t('openvpn.access.keep'), t('openvpn.access.keepConfirm', { name }), t('common.confirm'))) return;
+    try {
+        await apiPost(`${MODULE_API}/instances/${currentInstanceId}/clients/${encodeURIComponent(name)}/keep`);
+        showToast(t('openvpn.access.kept'), 'success');
+    } catch (err) {
+        showToast(err.message, 'error');
+    }
+    await refreshClients();
+}
+
+async function clientsFromDirectory(rerender) {
+    let groups = [];
+    try {
+        groups = await apiGet(`${MODULE_API}/instances/${currentInstanceId}/groups`);
+    } catch { /* without a group */ }
+    pickFromDirectory({
+        paths: IDENTITY_PATHS,
+        title: t('openvpn.fromDirectoryTitle'),
+        submitLabel: t('openvpn.create'),
+        extra: `
+            <div class="mt-3">
+                <label class="form-label" for="dp-ovpn-group">${t('openvpn.firewallGroup')}</label>
+                <select class="form-select" id="dp-ovpn-group">
+                    <option value="">${t('openvpn.noGroup')}</option>
+                    ${groups.map(g => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.name)}</option>`).join('')}
+                </select>
+            </div>`,
+        submit: async (choice, el) => {
+            const done = await apiPost(`${MODULE_API}/instances/${currentInstanceId}/clients/from-directory`,
+                { ...choice, group_id: el.querySelector('#dp-ovpn-group').value || null });
+            showToast(t('openvpn.fromDirectoryDone', { n: done.created.length }), 'success');
+            if (done.skipped.length) {
+                showToast(t('openvpn.fromDirectorySkipped', { names: nameList(done.skipped) }), 'info');
+            }
+            if (done.error) showToast(done.error, 'error');
+            rerender();
+        },
+    });
+}
+
+// ============================================================
 //  SITE-TO-SITE PANEL (server mode)
 // ============================================================
 
 function createS2SPanel(instance, canManage) {
     const panel = document.createElement('div');
-    panel.className = 'card mb-3';
     panel.id = 'site-to-site-panel';
     const isEnabled = !!instance.site_to_site;
     const lans = (instance.site_to_site_lans || []).join('\n');
     panel.innerHTML = `
-        <div class="card-header">
-            <h4 class="card-title mb-0"><i class="ti ti-network me-2"></i>${t('openvpn.s2sTitle')}</h4>
-        </div>
         <div class="card-body">
+            <h4><i class="ti ti-network me-2"></i>${t('openvpn.s2sTitle')}</h4>
             <div class="d-flex align-items-start mb-3">
                 <div class="form-check form-switch me-3 mt-1">
                     <input class="form-check-input" type="checkbox" id="s2s-enabled" ${isEnabled ? 'checked' : ''} ${!canManage ? 'disabled' : ''}>
@@ -1154,7 +1426,7 @@ function createS2SPanel(instance, canManage) {
             </div>
             <div id="s2s-config" ${!isEnabled ? 'style="display:none;"' : ''}>
                 <div class="mb-3">
-                    <label class="form-label">${t('openvpn.s2sLanCidrLabel')}</label>
+                    <label class="form-label required" for="s2s-lans">${t('openvpn.s2sLanCidrLabel')}</label>
                     <textarea class="form-control" id="s2s-lans" rows="3" placeholder="${t('openvpn.s2sLanCidrPlaceholder')}" ${!canManage ? 'readonly' : ''}>${escapeHtml(lans)}</textarea>
                     <small class="form-hint">${t('openvpn.s2sLanCidrHint')}</small>
                 </div>
@@ -1200,6 +1472,8 @@ registerActions({
     deleteClientPermanent: (...a) => window.deleteClientPermanent(...a),
     deleteInstance: (...a) => window.deleteInstance(...a),
     downloadConfig: (...a) => window.downloadConfig(...a),
+    ovpnClientAccount: setClientAccount,
+    ovpnKeepClient: keepClient,
     openSendEmailModal: (...a) => window.openSendEmailModal(...a),
     renewClientCert: (...a) => window.renewClientCert(...a),
     renewServerCert: (...a) => window.renewServerCert(...a),

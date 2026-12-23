@@ -138,6 +138,9 @@ async def export_config(session: AsyncSession, passphrase: Optional[str] = None)
         users_data = await _export_users(session)
         _write_json(os.path.join(core_dir, "users.json"), users_data)
         logger.info(f"Exported {len(users_data)} users")
+
+        # Directories and people (users and modules refer to them by id)
+        _write_json(os.path.join(core_dir, "identity.json"), await _export_identity(session))
         
         # Firewall rules
         firewall_data = await _export_firewall_rules(session)
@@ -507,6 +510,12 @@ async def _import_plain_archive(session: AsyncSession, archive_path: str) -> dic
         # _import_users silently drops any slug it cannot find. Nothing between
         # here and there references a user row.
         users_file = os.path.join(core_path, "users.json")
+
+        # Directories and people: modules and users refer to them by id
+        identity_file = os.path.join(core_path, "identity.json")
+        if os.path.exists(identity_file):
+            await _import_identity(session, identity_file)
+            await session.commit()
         
         # 2a. Address objects & groups (must precede firewall rules so refs resolve)
         addresses_file = os.path.join(core_path, "addresses.json")
@@ -1001,10 +1010,63 @@ async def _export_users(session: AsyncSession) -> List[dict]:
             "must_change_password": user.must_change_password,
             "password_expires_at": user.password_expires_at.isoformat() if user.password_expires_at else None,
             "preferences": user.preferences,
+            "identity_account_id": str(user.identity_account_id) if user.identity_account_id else None,
             "permissions": permission_slugs
         })
     
     return users_data
+
+
+async def _export_identity(session: AsyncSession) -> dict:
+    """Directories and people. The service account's password travels as it is
+    stored, encrypted with this installation's SECRET_KEY: elsewhere it is
+    typed again, like the SMTP one."""
+    from core.identity.models import AccessMember, AccessProfile, IdentityAccount, IdentityProvider
+    profiles = (await session.execute(select(AccessProfile))).scalars().all()
+    members = (await session.execute(select(AccessMember))).scalars().all()
+    providers = (await session.execute(select(IdentityProvider))).scalars().all()
+    accounts = (await session.execute(select(IdentityAccount))).scalars().all()
+    return {
+        "providers": [p.model_dump(mode="json", exclude={"last_ok", "last_error", "lapsed"}) for p in providers],
+        "accounts": [a.model_dump(mode="json", exclude={"password_ok_at", "last_check", "close_pending"})
+                     for a in accounts],
+        "profiles": [p.model_dump(mode="json", exclude={"last_sync", "last_error"}) for p in profiles],
+        "members": [m.model_dump(mode="json") for m in members],
+    }
+
+
+async def _import_identity(session: AsyncSession, identity_file: str) -> None:
+    """Replace directories and people with the archive's, same ids: users and
+    module rows refer to them."""
+    from core.identity.models import AccessMember, AccessProfile, IdentityAccount, IdentityLogin, IdentityProvider
+
+    with open(identity_file) as f:
+        data = json.load(f)
+    await session.execute(delete(IdentityLogin))
+    await session.execute(delete(AccessMember))
+    await session.execute(delete(AccessProfile))
+    await session.execute(delete(IdentityAccount))
+    await session.execute(delete(IdentityProvider))
+    now = utcnow()
+    for row in data.get("providers", []):
+        # valid until the first check says otherwise, within the grace period
+        session.add(IdentityProvider(**_identity_row(IdentityProvider, row), last_ok=now))
+    await session.flush()
+    for row in data.get("accounts", []):
+        session.add(IdentityAccount(**_identity_row(IdentityAccount, row)))
+    for row in data.get("profiles", []):
+        session.add(AccessProfile(**_identity_row(AccessProfile, row)))
+    await session.flush()
+    for row in data.get("members", []):
+        session.add(AccessMember(**_identity_row(AccessMember, row)))
+    await session.flush()
+
+
+def _identity_row(model, row: dict) -> dict:
+    """The archive's row with the types of the table (known columns only)."""
+    from pydantic import TypeAdapter
+    return {key: TypeAdapter(model.model_fields[key].annotation).validate_python(value)
+            for key, value in row.items() if key in model.model_fields}
 
 
 async def _export_firewall_rules(session: AsyncSession) -> List[dict]:
@@ -1256,6 +1318,29 @@ def _parse_dt(value):
         return None
 
 
+def _uuid(value):
+    return uuid.UUID(value) if value else None
+
+
+async def _free_directory_people(session: AsyncSession, users_data: list) -> None:
+    """A person of the directory has one panel user. Where the archive gives
+    them another than now, the present one lets go first (and cannot sign in,
+    unless the archive says otherwise): both at once would stop the restore."""
+    from core.auth.models import User
+    from core.auth.service import revoke_sessions
+    owner = {_uuid(u["identity_account_id"]): u["username"] for u in users_data if u.get("identity_account_id")}
+    if not owner:
+        return
+    for user in (await session.execute(select(User).where(User.identity_account_id.in_(list(owner))))).scalars().all():
+        if owner[user.identity_account_id] != user.username:
+            logger.warning(f"user {user.username} disabled: in the archive that person is "
+                           f"{owner[user.identity_account_id]}")
+            user.identity_account_id, user.is_active = None, False
+            revoke_sessions(user)
+            session.add(user)
+    await session.flush()
+
+
 async def _import_users(session: AsyncSession, users_file: str) -> int:
     """Import users from JSON. Creates if new, updates if existing (by username)."""
     from core.auth.models import User, UserPermission, Permission
@@ -1263,6 +1348,7 @@ async def _import_users(session: AsyncSession, users_file: str) -> int:
     with open(users_file) as f:
         users_data = json.load(f)
 
+    await _free_directory_people(session, users_data)
     count = 0
     for u_data in users_data:
         totp_secret, totp_enabled, totp_locked, backup_codes = _resolve_totp_fields(u_data)
@@ -1277,6 +1363,8 @@ async def _import_users(session: AsyncSession, users_file: str) -> int:
             # Update existing user (preserve ID)
             existing.email = u_data.get("email") or existing.email
             existing.hashed_password = u_data.get("hashed_password", existing.hashed_password)
+            # With the hash: a user is local or of the directory as in the archive
+            existing.identity_account_id = _uuid(u_data.get("identity_account_id"))
             existing.is_active = u_data.get("is_active", existing.is_active)
             existing.is_superuser = u_data.get("is_superuser", existing.is_superuser)
             existing.is_protected = u_data.get("is_protected", existing.is_protected)
@@ -1297,6 +1385,7 @@ async def _import_users(session: AsyncSession, users_file: str) -> int:
                 username=u_data["username"],
                 email=u_data.get("email"),
                 hashed_password=u_data.get("hashed_password", ""),
+                identity_account_id=_uuid(u_data.get("identity_account_id")),
                 is_active=u_data.get("is_active", True),
                 is_superuser=u_data.get("is_superuser", False),
                 is_protected=u_data.get("is_protected", False),
@@ -1839,8 +1928,11 @@ async def _import_module_tables(session: AsyncSession, data_file: str, allowed_t
     # Sort tables by FK dependencies using SQLAlchemy metadata reflection
     sorted_tables = await _get_sorted_tables(session, table_names)
     
-    # Delete in reverse order (children first, parents last)
-    for table_name in reversed(sorted_tables):
+    # Delete in reverse order (children first, parents last); first of all what
+    # the archive does not hold but points at these rows (traffic statistics,
+    # download links): it would keep them from being replaced
+    extra = await _dependent_tables(session, sorted_tables)
+    for table_name in list(reversed(await _get_sorted_tables(session, extra))) + list(reversed(sorted_tables)):
         try:
             _validate_sql_identifier(table_name, "table name")
             await session.execute(text(f'DELETE FROM "{table_name}"'))
@@ -2014,6 +2106,27 @@ def _convert_value(v):
         except (ValueError, TypeError):
             return v
     return v
+
+
+async def _dependent_tables(session: AsyncSession, table_names: list) -> list:
+    """The other tables with a foreign key, direct or not, on these."""
+    rows = await session.execute(text("""
+        SELECT DISTINCT child.relname, parent.relname
+        FROM pg_constraint c
+        JOIN pg_class child ON child.oid = c.conrelid
+        JOIN pg_class parent ON parent.oid = c.confrelid
+        WHERE c.contype = 'f' AND child.relnamespace = 'public'::regnamespace
+    """))
+    children: Dict[str, set] = {}
+    for child, parent in rows:
+        children.setdefault(parent, set()).add(child)
+    found, todo = [], list(table_names)
+    while todo:
+        for child in sorted(children.get(todo.pop(), ())):
+            if child not in found and child not in table_names:
+                found.append(child)
+                todo.append(child)
+    return found
 
 
 async def _get_sorted_tables(session: AsyncSession, table_names: list) -> list:

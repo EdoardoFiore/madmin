@@ -143,7 +143,7 @@ function openAclForm({ acl = null }) {
                     <div class="tab-content">
                         <div class="tab-pane fade show active" id="rpacl-details">
                             <div class="mb-3">
-                                <label class="form-label">${t('reverseproxy.name')}</label>
+                                <label class="form-label required">${t('reverseproxy.name')}</label>
                                 <input type="text" class="form-control" id="rpacl-name" value="${escapeHtml(state.name)}">
                             </div>
                             <label class="form-check form-switch">

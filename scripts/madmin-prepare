@@ -13,7 +13,8 @@ installer, makes sure of:
 - the settings, /opt/madmin/etc/madmin.env: root's, readable by the group;
 - /run/madmin, where the backend opens its socket, reachable by nginx only;
 - nginx's way to the backend: upstream `madmin_backend` in conf.d, used by the
-  panel's proxy snippet and by the public downloads site.
+  panel's proxy snippet and by the public downloads site;
+- ARP answered by the card that holds the address (sysctl).
 
 Idempotent, standard library only, nothing is written when nothing changes.
 """
@@ -46,6 +47,16 @@ UPSTREAM_TEXT = """\
 upstream madmin_backend {
     server unix:/run/madmin/uvicorn.sock max_fails=0;
 }
+"""
+
+SYSCTL = "/etc/sysctl.d/98-madmin-arp.conf"
+SYSCTL_TEXT = """\
+# Written by MADMIN (madmin-prepare): any change here is overwritten.
+# Each card answers ARP only for its own addresses. By default Linux answers
+# from any card: with two on the same bridge, the clients of the LAN sent
+# their traffic to the wrong one, where the firewall drops it.
+net.ipv4.conf.all.arp_ignore = 1
+net.ipv4.conf.all.arp_announce = 2
 """
 
 
@@ -182,6 +193,18 @@ def nginx() -> bool:
     return True
 
 
+def arp() -> None:
+    """At boot systemd-sysctl loads the file; here when it is new."""
+    if read(SYSCTL) == SYSCTL_TEXT:
+        return
+    write(SYSCTL, SYSCTL_TEXT)
+    try:
+        run("sysctl", "-q", "-p", SYSCTL)
+        log("each card answers ARP for its own addresses only")
+    except PrepareError as e:
+        log(f"ARP settings not applied now: {e}")   # not a reason to keep MADMIN down
+
+
 def main() -> None:
     if os.geteuid() != 0:
         sys.exit("madmin-prepare: to be run as root")
@@ -193,6 +216,7 @@ def main() -> None:
             log(f"{top}: {n} entries given to {USER}")
     settings(gid)
     socket_dir(uid)
+    arp()
     nginx()
 
 

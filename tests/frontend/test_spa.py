@@ -46,6 +46,42 @@ def test_every_menu_route(app, errors):
         assert not errors, f"{route}: {errors}"
 
 
+def test_page_left_open_during_an_update(app, errors):
+    """The next section comes from the new version: the whole page is loaded again."""
+    app.goto(BASE + "/#network")
+    app.wait_for_load_state("networkidle")
+    app.evaluate("window.samepage = true")
+    app.goto(BASE + "/#logs")
+    app.wait_for_load_state("networkidle")
+    assert app.evaluate("window.samepage") is True
+
+    app.route("**/static/js/app.js", lambda r: r.fulfill(headers={"ETag": '"new"'}) if r.request.method == "HEAD"
+              else r.continue_())
+    with app.expect_navigation(wait_until="load"):
+        app.evaluate("window.location.hash = '#users'")
+    app.wait_for_selector("#btn-new")
+    assert app.evaluate("window.samepage === undefined")
+    assert not errors, errors
+
+
+def test_modal_closed_while_appearing(app, errors):
+    """Bootstrap alone ignores hide() during the fade in."""
+    app.evaluate("""() => {
+        const el = document.createElement('div');
+        el.id = 'quick-modal';
+        el.className = 'modal fade';
+        el.innerHTML = '<div class="modal-dialog"><div class="modal-content">x</div></div>';
+        document.body.append(el);
+        el.addEventListener('hidden.bs.modal', () => el.remove());
+        const modal = new bootstrap.Modal(el);
+        modal.show();
+        modal.hide();
+    }""")
+    app.wait_for_selector("#quick-modal", state="detached", timeout=5000)
+    assert app.locator(".modal-backdrop").count() == 0
+    assert not errors, errors
+
+
 def test_policy_object_created_from_editor(app, errors, cleanup_objects):
     app.goto(BASE + "/#firewall/standard")
     app.click("#btn-new-policy")

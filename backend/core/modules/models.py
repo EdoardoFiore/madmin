@@ -157,6 +157,18 @@ class ModuleManifest(SQLModel):
     # tables with no side effect. The core jumps to the chains declared in
     # 'firewall_chains' at the same place as today.
     firewall_ir_hook: Optional[str] = None
+
+    # Optional script closing what people have open in the module (OpenVPN
+    # sessions) when their account stops being valid (core/identity):
+    # 'async def run(session, account_ids)'. Raises when it could not: it is
+    # called again until it does.
+    identity_hook: Optional[str] = None
+
+    # Optional script letting access profiles (core/identity/access.py) give
+    # something of the module to the members of a directory's groups:
+    # 'async def resources(session) -> dict' (what can be given) and
+    # 'async def sync(session, grants) -> dict' (make it so; {resource: error}).
+    identity_access_hook: Optional[str] = None
     
     # Dependencies (other module IDs)
     dependencies: List[str] = []

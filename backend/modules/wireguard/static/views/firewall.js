@@ -106,7 +106,7 @@ function render(container) {
                     </div>
                     <div class="modal-body">
                         <div class="mb-3">
-                            <label class="form-label">${t('wireguard.groupName')}</label>
+                            <label class="form-label required">${t('wireguard.groupName')}</label>
                             <input type="text" class="form-control" id="new-group-name" placeholder="${t('wireguard.groupNamePlaceholder')}">
                         </div>
                         <div class="mb-3">

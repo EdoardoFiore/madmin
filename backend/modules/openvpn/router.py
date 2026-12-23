@@ -8,23 +8,22 @@ import logging
 import io
 import re
 from datetime import timedelta
-from typing import List, Optional
+import uuid
+from typing import List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, delete
 from sqlmodel import SQLModel
-import secrets
 import qrcode
 
-from core.secrets import decrypt_setting
 from core.database import get_session
 from core.auth.dependencies import require_permission
 from core.auth.models import User
 
 from .models import (
     OvpnInstance, OvpnInstanceCreate, OvpnInstanceRead,
-    OvpnClient, OvpnClientCreate, OvpnClientRead,
+    OvpnClient, OvpnClientCreate, OvpnClientRead, OvpnClientAccount, OvpnClientsFromDirectory,
     OvpnGroup, OvpnGroupCreate, OvpnGroupRead,
     OvpnGroupMember, OvpnGroupMemberRead,
     OvpnGroupRule, OvpnGroupRuleCreate, OvpnGroupRuleRead, OvpnGroupRuleUpdate,
@@ -38,9 +37,15 @@ import json
 from fastapi import UploadFile, File, Form, Query
 from core.network.utils import get_public_ip, get_public_ip_cached
 from .service import openvpn_service
+from . import access as ovpnaccess
+from . import auth as ovpnauth
+from . import delivery
 from . import pki as ovpnpki
 from . import sync as ovpnsync
 from core import vault
+from core.events import service as events
+from core.identity import api as identity
+from core.identity.models import ImportRequest
 from core.network.service import NetworkService
 from core.timeutil import utcnow
 
@@ -53,6 +58,7 @@ async def _apply(db: AsyncSession, instance_id: Optional[str] = None, up: Option
     """Send the whole set to madmind after a change already committed: the
     reply, or None when madmind did not take it (logged, the change stays in
     the database and goes out with the next apply or at madmind's start)."""
+    ovpnauth.start()
     try:
         reply = await ovpnsync.apply(db, up=up, down=down)
     except ovpnsync.OvpnSyncError as e:
@@ -64,15 +70,13 @@ async def _apply(db: AsyncSession, instance_id: Optional[str] = None, up: Option
             logger.error(f"OpenVPN {instance_id}: {why}")
     return reply
 
-# How long a config-sharing link stays valid. The link is not single-use (the
-# landing page is opened, then the .ovpn fetched, and a re-open must still
-# work), so the window is the only thing limiting exposure of a client's
-# credentials if the mail is forwarded or intercepted.
-MAGIC_TOKEN_TTL_HOURS = 12
 # From the first open the link lives this much longer at most: enough to
 # reload the page, scan the QR and fetch the file, not the rest of the day
 # for whoever sees it later (a forwarded mail, a proxy or access log).
-MAGIC_TOKEN_GRACE_MINUTES = 30
+MAGIC_TOKEN_GRACE_MINUTES = delivery.GRACE_MINUTES
+
+SUSPENDED = ("Client sospeso: la persona non è più in un gruppo della directory a cui è dato questo server. "
+             "Rimetterla nel gruppo, oppure mantenere il client a mano")
 
 
 # =========================================================================
@@ -228,6 +232,8 @@ class OvpnInstanceUpdate(VpnInstanceValidators):
     name: Optional[str] = None
     endpoint: Optional[str] = None
     nat_lan: Optional[bool] = None  # the firewall follows the commit
+    auth_mode: Optional[Literal["cert", "cert_password"]] = None  # restarts the server
+    require_totp: Optional[bool] = None
 
 
 @router.patch("/instances/{instance_id}")
@@ -252,11 +258,52 @@ async def update_instance(
         if instance.direction != "server":
             raise HTTPException(400, "NAT verso le LAN valido solo per istanze in modalità server")
         instance.nat_lan = data.nat_lan
+    changed_auth = data.auth_mode is not None and data.auth_mode != instance.auth_mode
+    if changed_auth:
+        if instance.direction != "server":
+            raise HTTPException(400, "Autenticazione utenti valida solo per istanze in modalità server")
+        if data.auth_mode == "cert":
+            await _may_drop_passwords(db, instance)
+            instance.require_totp = False
+        instance.auth_mode = data.auth_mode
+    changed_totp = data.require_totp is not None and data.require_totp != instance.require_totp
+    if changed_totp:
+        if data.require_totp and (instance.direction != "server" or instance.auth_mode == "cert"):
+            raise HTTPException(400, "Il codice temporaneo si può chiedere solo insieme a nome utente e password")
+        instance.require_totp = data.require_totp
     
     instance.updated_at = utcnow()
     await db.commit()
+
+    if changed_totp:
+        # nothing for madmind: the logins are decided here (auth.py)
+        events.user("openvpn.totp_required" if instance.require_totp else "openvpn.totp_not_required",
+                    f"{instance.name}: one-time code {'required' if instance.require_totp else 'not required'}",
+                    module="openvpn", obj=instance_id, data={"instance": instance_id}, level="warning")
+    if changed_auth:
+        events.user("openvpn.auth_mode", f"{instance.name}: sign-in with {instance.auth_mode}", module="openvpn",
+                    obj=instance_id, data={"instance": instance_id, "mode": instance.auth_mode}, level="warning")
+        reply = await _apply(db, instance_id)
+        why = "madmind non risponde" if reply is None else ovpnsync.failed(reply, instance_id)
+        if why:
+            # said, not hidden: until it is applied the server asks what it asked before
+            raise HTTPException(503, f"Salvato ma non applicato al server: {why}")
     
     return {"success": True, "message": "Instance updated"}
+
+
+async def _may_drop_passwords(db: AsyncSession, instance: OvpnInstance) -> None:
+    """With the certificate alone nothing would stop who left the directory's group."""
+    names = await identity.users_of(db, "openvpn", instance.id)
+    if names:
+        raise HTTPException(409, "Il server è dato a gruppi della directory: toglierlo prima dai profili di accesso "
+                                 + ", ".join(names))
+    held = (await db.execute(select(OvpnClient.name).where(
+        OvpnClient.instance_id == instance.id, OvpnClient.suspended == True,  # noqa: E712
+        OvpnClient.revoked == False))).scalars().all()  # noqa: E712
+    if held:
+        raise HTTPException(409, "Client sospesi che col solo certificato rientrerebbero, da revocare o mantenere a "
+                                 "mano prima: " + ", ".join(held[:10]))
 
 
 @router.delete("/instances/{instance_id}", status_code=204)
@@ -286,6 +333,7 @@ async def delete_instance(
     # Delete from database (cascades to clients, groups, etc.)
     await db.delete(instance)
     await db.commit()
+    await identity.forget(db, "openvpn", instance_id)
     # madmind stops the unit and removes the configuration (no longer in the
     # set): a client's profile directory, a server's CCD directory
     await _apply(db)
@@ -719,6 +767,7 @@ async def list_clients(
     # Get connected clients
     connected = ovpnsync.connected_clients(await ovpnsync.status(), instance_id)
     connected_map = {c['common_name']: c for c in connected}
+    accounts = await _accounts(db, clients)
     
     response = []
     
@@ -745,6 +794,9 @@ async def list_clients(
             connected_since=live_connected_since,
             bytes_received=conn_info.get('bytes_received'),
             bytes_sent=conn_info.get('bytes_sent'),
+            account=accounts.get(client.account_id),
+            managed=client.managed,
+            suspended=client.suspended,
         ))
     
     return response
@@ -766,20 +818,8 @@ async def create_client(
     # Client name: validated by OvpnClientCreate (fullmatch; '$' alone let a
     # trailing newline into the PKI file names and the profile)
     
-    # Check if exists
-    existing = await db.execute(
-        select(OvpnClient).where(
-            (OvpnClient.instance_id == instance_id) & 
-            (OvpnClient.name == data.name)
-        )
-    )
-    if existing.scalar_one_or_none():
-        raise HTTPException(400, "Client with this name already exists")
-    
-    # Allocate IP
-    allocated_ip = await openvpn_service.allocate_client_ip(db, instance)
-
     days = data.cert_duration_days if data.cert_duration_days else instance.cert_duration_days
+    await _check_account(db, data.account_id)
 
     # remote_lans becomes a forward ACCEPT ahead of the instance default policy,
     # which only openvpn.manage may change. A .clients-only user must not widen
@@ -798,21 +838,36 @@ async def create_client(
         except ValueError:
             raise HTTPException(400, f"Invalid CIDR in remote_lans: {cidr}")
 
-    # Create client record
-    client = OvpnClient(
-        instance_id=instance_id,
-        name=data.name,
-        allocated_ip=allocated_ip,
-        remote_lans=remote_lans,
-    )
-    # Certificate and key made by madmind (the key kept sealed)
-    try:
-        await ovpnpki.issue_client(instance, client, days)
-    except ovpnpki.PkiError as e:
-        raise HTTPException(503, f"Failed to generate certificate: {e}")
-    db.add(client)
-    await db.commit()
-    await db.refresh(client)
+    # a client of somebody a profile gives this server to follows the profile too
+    managed = await identity.granted(db, data.account_id, "openvpn", instance_id)
+    async with ovpnaccess.clients_lock(instance_id):
+        # Check if exists
+        existing = await db.execute(
+            select(OvpnClient).where(
+                (OvpnClient.instance_id == instance_id) & 
+                (OvpnClient.name == data.name)
+            )
+        )
+        if existing.scalar_one_or_none():
+            raise HTTPException(400, "Client with this name already exists")
+
+        # Create client record
+        client = OvpnClient(
+            instance_id=instance_id,
+            name=data.name,
+            allocated_ip=await openvpn_service.allocate_client_ip(db, instance),
+            remote_lans=remote_lans,
+            account_id=data.account_id,
+            managed=managed,
+        )
+        # Certificate and key made by madmind (the key kept sealed)
+        try:
+            await ovpnpki.issue_client(instance, client, days)
+        except ovpnpki.PkiError as e:
+            raise HTTPException(503, f"Failed to generate certificate: {e}")
+        db.add(client)
+        await db.commit()
+        await db.refresh(client)
 
     # madmind writes the CCD file (address with the subnet's mask, an iroute
     # per remote LAN); remote LANs also add a kernel route, so a running
@@ -834,6 +889,8 @@ async def create_client(
             member = OvpnGroupMember(group_id=data.group_id, client_id=client.id)
             db.add(member)
             await db.commit()
+    if managed:
+        identity.give_soon()  # its firewall groups
     
     return OvpnClientRead(
         id=client.id,
@@ -845,8 +902,172 @@ async def create_client(
         created_at=client.created_at,
         last_connection=None,
         remote_lans=client.remote_lans or [],
+        account=(await _accounts(db, [client])).get(client.account_id),
+        managed=client.managed,
         is_connected=False
     )
+
+
+async def _accounts(db: AsyncSession, clients) -> dict:
+    ids = list({c.account_id for c in clients if c.account_id})
+    return {a.id: a for a in await identity.list_accounts(db, ids=ids)} if ids else {}
+
+
+async def _check_account(db: AsyncSession, account_id: Optional[uuid.UUID]) -> None:
+    if account_id and not await identity.list_accounts(db, ids=[account_id]):
+        raise HTTPException(404, "Account non trovato")
+
+
+@router.put("/instances/{instance_id}/clients/{client_name}/account")
+async def set_client_account(
+    instance_id: str,
+    client_name: str,
+    data: OvpnClientAccount,
+    db: AsyncSession = Depends(get_session),
+    _user: User = Depends(require_permission("openvpn.clients"))
+):
+    """Whose client it is: the account whose password it needs on a server
+    with user name and password. Another person's session is closed."""
+    client = (await db.execute(select(OvpnClient).where(
+        (OvpnClient.instance_id == instance_id) & (OvpnClient.name == client_name)
+    ))).scalar_one_or_none()
+    if not client:
+        raise HTTPException(404, "Client not found")
+    await _check_account(db, data.account_id)
+    if client.account_id == data.account_id:
+        return {"success": True}
+    client.account_id = data.account_id
+    client.managed = await identity.granted(db, data.account_id, "openvpn", instance_id)
+    client.suspended = False
+    await db.execute(delete(OvpnGroupMember).where(
+        OvpnGroupMember.client_id == client.id, OvpnGroupMember.managed == True))  # noqa: E712
+    await db.commit()
+    if client.managed:
+        identity.give_soon()
+    instance = await db.get(OvpnInstance, instance_id)
+    if instance.auth_mode != "cert":
+        await ovpnsync.kill(instance_id, client_name)
+    events.user("openvpn.client_account", f"account of client {client_name} changed", module="openvpn",
+                obj=client_name, data={"instance": instance_id, "account": str(data.account_id or "")})
+    return {"success": True}
+
+
+@router.post("/instances/{instance_id}/clients/{client_name}/keep")
+async def keep_client(
+    instance_id: str,
+    client_name: str,
+    db: AsyncSession = Depends(get_session),
+    _user: User = Depends(require_permission("openvpn.clients"))
+):
+    """A suspended client kept by hand: it connects again and no longer
+    follows the directory's groups."""
+    client = (await db.execute(select(OvpnClient).where(
+        (OvpnClient.instance_id == instance_id) & (OvpnClient.name == client_name)
+    ))).scalar_one_or_none()
+    if not client:
+        raise HTTPException(404, "Client not found")
+    if not client.suspended:
+        raise HTTPException(400, "Il client non è sospeso")
+    client.managed = client.suspended = False
+    await db.commit()
+    events.user("openvpn.client_kept", f"client {client_name} kept outside the access profiles", module="openvpn",
+                obj=client_name, data={"instance": instance_id}, level="warning")
+    return {"success": True}
+
+
+@router.post("/instances/{instance_id}/clients/from-directory", status_code=201)
+async def create_clients_from_directory(
+    instance_id: str,
+    data: OvpnClientsFromDirectory,
+    db: AsyncSession = Depends(get_session),
+    _user: User = Depends(require_permission("openvpn.clients"))
+):
+    """A client for each person picked in the directory, named after their
+    login. Who already has one on this server is left as they are."""
+    instance = await db.get(OvpnInstance, instance_id)
+    if not instance or instance.direction != "server":
+        raise HTTPException(404, "Instance not found")
+    if data.group_id:
+        group = await db.get(OvpnGroup, data.group_id)
+        if group is None or group.instance_id != instance_id:
+            raise HTTPException(404, "Group not found")
+    accounts = await identity.import_accounts(db, data)
+    created, skipped, error, follow = [], [], None, False
+    async with ovpnaccess.clients_lock(instance_id):
+        rows = (await db.execute(select(OvpnClient.name, OvpnClient.account_id, OvpnClient.revoked)
+                                 .where(OvpnClient.instance_id == instance_id))).all()
+        names = {r[0].lower() for r in rows}
+        served = {r[1] for r in rows if r[1] and not r[2]}
+        for account in accounts:
+            if account.id in served:
+                skipped.append(account.login)
+                continue
+            managed = await identity.granted(db, account.id, "openvpn", instance_id)
+            try:
+                client = await ovpnaccess.new_client(db, instance, ovpnaccess.client_name(account.login, names),
+                                                     account.id, managed=managed)
+            except (ValueError, ovpnpki.PkiError) as e:
+                error = str(e)  # no address left, madmind not answering: the same for the next ones
+                break
+            if data.group_id:
+                db.add(OvpnGroupMember(group_id=data.group_id, client_id=client.id))
+            await db.commit()
+            names.add(client.name.lower())
+            created.append(client.name)
+            follow = follow or managed
+    if follow:
+        identity.give_soon()
+    if created:
+        await _apply(db, instance_id)
+    if error and not created:
+        raise HTTPException(503, f"Nessun client creato: {error}")
+    return {"created": created, "skipped": skipped, "error": error}
+
+
+@router.get("/identity/sources")
+async def identity_sources(
+    db: AsyncSession = Depends(get_session),
+    _user: User = Depends(require_permission("openvpn.clients"))
+):
+    """The directories people can be picked from."""
+    return await identity.sources(db)
+
+
+@router.get("/identity/users")
+async def identity_users(
+    provider_id: uuid.UUID, q: str = "", group: Optional[uuid.UUID] = None,
+    db: AsyncSession = Depends(get_session),
+    _user: User = Depends(require_permission("openvpn.clients"))
+):
+    return await identity.search_users(db, provider_id, q, group)
+
+
+@router.get("/identity/groups")
+async def identity_groups(
+    provider_id: uuid.UUID, q: str = "",
+    db: AsyncSession = Depends(get_session),
+    _user: User = Depends(require_permission("openvpn.clients"))
+):
+    return await identity.search_groups(db, provider_id, q)
+
+
+@router.get("/identity/accounts")
+async def identity_accounts(
+    q: str = "",
+    db: AsyncSession = Depends(get_session),
+    _user: User = Depends(require_permission("openvpn.clients"))
+):
+    """People MADMIN knows already, local ones included."""
+    return await identity.list_accounts(db, q)
+
+
+@router.post("/identity/accounts", status_code=201)
+async def identity_import(
+    data: ImportRequest,
+    db: AsyncSession = Depends(get_session),
+    _user: User = Depends(require_permission("openvpn.clients"))
+):
+    return await identity.import_accounts(db, data)
 
 
 @router.delete("/instances/{instance_id}/clients/{client_name}", status_code=204)
@@ -1047,27 +1268,8 @@ async def get_client_qr(
             "URL pubblico non configurato nelle impostazioni SMTP: il QR non sarebbe utilizzabile."
         )
 
-    # Replace any live link for this client instead of stacking another one:
-    # every view of this QR used to mint a token that stayed valid for days.
-    await db.execute(delete(OvpnMagicToken).where(
-        (OvpnMagicToken.client_id == client.id)
-        | (OvpnMagicToken.expires_at < utcnow())  # opportunistic purge
-    ))
+    download_url = await delivery.new_link(db, client, smtp_settings.public_download_url)
 
-    token = secrets.token_urlsafe(32)
-    magic = OvpnMagicToken(
-        token=token,
-        client_id=client.id,
-        expires_at=utcnow() + timedelta(hours=MAGIC_TOKEN_TTL_HOURS)
-    )
-    db.add(magic)
-    await db.commit()
-    
-    # Generate QR with download URL
-    # Get base URL from request if possible, otherwise use placeholder
-    base_url = smtp_settings.public_download_url.rstrip('/')
-    download_url = f"{base_url}/api/modules/openvpn/download/{token}"
-    
     qr = qrcode.QRCode(version=1, box_size=10, border=4)
     qr.add_data(download_url)
     qr.make(fit=True)
@@ -1146,9 +1348,6 @@ async def send_client_config_email(
     Send client config via email with magic token link.
     The link stays usable until it expires; issuing a new one revokes the old.
     """
-    from core.settings.models import SMTPSettings
-    from core.email import send_email
-    
     # Get instance and client
     result = await db.execute(select(OvpnInstance).where(OvpnInstance.id == instance_id))
     instance = result.scalar_one_or_none()
@@ -1167,82 +1366,14 @@ async def send_client_config_email(
     if client.revoked:
         raise HTTPException(400, "Cannot send config for revoked client")
     
-    # Get SMTP settings
-    smtp_result = await db.execute(select(SMTPSettings).where(SMTPSettings.id == 1))
-    smtp_settings = smtp_result.scalar_one_or_none()
-    if not smtp_settings or not smtp_settings.smtp_host:
-        raise HTTPException(400, "SMTP non configurato. Configura prima le impostazioni email.")
-    
-    if not smtp_settings.public_download_url:
-        raise HTTPException(400, "URL pubblico non configurato nelle impostazioni SMTP.")
-
-    # Generate magic token
-    # Issuing a new link revokes any earlier one for this client: without this,
-    # every re-send left another live token behind.
-    await db.execute(delete(OvpnMagicToken).where(
-        (OvpnMagicToken.client_id == client.id)
-        | (OvpnMagicToken.expires_at < utcnow())  # opportunistic purge
-    ))
-
-    token = secrets.token_urlsafe(32)
-    expires_at = utcnow() + timedelta(hours=MAGIC_TOKEN_TTL_HOURS)
-
-    magic_token = OvpnMagicToken(
-        token=token,
-        client_id=client.id,
-        expires_at=expires_at
-    )
-    db.add(magic_token)
-    await db.commit()
-
-    # Build download URL
-    base_url = smtp_settings.public_download_url.rstrip('/')
-    download_url = f"{base_url}/api/modules/openvpn/download/{token}"
-    expires_str = expires_at.strftime("%d/%m/%Y alle %H:%M UTC")
-    
-    # Send email
-    body_html = f"""
-    <html>
-    <body style="font-family: Arial, sans-serif; padding: 20px; background-color: #f5f5f5;">
-        <div style="max-width: 600px; margin: 0 auto; background: white; padding: 30px; border-radius: 8px;">
-            <h2 style="color: #ea580c;">🔐 Configurazione VPN OpenVPN</h2>
-            <p>Ciao,</p>
-            <p>Ecco il link per scaricare la tua configurazione VPN:</p>
-            <p style="text-align: center; margin: 30px 0;">
-                <a href="{download_url}" 
-                   style="background: #ea580c; color: white; padding: 12px 24px; 
-                          text-decoration: none; border-radius: 6px; font-weight: bold;">
-                    📥 Scarica Configurazione
-                </a>
-            </p>
-            <p><strong>Client:</strong> {client_name}</p>
-            <p><strong>Istanza:</strong> {instance.name}</p>
-            <hr style="border: none; border-top: 1px solid #e0e0e0; margin: 20px 0;">
-            <p style="color: #666; font-size: 12px;">
-                ⚠️ Questo link scade il <strong>{expires_str}</strong>, oppure {MAGIC_TOKEN_GRACE_MINUTES} minuti dopo la prima apertura.<br>
-                Non condividerlo: chiunque lo apra può scaricare la tua configurazione VPN.
-            </p>
-        </div>
-    </body>
-    </html>
-    """
-    
-    result = await send_email(
-        smtp_host=smtp_settings.smtp_host,
-        smtp_port=smtp_settings.smtp_port,
-        smtp_encryption=smtp_settings.smtp_encryption,
-        smtp_username=smtp_settings.smtp_username,
-        smtp_password=decrypt_setting(smtp_settings.smtp_password),
-        sender_email=smtp_settings.sender_email,
-        sender_name=smtp_settings.sender_name,
-        recipient_email=data.email,
-        subject=f"VPN Config - {client_name}",
-        body_html=body_html
-    )
-    
-    if not result.get("success"):
-        raise HTTPException(500, result.get("message", "Errore invio email"))
-    
+    if client.suspended:
+        raise HTTPException(400, SUSPENDED)
+    try:
+        await delivery.send_link(db, instance, client, data.email)
+    except delivery.NotConfigured as e:
+        raise HTTPException(400, str(e))
+    except delivery.NotSent as e:
+        raise HTTPException(500, str(e))
     return {"success": True, "message": f"Email inviata a {data.email}"}
 
 
@@ -1279,6 +1410,8 @@ async def _validate_token(token: str, db: AsyncSession):
     # A token minted before revocation would otherwise keep serving the config
     if client.revoked:
         return None, None, None, ("Certificato revocato", "Questo client è stato revocato. Contatta l'amministratore.")
+    if client.suspended:
+        return None, None, None, ("Accesso sospeso", "L'accesso a questa VPN è stato tolto. Contatta l'amministratore.")
     
     result = await db.execute(select(OvpnInstance).where(OvpnInstance.id == client.instance_id))
     instance = result.scalar_one_or_none()
@@ -1320,7 +1453,7 @@ async def download_landing_page(
     html_content = template_path.read_text(encoding="utf-8")
     
     # Format expiry date
-    expires_str = magic_token.expires_at.strftime("%d/%m/%Y alle %H:%M")
+    expires_str = magic_token.expires_at.strftime("%d/%m/%Y alle %H:%M UTC")
     
     # Build URLs
     base_path = f"/api/modules/openvpn/download/{token}"
@@ -1328,8 +1461,29 @@ async def download_landing_page(
     html_content = html_content.replace("{client_name}", html.escape(client.name))
     html_content = html_content.replace("{expires_at}", html.escape(expires_str))
     html_content = html_content.replace("{download_url}", html.escape(f"{base_path}/file"))
+    html_content = html_content.replace("{totp}", await _totp_card(db, instance, client))
     
-    return HTMLResponse(content=html_content)
+    # it may show the secret of the one-time codes
+    return HTMLResponse(content=html_content, headers={"Cache-Control": "no-store"})
+
+
+async def _totp_card(db: AsyncSession, instance: OvpnInstance, client: OvpnClient) -> str:
+    """How to set up the one-time codes, for a server that asks for them."""
+    if not instance.require_totp or client.account_id is None:
+        return ""
+    shown = await identity.totp_enrolment(db, client.account_id)
+    if shown is None:
+        body = ('<p class="mb-0">Per collegarti servono nome utente, password e il codice della tua app di autenticazione, '
+                "già configurata. Se non hai più l'app, contatta l'amministratore.</p>")
+    else:
+        body = ('<p>Per collegarti, oltre a nome utente e password, serve un codice temporaneo. Apri un\'app di '
+                'autenticazione (Google Authenticator, Microsoft Authenticator, Aegis...) e inquadra il QR prima di '
+                'collegarti. Dopo il primo collegamento il QR non viene più mostrato.</p>'
+                f'<div class="text-center"><img src="data:image/png;base64,{shown["qr"]}" alt="QR" width="220" height="220">'
+                f'<div class="mt-2 small">Oppure inserisci la chiave: <code id="totp-secret">{html.escape(shown["secret"])}</code>'
+                "</div></div>")
+    return ('<div class="card shadow-lg mb-4"><div class="card-body"><h4 class="mb-3"><i class="ti ti-shield-lock me-2"></i>'
+            f"Codice temporaneo</h4>{body}</div></div>")
 
 
 @router.get("/download/{token}/file")
@@ -1467,6 +1621,7 @@ async def delete_group(
     
     await db.delete(group)
     await db.commit()
+    await identity.forget(db, "openvpn", instance_id, role=group_id)
 
 
 class GroupOrderUpdate(SQLModel):
@@ -1514,7 +1669,7 @@ async def list_members(
         .where(OvpnGroupMember.group_id == group_id)
     )
     return [
-        OvpnGroupMemberRead(client_id=m.client_id, client_name=c.name, client_ip=c.allocated_ip)
+        OvpnGroupMemberRead(client_id=m.client_id, client_name=c.name, client_ip=c.allocated_ip, managed=m.managed)
         for m, c in result.all()
     ]
 
@@ -1580,6 +1735,8 @@ async def remove_member(
     member = result.scalar_one_or_none()
     if not member:
         raise HTTPException(404, "Member not found")
+    if member.managed:
+        raise HTTPException(409, "Viene da un profilo di accesso: si cambia lì o nel gruppo della directory")
     
     await db.delete(member)
     await db.commit()

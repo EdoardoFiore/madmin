@@ -99,7 +99,7 @@ export async function render(container) {
                                 </div>
                             </div>
                             <div class="col-12">
-                                <label class="form-label">${t('crontab.script')}</label>
+                                <label class="form-label required">${t('crontab.script')}</label>
                                 <div class="input-group">
                                     <select class="form-select" id="cron-script">
                                         <option value="">${t('crontab.selectScript')}</option>

@@ -185,6 +185,12 @@ pub struct OvpnProfile {
     pub cert: String,
     pub key: String,
     pub tls_crypt_v2: String,
+    /// The server asks for a username and a password too.
+    #[serde(default)]
+    pub auth_user_pass: bool,
+    /// And for the one-time code of an authenticator app, sent with the password.
+    #[serde(default)]
+    pub static_challenge: bool,
 }
 
 impl std::fmt::Debug for OvpnProfile {
@@ -243,6 +249,12 @@ impl OvpnProfile {
             self.auth,
             self.tls_version_min
         );
+        if self.auth_user_pass {
+            c.push_str("auth-user-pass\n");
+            if self.static_challenge {
+                c.push_str("static-challenge \"Authenticator code\" 1\n");
+            }
+        }
         c.push_str(&block("ca", &self.ca));
         c.push_str(&block("cert", &self.cert));
         c.push_str(&block("key", key));
@@ -309,9 +321,17 @@ mod tests {
             cert: PEM.into(),
             key: String::new(),
             tls_crypt_v2: String::new(),
+            auth_user_pass: false,
+            static_challenge: false,
         };
         assert!(p.check().is_ok());
+        let asks = OvpnProfile { auth_user_pass: true, ..p.clone() }.render("KEY", "TLS");
+        assert!(asks.contains("\nauth-user-pass\n<ca>\n"));
+        let code = OvpnProfile { auth_user_pass: true, static_challenge: true, ..p.clone() }.render("KEY", "TLS");
+        assert!(code.contains("\nauth-user-pass\nstatic-challenge \"Authenticator code\" 1\n<ca>\n"));
+        assert!(!OvpnProfile { static_challenge: true, ..p.clone() }.render("KEY", "TLS").contains("static-challenge"));
         let c = p.render("KEY", "TLS");
+        assert!(!c.contains("auth-user-pass"));
         assert!(c.contains("remote vpn.example.com 1194\n") && c.contains("<key>\nKEY\n</key>\n"));
         assert!(c.contains("<tls-crypt-v2>\nTLS\n</tls-crypt-v2>\n") && c.contains("remote-cert-tls server\n"));
         for bad in [

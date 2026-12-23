@@ -15,6 +15,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::net::Ipv4Addr;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(test)]
@@ -29,6 +30,7 @@ use madmind_api::wireguard::IpNet;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
+use crate::ovpn_auth::{Auth, multi_line};
 use crate::sysutil::{self, remove};
 use crate::vault::Vault;
 use tracing::{info, warn};
@@ -37,6 +39,8 @@ pub const STATE_PATH: &str = "/var/lib/madmind/openvpn.json";
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const UNIT_TIMEOUT: Duration = Duration::from_secs(90);
 const MGMT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a login lasts (seconds): then the password again.
+const TOKEN_LIFETIME: u32 = 12 * 3600;
 const HEADER: &str = "# Written by madmind (MADMIN): any change here is overwritten\n";
 
 /// Where the files go: the real system, or a directory in the tests.
@@ -136,6 +140,13 @@ pub fn server_conf(p: &Paths, i: &OvpnInstance, s: &OvpnServer) -> String {
     line(format!("log-append {}/{}.log", p.log.display(), i.id));
     line("verb 3".into());
     line(format!("management {} unix", p.mgmt(&i.id).display()));
+    if s.user_auth {
+        // every login goes to madmind (ovpn_auth.rs). The client gets a token
+        // for the renegotiations; `external-auth` has those asked too, or a
+        // disabled account would keep its session
+        line("management-client-auth".into());
+        line(format!("auth-gen-token {TOKEN_LIFETIME} external-auth"));
+    }
     for dns in &s.dns {
         let opt = if dns.is_ipv4() { "DNS" } else { "DNS6" };
         line(format!("push \"dhcp-option {opt} {dns}\""));
@@ -403,7 +414,7 @@ fn mgmt(sock: &Path, cmd: &str) -> io::Result<Vec<String>> {
     stream.set_write_timeout(Some(MGMT_TIMEOUT))?;
     let mut w = stream.try_clone()?;
     w.write_all(format!("{cmd}\n").as_bytes())?;
-    let multi = cmd.starts_with("status") || cmd == "state";
+    let multi = multi_line(cmd);
     let mut out = Vec::new();
     let mut r = BufReader::new(stream);
     let mut line = String::new();
@@ -430,13 +441,14 @@ fn mgmt(sock: &Path, cmd: &str) -> io::Result<Vec<String>> {
     Ok(out)
 }
 
-/// The CLIENT_LIST lines of `status 3` (tab separated).
+/// The CLIENT_LIST lines of `status 3` (tab separated). OpenVPN lists who is
+/// still signing in, or was just refused, as well: they have no address yet.
 pub fn parse_status(lines: &[String]) -> Vec<OvpnConnected> {
     lines
         .iter()
         .filter_map(|l| {
             let f: Vec<&str> = l.split('\t').collect();
-            if f.first() != Some(&"CLIENT_LIST") || f.len() < 9 {
+            if f.first() != Some(&"CLIENT_LIST") || f.len() < 9 || f[3].is_empty() {
                 return None;
             }
             let n = |i: usize| f.get(i).and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -471,14 +483,18 @@ pub fn parse_state(state: &[String], stats: &[String]) -> (String, Option<String
     (name, ip, field("bytesin"), field("bytesout"))
 }
 
-fn status_blocking(p: &Paths, st: &State) -> OvpnStatusReply {
+/// `held`: the `status 3` of the servers whose management connection is taken.
+fn status_blocking(p: &Paths, st: &State, held: &BTreeMap<String, Vec<String>>) -> OvpnStatusReply {
     let mut out = OvpnStatusReply::default();
     for i in st.spec.iter().flat_map(|s| &s.instances) {
         let mut s = OvpnInstanceStatus { id: i.id.clone(), active: is_active(p, &unit(i)), ..Default::default() };
         if s.active {
             let sock = p.mgmt(&i.id);
             if i.is_server() {
-                s.connected = mgmt(&sock, "status 3").map(|l| parse_status(&l)).unwrap_or_default();
+                s.connected = match held.get(&i.id) {
+                    Some(lines) => parse_status(lines),
+                    None => mgmt(&sock, "status 3").map(|l| parse_status(&l)).unwrap_or_default(),
+                };
                 s.bytes_in = s.connected.iter().map(|c| c.bytes_received).sum();
                 s.bytes_out = s.connected.iter().map(|c| c.bytes_sent).sum();
             } else {
@@ -582,12 +598,14 @@ pub struct Ovpn {
     path: PathBuf,
     paths: Paths,
     state: Mutex<State>,
+    /// The logins of the servers with user authentication.
+    pub auth: Arc<Auth>,
 }
 
 impl Ovpn {
     pub fn new(path: PathBuf, paths: Paths) -> Self {
         let state = load(&path);
-        Self { path, paths, state: Mutex::new(state) }
+        Self { path, paths, state: Mutex::new(state), auth: Arc::default() }
     }
 
     /// The last set again (at start: after a reboot no unit runs).
@@ -608,6 +626,8 @@ impl Ovpn {
     pub async fn apply(&self, spec: OvpnApply) -> Result<OvpnApplyReply, String> {
         let mut guard = self.state.lock().await;
         let st = guard.clone();
+        let servers = spec.instances.iter().filter(|i| i.running && i.server.as_ref().is_some_and(|s| s.user_auth));
+        let logins: Vec<_> = servers.map(|i| (i.id.clone(), self.paths.mgmt(&i.id))).collect();
         let p = self.paths.clone();
         let (reply, spec) = tokio::task::spawn_blocking(move || {
             let r = apply_blocking(&p, &st, &spec);
@@ -615,6 +635,8 @@ impl Ovpn {
         })
         .await
         .map_err(|e| format!("openvpn apply: {e}"))?;
+        // after the units: a server just switched over runs its new configuration
+        self.auth.follow(logins);
         let st = State { spec: Some(spec) };
         let mut reply = reply;
         if let Err(e) = save(&self.path, &st) {
@@ -642,7 +664,11 @@ impl Ovpn {
     pub async fn status(&self) -> OvpnStatusReply {
         let st = self.state.lock().await.clone();
         let p = self.paths.clone();
-        tokio::task::spawn_blocking(move || status_blocking(&p, &st)).await.unwrap_or_default()
+        let mut held = BTreeMap::new();
+        for i in st.spec.iter().flat_map(|s| &s.instances).filter(|i| self.auth.holds(&i.id)) {
+            held.insert(i.id.clone(), self.auth.command(&i.id, "status 3").await.unwrap_or_default());
+        }
+        tokio::task::spawn_blocking(move || status_blocking(&p, &st, &held)).await.unwrap_or_default()
     }
 
     pub async fn kill(&self, k: OvpnKill) -> Result<OvpnKillReply, String> {
@@ -650,6 +676,10 @@ impl Ovpn {
             self.state.lock().await.spec.iter().flat_map(|s| &s.instances).any(|i| i.id == k.id && i.is_server());
         if !ours {
             return Err(format!("no OpenVPN server {}", k.id));
+        }
+        if self.auth.holds(&k.id) {
+            let lines = self.auth.command(&k.id, &format!("kill {}", k.common_name)).await?;
+            return Ok(OvpnKillReply { killed: lines.iter().any(|l| l.starts_with("SUCCESS:")) });
         }
         let sock = self.paths.mgmt(&k.id);
         let lines = tokio::task::spawn_blocking(move || mgmt(&sock, &format!("kill {}", k.common_name)))
@@ -691,6 +721,7 @@ mod tests {
                     address: "10.8.0.2".parse().unwrap_or_else(|e| panic!("{e}")),
                     iroutes: vec![net("192.168.50.0/24")],
                 }],
+                user_auth: false,
                 pki: OvpnServerPki {
                     ca: "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----".into(),
                     cert: "-----BEGIN CERTIFICATE-----\nSRV\n-----END CERTIFICATE-----".into(),
@@ -766,6 +797,14 @@ mod tests {
         // the same network pushed once, no full tunnel unless asked
         assert_eq!(conf.matches("push \"route").count(), 1, "{conf}");
         assert!(!conf.contains("redirect-gateway") && !conf.contains("script-security"));
+        assert!(!conf.contains("management-client-auth") && !conf.contains("auth-gen-token"));
+        let mut asks = i.clone();
+        if let Some(s) = asks.server.as_mut() {
+            s.user_auth = true;
+        }
+        let conf = files(&p, &asks).pop().map(|f| f.content).unwrap_or_default();
+        assert!(conf.contains("\nmanagement-client-auth\nauth-gen-token 43200 external-auth\n"), "{conf}");
+        assert!(!conf.contains("script-security") && !conf.contains("verify-client-cert"));
         let fs = files(&p, &i);
         let ccd = fs.iter().find(|f| f.path.ends_with("ccd/alice")).unwrap_or_else(|| panic!("no CCD"));
         assert_eq!(ccd.path, PathBuf::from("/etc/openvpn/server/office/ccd/alice"));
@@ -944,6 +983,7 @@ mod tests {
             "TITLE\tOpenVPN 2.7.0",
             "HEADER\tCLIENT_LIST\tCommon Name\tReal Address",
             "CLIENT_LIST\talice\t198.51.100.7:51000\t10.8.0.2\t\t1200\t3400\t2026-12-07 10:00:00\t1796637600\tUNDEF\t0\t0\tAES-256-GCM",
+            "CLIENT_LIST\tbob\t198.51.100.8:51000\t\t\t3100\t3000\t2026-12-07 10:00:00\t1796637600\tUNDEF\t1\t0\tAES-256-GCM",
             "ROUTING_TABLE\t10.8.0.2\talice\t198.51.100.7:51000",
         ]
         .map(String::from)

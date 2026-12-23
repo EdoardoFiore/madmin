@@ -88,6 +88,10 @@ class User(SQLModel, table=True):
     is_manager_support: bool = Field(default=False)
     expires_at: Optional[datetime] = Field(default=None)  # None = permanent account
 
+    # A person of the directory (core.identity): the password is checked there,
+    # hashed_password is unusable. No foreign key, and unique: one user each
+    identity_account_id: Optional[uuid.UUID] = Field(default=None, unique=True)
+
     # Metadata
     created_at: datetime = Field(default_factory=utcnow)
     last_login: Optional[datetime] = Field(default=None)
@@ -221,6 +225,8 @@ class UserResponse(SQLModel):
     is_protected: bool = False
     # A manager operator's support account (core/manager/support.py)
     is_manager_support: bool = False
+    # Signs in with the password of the directory (core.identity)
+    is_directory: bool = False
     totp_enabled: bool = False
     totp_enforced: bool = False
     totp_locked: bool = False

@@ -8,6 +8,174 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.61.2] - 2026-12-23
+
+Fixes to people, directories and VPN logins from a review of the code.
+
+### Fixed
+
+- **Directories were no longer checked while a module was in trouble**: when OpenVPN could not follow the access
+  profiles (madmind not answering, a certificate not made), who was disabled in Active Directory kept
+  the open sessions until it could, and deleting a profile or a directory answered 500. The checks
+  now go on by themselves, and the profile says what did not work.
+- **OpenVPN 1.17.1**: after a password change or new one-time codes, the next login of that person made valid again the
+  token of their other devices that were off meanwhile (a stolen laptop, for one). A token is now good only for the
+  login it comes from. After this update, open VPN sessions with user name and password ask for it once more.
+- Many logins at once with a slow domain controller could use up the database connections and stop the panel.
+- An OpenVPN login just after a restart of MADMIN could wait 45 seconds and be refused.
+- Restoring a backup failed on the users when a person of the directory had a panel user with another name
+  than in the archive. The present user is now disabled and the one in the archive takes its place.
+- The event of a login refused by the directory was shown in English only.
+
+## [2.61.1] - 2026-12-23
+
+A MADMIN with more than one card on the bridge of its LAN.
+
+### Fixed
+
+- **DHCP**: the server no longer gives addresses to MADMIN's own cards. Ubuntu asks for one on every card netplan does
+  not mention: those on the same bridge as the LAN got addresses of the network MADMIN itself serves. An address
+  already taken this way goes at the next reboot, or when its lease ends.
+- Each card answers ARP only for its own addresses (`arp_ignore=1`, `arp_announce=2`, in
+  `/etc/sysctl.d/98-madmin-arp.conf`). With two cards in the same network the clients could send their traffic to the
+  wrong one, where the firewall drops it: no DNS and no Internet. Applied by the update, without a reboot.
+
+## [2.61.0] - 2026-12-23
+
+An automation can tell a machine that has just started from one that is stable.
+
+### Changed
+
+- `/api/health` answers `"status": "warmup"` for the first 5 minutes after MADMIN or madmind started, with the seconds
+  left in `warmup_remaining_s`; then `healthy` as before. A restart, an update or a reboot starts the 5 minutes again.
+  The HTTP code does not change (200, or 503 without the database): only who reads `status` sees the difference.
+  The dashboard shows "Just started".
+
+## [2.60.0] - 2026-12-23
+
+One place to create users, and a directory that can be narrowed.
+
+### Added
+
+- **Directories → Where to look for people / for groups**: limit a domain to an organizational unit, chosen with
+  **Browse** or typed. Who is outside is not listed and cannot sign in; people already added who would be left out
+  are named before saving.
+- **OpenVPN 1.17.0, WireGuard 1.14.0**: login, NAT and site-to-site options of a server are in one **Advanced settings**
+  card, closed at first. Its title shows what is on, and how many clients still lack an account.
+
+### Changed
+
+- **Users → New**: one menu creates panel users, local people, people from Active Directory, access profiles and
+  directories, each with a line that says what it is for. What needs a directory is off until one is
+  connected; the Access profiles tab and the directory buttons of OpenVPN are hidden.
+- Mandatory fields are marked with `*` in the forms of the panel and of the modules. A new OpenVPN client needs an
+  account when the server asks for a user name and password.
+
+### Fixed
+
+- A page left open during an update showed names such as `identity.userBase` instead of the texts: it now loads
+  itself again when moving to another section.
+- **Managed LAN** (`--provision-lan`): the address range changed in the DHCP module went back to the default at the
+  next restart, and the DNS servers changed through the provisioning API did not reach the clients.
+- The installer says when it ignores an unknown option, such as `-flw` for `-f -l -w`.
+- A window closed while it was still appearing (a quick click on Close, a save answered at once) stayed open.
+
+## [2.59.0] - 2026-12-23
+
+A second factor on the VPN.
+
+### Added
+
+- **OpenVPN 1.16.0**: a server with user name and password can also require the one-time code of an authenticator app
+  (`static-challenge`). Each person sets it up from the page of their profile's download link, which shows the QR code
+  until the first login with it. Profiles must be handed out again.
+- **Users → People → One-time codes**: create them and show the QR code, or remove them when the phone is lost.
+- The code is checked before the password: with a wrong one the directory is not asked. A code works once,
+  and the client is not told whether the password or the code was wrong.
+
+### Fixed
+
+- The download page of a VPN profile (OpenVPN, WireGuard 1.13.1) was cut off at the top on phones, and showed when the
+  link expires in UTC without saying so.
+
+## [2.58.0] - 2026-12-23
+
+VPN access that follows the groups of Active Directory.
+
+### Added
+
+- **Users → Access profiles** (superusers): the members of some directory groups, nested ones included, get the
+  OpenVPN servers chosen, each with an optional firewall group. The number of people is shown before
+  saving. Groups are read again every 5 minutes.
+- **OpenVPN 1.15.0**: who joins a group gets a client, and the download link by email if wanted. Who leaves is
+  disconnected and the client is suspended, not deleted: back in the group, the same profile file works.
+  A suspended client can be kept by hand.
+- Profiles and their members are in the configuration backup.
+- Modules: `identity_access_hook` in the manifest, for what a module lets profiles give.
+
+### Changed
+
+- A server given by a profile, or with suspended clients, cannot go back to the certificate alone.
+- An account that is in a profile cannot be deleted: it would come back at the next check. It can be blocked.
+
+Profiles do not give permissions on the panel.
+
+## [2.57.1] - 2026-12-23
+
+Fixes from the tests on two real machines, with a Samba domain controller.
+
+### Fixed
+
+- **Restoring a backup over a module in use**: the VPN modules failed to restore when a tunnel had traffic
+  statistics (IPsec) or a client had a download link (OpenVPN, WireGuard). Those rows, not in the archive,
+  are now removed with what they refer to.
+- **Wrong passwords no longer lock the account in the domain**: with the usual threshold of 5, five wrong
+  attempts on the VPN or the panel locked it everywhere. MADMIN reads the domain's threshold and leaves the last
+  attempt to its owner. The service account must be able to read `badPwdCount`; fine-grained password policies
+  are not read.
+- An account found disabled or expired at the login itself was refused without telling the VPN client why.
+- The directory picker shows at most 100 people also with servers that ignore the limit (Samba).
+- Clearer errors when the certificate is not accepted or the DNS server does not answer.
+
+## [2.57.0] - 2026-12-23
+
+OpenVPN with user name and password, and Active Directory: people picked by searching the domain can
+use the VPN and, when chosen, the panel.
+
+### Added
+
+- **Users → Directories** (superusers): Active Directory domains, over LDAPS or StartTLS with the
+  certificate always verified. The domain controllers are found in DNS, their certificate can be read
+  and compared, and the connection is tried before it is saved. MADMIN only reads the directory.
+- **Users → People**: the accounts used to sign in to services, picked by searching the directory (also by
+  group) or local. They can be blocked here, whatever the directory says.
+- **Panel access for people of a directory**: they sign in with their domain password (`name`,
+  `DOMAIN\name` or `name@domain`), with MADMIN's 2FA. The user starts with no permission.
+- **OpenVPN 1.14.0**: a server can require user name and password besides the certificate. Each client
+  belongs to one account, and only that account can use it. Clients can be created straight from
+  the directory.
+- Accounts of a directory are read again every 5 minutes: whoever is disabled, expired or gone loses the VPN
+  and the panel. When the directory does not answer, open sessions last 4 more hours.
+- Modules: `identity_hook` in the manifest, called when the sessions of some accounts must be closed;
+  `core/identity/api.py` for the rest.
+- Events for logins to the VPN, refusals with their reason, and changes to people and directories.
+
+### Changed
+
+- The last active local superuser cannot be disabled, demoted or deleted: it is the way in when the
+  directory does not answer.
+
+### Fixed
+
+- OpenVPN: a client still signing in, or just refused, was shown as connected.
+
+### Notes
+
+- Servers stay on the certificate alone until the option is turned on. Turning it on restarts the server; the
+  profiles must be downloaded again and the clients without an account are refused.
+- The backend decides every VPN login: while it is stopped nobody new connects, and open sessions stay.
+- A password changed in the directory does not close a VPN session already open.
+
 ## [2.56.6] - 2026-12-22
 
 Documentation in English; no change in behaviour.

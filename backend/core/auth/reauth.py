@@ -36,7 +36,7 @@ async def require_reauth(session, request: Request, user: User, data: Reauth) ->
     key = _key(user)
     login_rate_limiter.begin_attempt(key)
     row = await session.get(User, user.id)
-    ok = row is not None and await asyncio.to_thread(service.verify_password, data.password, row.hashed_password)
+    ok = row is not None and await service.check_password(session, row, data.password)
     if ok and row.totp_enabled:
         code = (data.otp or "").strip()
         ok = bool(code) and check_totp(row, service.decrypt_totp_secret(row.totp_secret), code)

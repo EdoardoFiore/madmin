@@ -111,7 +111,7 @@ export function showTunnelForm(tunnel, onSave) {
                             <div class="card-body">
                                 <div class="row">
                                     <div class="col-md-6 mb-3">
-                                        <label class="form-label">${t('strongswan.tunnelNameLabel')}</label>
+                                        <label class="form-label required">${t('strongswan.tunnelNameLabel')}</label>
                                         <input type="text" class="form-control" id="tunnel-name" 
                                                value="${escapeHtml(tunnel?.name || '')}" 
                                                placeholder="es. VPN-Site-A" required>
@@ -134,7 +134,7 @@ export function showTunnelForm(tunnel, onSave) {
                             <div class="card-body">
                                 <div class="row">
                                     <div class="col-md-6 mb-3">
-                                        <label class="form-label">Remote Gateway *</label>
+                                        <label class="form-label required">Remote Gateway</label>
                                         <input type="text" class="form-control" id="tunnel-remote" 
                                                value="${escapeHtml(tunnel?.remote_address || '')}" 
                                                placeholder="IP o hostname" required>
@@ -196,7 +196,7 @@ export function showTunnelForm(tunnel, onSave) {
                                         </select>
                                     </div>
                                     <div class="col-md-6 mb-3" id="psk-container">
-                                        <label class="form-label">${isEdit ? t('strongswan.tunnelPskLabel') : t('strongswan.tunnelPskLabelRequired')}</label>
+                                        <label class="form-label ${isEdit ? '' : 'required'}">${t('strongswan.tunnelPskLabel')}</label>
                                         <div class="input-group">
                                             <input type="password" class="form-control" id="tunnel-psk"
                                                    placeholder="${isEdit ? t('strongswan.tunnelPskPlaceholderEdit') : t('strongswan.tunnelPskPlaceholderNew')}"

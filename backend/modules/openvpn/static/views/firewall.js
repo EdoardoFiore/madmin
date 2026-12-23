@@ -115,7 +115,7 @@ function render(container) {
                     </div>
                     <div class="modal-body">
                         <div class="mb-3">
-                            <label class="form-label">${t('openvpn.groupName')}</label>
+                            <label class="form-label required">${t('openvpn.groupName')}</label>
                             <input type="text" class="form-control" id="new-group-name" placeholder="${t('openvpn.groupNamePlaceholder')}">
                         </div>
                         <div class="mb-3">
@@ -316,7 +316,8 @@ function renderMembers(members) {
             ${members.map(m => `
                 <span class="badge bg-primary-lt d-inline-flex align-items-center gap-2">
                     ${escapeHtml(m.client_name)} <small class="opacity-75">(${escapeHtml(m.client_ip)})</small>
-                    ${canManageGroups ? `
+                    ${m.managed ? `<i class="ti ti-users-group" title="${escapeHtml(t('openvpn.access.managedHint'))}"></i>` : ''}
+                    ${canManageGroups && !m.managed ? `
                     <button class="btn btn-ghost-danger btn-sm p-0" ${actionAttrs('removeMember', m.client_id)}>
                         <i class="ti ti-x"></i>
                     </button>` : ''}

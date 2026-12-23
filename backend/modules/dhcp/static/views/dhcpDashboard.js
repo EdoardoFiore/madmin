@@ -214,11 +214,11 @@ function renderNewSubnetModal() {
                     <div class="modal-body">
                         <div class="row">
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">${t('dhcp.name')}</label>
+                                <label class="form-label required">${t('dhcp.name')}</label>
                                 <input type="text" class="form-control" id="new-subnet-name" placeholder="LAN Ufficio">
                             </div>
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">${t('dhcp.interface')}</label>
+                                <label class="form-label required">${t('dhcp.interface')}</label>
                                 <select class="form-select" id="new-subnet-interface">
                                     <option value="">${t('dhcp.selectInterface')}</option>
                                 </select>
@@ -226,21 +226,21 @@ function renderNewSubnetModal() {
                         </div>
                         <div class="row">
                             <div class="col-md-4 mb-3">
-                                <label class="form-label">${t('dhcp.networkCIDR')}</label>
+                                <label class="form-label required">${t('dhcp.networkCIDR')}</label>
                                 <input type="text" class="form-control" id="new-subnet-network" placeholder="192.168.1.0/24">
                             </div>
                             <div class="col-md-4 mb-3">
-                                <label class="form-label">${t('dhcp.rangeStart')}</label>
+                                <label class="form-label required">${t('dhcp.rangeStart')}</label>
                                 <input type="text" class="form-control" id="new-subnet-range-start" placeholder="192.168.1.100">
                             </div>
                             <div class="col-md-4 mb-3">
-                                <label class="form-label">${t('dhcp.rangeEnd')}</label>
+                                <label class="form-label required">${t('dhcp.rangeEnd')}</label>
                                 <input type="text" class="form-control" id="new-subnet-range-end" placeholder="192.168.1.200">
                             </div>
                         </div>
                         <div class="row">
                             <div class="col-md-4 mb-3">
-                                <label class="form-label">Gateway</label>
+                                <label class="form-label required">Gateway</label>
                                 <input type="text" class="form-control" id="new-subnet-gateway" placeholder="192.168.1.1">
                             </div>
                             <div class="col-md-4 mb-3">

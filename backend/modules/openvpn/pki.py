@@ -140,6 +140,8 @@ async def client_profile(instance, client, endpoint: str) -> str:
         "name": client.name, "proto": instance.protocol, "remote": endpoint, "port": int(instance.port),
         "cipher": instance.cipher, "auth": instance.auth, "tls_version_min": instance.tls_version_min,
         "ca": instance.ca_cert, "cert": client.cert, "key": client.key, "tls_crypt_v2": instance.tls_server_key,
+        "auth_user_pass": getattr(instance, "auth_mode", "cert") != "cert",
+        "static_challenge": bool(getattr(instance, "require_totp", False)),
     })
     return reply["config"]
 

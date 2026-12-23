@@ -5,14 +5,17 @@
 import { apiGet, apiPost, apiPatch, apiDelete, apiDeleteWithBody, apiPut } from '../api.js';
 import {
     showToast, confirmDialog, formatDate, emptyState, escapeHtml, escapeAttr, statusBadge,
-    copyButton, strengthMeter, clearOtpInput, refreshStrengthMeters
+    copyButton, strengthMeter, clearOtpInput, refreshStrengthMeters, actionAttrs, registerActions
 } from '../utils.js';
 import { setPageActions, checkPermission, getUser } from '../app.js';
 import { t } from '../i18n.js';
+import { renderPeople, renderDirectories, newLocalPerson, pickPeople, newDirectory } from './users-identity.js';
+import { renderAccessProfiles, newAccessProfile } from './users-access.js';
 
 let users = [];
 let permissions = [];
 let editingUser = null;
+let sources = []; // the directories connected
 
 /**
  * Permission slugs held by the logged-in user ('*' for superusers).
@@ -37,13 +40,8 @@ function canManageTarget(target) {
  * Render the users view
  */
 export async function render(container) {
-    if (checkPermission('users.manage')) {
-        setPageActions(`
-            <button class="btn btn-primary" id="btn-add-user">
-                <i class="ti ti-user-plus me-2"></i>${t('users.newUser')}
-            </button>
-        `);
-    }
+    sources = [];
+    renderNewMenu();
 
     container.innerHTML = `
         <!-- My Profile Security Section -->
@@ -56,7 +54,8 @@ export async function render(container) {
                     <!-- Change Password -->
                     <div class="col-lg-6">
                         <h4><i class="ti ti-lock me-2"></i>${t('users.changePassword')}</h4>
-                        <form id="change-password-form" class="mt-3">
+                        ${getUser()?.is_directory ? `<p class="text-muted mt-3">${escapeHtml(t('identity.passwordInDirectory'))}</p>` : ''}
+                        <form id="change-password-form" class="mt-3 ${getUser()?.is_directory ? 'd-none' : ''}">
                             <div class="row g-2">
                                 <div class="col-12">
                                     <input type="password" class="form-control" id="current-password"
@@ -94,7 +93,32 @@ export async function render(container) {
             </div>
         </div>
 
+        <ul class="nav nav-tabs mb-3" role="tablist">
+            <li class="nav-item" role="presentation">
+                <button type="button" class="nav-link active" data-bs-toggle="tab" data-bs-target="#pane-users" id="tab-users">
+                    <i class="ti ti-users me-1"></i>${t('users.registeredUsers')}</button>
+            </li>
+            <li class="nav-item" role="presentation">
+                <button type="button" class="nav-link" data-bs-toggle="tab" data-bs-target="#pane-people" id="tab-people">
+                    <i class="ti ti-id-badge-2 me-1"></i>${t('identity.people')}</button>
+            </li>
+            ${getUser()?.is_superuser ? `
+            <li class="nav-item d-none" role="presentation">
+                <button type="button" class="nav-link" data-bs-toggle="tab" data-bs-target="#pane-access" id="tab-access">
+                    <i class="ti ti-users-group me-1"></i>${t('identity.access.title')}</button>
+            </li>
+            <li class="nav-item" role="presentation">
+                <button type="button" class="nav-link" data-bs-toggle="tab" data-bs-target="#pane-directories" id="tab-directories">
+                    <i class="ti ti-server-2 me-1"></i>${t('identity.directories')}</button>
+            </li>` : ''}
+        </ul>
+
+        <div class="tab-content">
+        <div class="tab-pane" id="pane-people" role="tabpanel"></div>
+        <div class="tab-pane" id="pane-access" role="tabpanel"></div>
+        <div class="tab-pane" id="pane-directories" role="tabpanel"></div>
         <!-- Users Table Card -->
+        <div class="tab-pane active show" id="pane-users" role="tabpanel">
         <div class="card">
             <div class="card-header">
                 <h3 class="card-title">
@@ -121,6 +145,8 @@ export async function render(container) {
                     </tbody>
                 </table>
             </div>
+        </div>
+        </div>
         </div>
         
         <!-- 2FA Setup Modal -->
@@ -367,6 +393,7 @@ export async function render(container) {
     `;
 
     setupEventListeners();
+    loadSources();
     await loadData();
 }
 
@@ -393,10 +420,13 @@ function downloadBackupCodes(codes) {
 }
 
 function setupEventListeners() {
-    const addBtn = document.getElementById('btn-add-user');
-    if (addBtn) {
-        addBtn.addEventListener('click', () => openUserModal());
-    }
+    // Read again each time they are opened: the checks change them meanwhile
+    document.getElementById('tab-people')?.addEventListener('shown.bs.tab',
+        () => renderPeople(document.getElementById('pane-people'), showNewPanelUser));
+    document.getElementById('tab-access')?.addEventListener('shown.bs.tab',
+        () => renderAccessProfiles(document.getElementById('pane-access')));
+    document.getElementById('tab-directories')?.addEventListener('shown.bs.tab',
+        () => renderDirectories(document.getElementById('pane-directories'), loadSources));
 
     const form = document.getElementById('user-form');
     if (form) {
@@ -458,6 +488,78 @@ function validatePasswordMatch() {
     }
 }
 
+/** A person was given panel access: it has no permission yet, so ask for them. */
+/**
+ * Everything that can be created here, in one menu. What needs a directory is
+ * off, and says why, until one is connected.
+ */
+function renderNewMenu() {
+    if (!checkPermission('users.manage')) return;
+    const superuser = getUser()?.is_superuser;
+    const connected = sources.some(s => s.enabled);
+    const missing = t(superuser ? 'users.new.connectFirst' : 'users.new.askSuperuser');
+    const item = (kind, icon, off = false) => `
+        <button type="button" class="dropdown-item ${off ? 'disabled' : ''}" ${off ? 'disabled' : ''} ${actionAttrs('usersNew', kind)}>
+            <i class="ti ${icon} me-3 fs-2"></i>
+            <span class="d-block text-wrap">
+                <span class="d-block fw-medium">${escapeHtml(t(`users.new.${kind}`))}</span>
+                <span class="d-block text-muted small">${escapeHtml(off ? missing : t(`users.new.${kind}Hint`))}</span>
+            </span>
+        </button>`;
+    setPageActions(`
+        <div class="dropdown">
+            <button type="button" class="btn btn-primary dropdown-toggle" id="btn-new" data-bs-toggle="dropdown" aria-expanded="false">
+                <i class="ti ti-plus me-2"></i>${escapeHtml(t('users.new.button'))}
+            </button>
+            <div class="dropdown-menu dropdown-menu-end" style="width: min(24rem, 92vw);">
+                ${item('panel', 'ti-layout-dashboard')}
+                ${item('local', 'ti-user')}
+                ${item('directoryPeople', 'ti-address-book', !connected)}
+                ${superuser ? `
+                <div class="dropdown-divider"></div>
+                ${item('access', 'ti-users-group', !connected)}
+                ${item('directory', 'ti-server-2')}` : ''}
+            </div>
+        </div>`);
+}
+
+/** Again after a directory is added, disabled or removed. */
+async function loadSources() {
+    try {
+        sources = await apiGet('/identity/sources');
+    } catch (error) {
+        showToast(t('common.errorPrefix') + error.message, 'error');
+        return;
+    }
+    renderNewMenu();
+    // access profiles are about groups of a directory
+    document.getElementById('tab-access')?.parentElement.classList.toggle('d-none', !sources.length);
+}
+
+const NEW = {
+    panel: ['tab-users', () => openUserModal()],
+    local: ['tab-people', newLocalPerson],
+    directoryPeople: ['tab-people', pickPeople],
+    access: ['tab-access', newAccessProfile],
+    directory: ['tab-directories', newDirectory],
+};
+
+registerActions({
+    usersNew: (kind) => {
+        const [tab, open] = NEW[kind];
+        // where the new one will be listed
+        bootstrap.Tab.getOrCreateInstance(document.getElementById(tab)).show();
+        open();
+    },
+});
+
+async function showNewPanelUser(username) {
+    await loadData();
+    bootstrap.Tab.getOrCreateInstance(document.getElementById('tab-users')).show();
+    const user = users.find(u => u.username === username);
+    if (user && checkPermission('permissions.manage')) openUserModal(user);
+}
+
 async function loadData() {
     try {
         [users, permissions] = await Promise.all([
@@ -513,7 +615,8 @@ function renderUsers() {
                             <i class="ti ti-${user.is_superuser ? 'crown' : 'user'}"></i>
                         </span>
                         <div>
-                            <div class="font-weight-medium">${escapeHtml(user.username)}${pwdBadge}</div>
+                            <div class="font-weight-medium">${escapeHtml(user.username)}${pwdBadge}
+                                ${user.is_directory ? `<span class="badge bg-purple-lt ms-1">${escapeHtml(t('identity.directoryUser'))}</span>` : ''}</div>
                             ${user.is_superuser ? '<small class="text-muted">Superuser</small>' : ''}
                         </div>
                     </div>
@@ -941,8 +1044,9 @@ function openUserModal(user = null) {
     // Your own password changes from the profile, which asks for the current
     // one: the backend refuses it here, where a stolen session could set it.
     const isSelf = !!user && user.username === currentUser?.username;
-    document.getElementById('user-password-col').classList.toggle('d-none', isSelf);
-    document.getElementById('user-password-confirm-col').classList.toggle('d-none', isSelf);
+    const noPassword = isSelf || !!user?.is_directory; // or it is the directory's
+    document.getElementById('user-password-col').classList.toggle('d-none', noPassword);
+    document.getElementById('user-password-confirm-col').classList.toggle('d-none', noPassword);
     document.getElementById('user-superuser').checked = user?.is_superuser || false;
     document.getElementById('user-active').checked = user?.is_active ?? true;
     document.getElementById('user-totp-enforced').checked = user?.totp_enforced || false;
@@ -955,7 +1059,7 @@ function openUserModal(user = null) {
     // datetime-local needs "YYYY-MM-DDTHH:mm"; API returns a naive ISO timestamp
     document.getElementById('user-password-expires-at').value =
         user?.password_expires_at ? user.password_expires_at.slice(0, 16) : '';
-    pwdPolicyContainer.classList.remove('d-none');
+    pwdPolicyContainer.classList.toggle('d-none', !!user?.is_directory);
     // "leave empty to keep" makes no sense on a form that has nothing to keep
     const expiresHint = document.getElementById('password-expires-hint');
     if (expiresHint) {

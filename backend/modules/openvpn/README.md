@@ -8,6 +8,9 @@ A comprehensive OpenVPN server management module with PKI, certificate renewal, 
 - **Full PKI Management** - CA, server certificates, client certificates, CRL
 - **Certificate Renewal** - Renew server and client certificates via UI
 - **TCP & UDP Support** - Choose protocol per instance
+- **User Logins** - User name and password besides the certificate, local or Active Directory accounts
+- **One-Time Codes** - Optional TOTP besides the password, set up from the download page
+- **Access by Directory Group** - Clients made and suspended following the groups (core access profiles)
 - **Client Management** - Create, revoke clients with QR code and config download
 - **Firewall Groups** - Group clients and apply specific firewall rules
 - **Firewall Group Priority** - Drag-and-drop ordering to define rule precedence
@@ -22,6 +25,9 @@ openvpn/
 ├── router.py       # FastAPI routes
 ├── service.py      # Business logic, .ovpn import parser
 ├── pki.py          # Certificates and keys, made and sealed by madmind
+├── auth.py         # User logins: decided here, asked by madmind
+├── access.py       # Clients that follow the core's access profiles
+├── delivery.py     # Download link of a client's profile
 ├── sync.py         # Desired instances → madmind (ovpn_apply/status/kill)
 ├── hooks/          # firewall_ir, service_ports, on_startup, post_restore, ...
 ├── migrations/     # Tables, on activation
@@ -84,6 +90,7 @@ package is installed by `setup-madmin.sh`.
 | GET | `/instances/{id}/clients/{name}/config` | Download .ovpn |
 | GET | `/instances/{id}/clients/{name}/qr` | Get QR code (magic link) |
 | POST | `/instances/{id}/clients/{name}/renew` | Renew client certificate |
+| POST | `/instances/{id}/clients/{name}/keep` | Keep a suspended client by hand |
 
 ### Groups & Rules
 

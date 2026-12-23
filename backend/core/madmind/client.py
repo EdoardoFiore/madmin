@@ -238,6 +238,7 @@ class MockMadmindClient(MadmindClient):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._started = time.monotonic()
         self.pending_until: Optional[int] = None
         self.last_commit: Optional[dict] = None
         # WireGuard: the interfaces of the last wg_apply, by name
@@ -253,6 +254,9 @@ class MockMadmindClient(MadmindClient):
         self.ipsec_up: set[str] = set()
         # OpenVPN: the instances of the last ovpn_apply, by id
         self.ovpn: dict[str, dict] = {}
+        # logins waiting (put there by tests) and the answers they got
+        self.ovpn_logins: list[dict] = []
+        self.ovpn_answers: list[dict] = []
         # DNS: the last dns_apply, named running or not
         self.dns: Optional[dict] = None
         self.dns_up = False
@@ -433,7 +437,9 @@ class MockMadmindClient(MadmindClient):
                                  "-----END OpenVPN tls-crypt-v2 client key-----")))
             return {"config": f"# Client: {p['name']}\nclient\ndev tun\nproto {p['proto']}\n"
                               f"remote {p['remote']} {p['port']}\nremote-cert-tls server\ncipher {p['cipher']}\n"
-                              f"auth {p['auth']}\ntls-version-min {p['tls_version_min']}\n{blocks}"}
+                              f"auth {p['auth']}\ntls-version-min {p['tls_version_min']}\n"
+                              f"{'auth-user-pass' + chr(10) if p.get('auth_user_pass') else ''}"
+                              f"{'static-challenge x 1' + chr(10) if p.get('static_challenge') else ''}{blocks}"}
         if method == "wg_client_config":
             p = params or {}
             c = f"[Interface]\nPrivateKey = {p['private_key']}\nAddress = {p['address']}\n"
@@ -448,7 +454,7 @@ class MockMadmindClient(MadmindClient):
         if method == "hello":
             return {"daemon": "mock", "protocol": PROTOCOL_VERSION}
         if method == "health":
-            return {"status": "ok", "uptime_s": 0, "pid": os.getpid()}
+            return {"status": "ok", "uptime_s": int(time.monotonic() - self._started), "pid": os.getpid()}
         if method == "firewall_compile":
             # No compiler in process: the counts, and a script that says so
             ruleset = params or {}
@@ -598,6 +604,14 @@ class MockMadmindClient(MadmindClient):
             return {"instances": [{"id": k, "active": bool(i.get("running")), "connected": [],
                                    "state": "CONNECTED" if i.get("client") and i.get("running") else "",
                                    "bytes_in": 0, "bytes_out": 0} for k, i in self.ovpn.items()]}
+        if method == "ovpn_auth_wait":
+            if not self.ovpn_logins:
+                await asyncio.sleep(min(float((params or {}).get("timeout_s") or 0), 1.0))
+            waiting, self.ovpn_logins = self.ovpn_logins, []
+            return {"requests": waiting}
+        if method == "ovpn_auth_decide":
+            self.ovpn_answers.append(dict(params or {}))
+            return {"delivered": True}
         if method == "ovpn_kill":
             return {"killed": False}
         if method == "dns_apply":

@@ -106,7 +106,7 @@ export async function render(container) {
                         <div id="static-config" style="display: none;">
                             <div class="row g-3 mb-3">
                                 <div class="col-12">
-                                    <label class="form-label">${t('network.ipCidr')}</label>
+                                    <label class="form-label required">${t('network.ipCidr')}</label>
                                     <input type="text" class="form-control" id="netplan-address"
                                            placeholder="192.168.1.100/24">
                                     <small class="form-hint">${t('network.ipCidrHint')}</small>

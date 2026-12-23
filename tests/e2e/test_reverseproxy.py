@@ -1,6 +1,7 @@
 """The reverse proxy's certificates and port check through madmind (2.35.0).
 certbot is replaced by a script that makes the same lineage with openssl: no
 certificate authority is asked."""
+import re
 import socket
 import ssl
 import subprocess
@@ -42,6 +43,21 @@ def token():
     return login()
 
 
+def foreign_listeners(ss):
+    """Who listens in `ss -Hltnp`, apart from nginx (the panel's or the proxy's)."""
+    return sorted(set(re.findall(r'\("([^"]+)",pid=', ss)) - {"nginx"})
+
+
+@pytest.fixture
+def port_443():
+    """Some GitHub runners come with a process of their own on 443
+    (outbound-proxy): the proxy cannot serve there. A release needs a run
+    where these tests were not skipped."""
+    others = foreign_listeners(sh("ss", "-Hltnp", "sport = :443").stdout)
+    if others:
+        pytest.skip(f"port 443 of this machine is taken by {', '.join(others)}")
+
+
 @pytest.fixture
 def certbot():
     sh("mv", CERTBOT, f"{CERTBOT}.e2e")
@@ -69,7 +85,7 @@ def _end(text):
     return end if end.tzinfo else end.replace(tzinfo=timezone.utc)
 
 
-def test_certificate(token, certbot):
+def test_certificate(port_443, token, certbot):
     """Issued, served on 443, its end read again after a renewal MADMIN did
     not ask for, refused with certbot's words, revoked and deleted."""
     hosts = []
@@ -113,7 +129,7 @@ def test_certificate(token, certbot):
             request("DELETE", f"{API}/hosts/{h}", token=token, timeout=180)
 
 
-def test_preflight(token):
+def test_preflight(port_443, token):
     """The instance's own processes are not a warning; a listen 80 of the
     panel's nginx is a conflict."""
     status, out = request("GET", f"{API}/preflight", token=token, timeout=60)

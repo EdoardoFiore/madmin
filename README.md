@@ -74,7 +74,7 @@ browser ──HTTPS :7443──> nginx ──unix socket──> madmin ──typ
 |---|---|---|---|
 | `madmin` | Python, FastAPI | user `madmin`, no capabilities | UI and API, database, users and permissions, agent of the manager |
 | `madmind` | Rust | root, systemd sandbox, no network port | The only one that changes the system. Checks every value it receives again and keeps the last applied state |
-| `madmin-prepare` | Python | root, before every start | User, directories and nginx's way to the backend |
+| `madmin-prepare` | Python | root, before every start | User, directories, nginx's way to the backend, ARP settings |
 | `madmin-firewall-boot` | shell, madmind | root, before the network | Loads the last confirmed ruleset, or one that drops all inbound and forwarded traffic |
 
 The backend asks for a desired state ("these WireGuard interfaces", "this ruleset"); `madmind` writes
@@ -130,6 +130,13 @@ Credentials are checked before anything is installed.
 | `--manager-url <url>` `[--manager-ca-sha256 <fp>]` | Asks a manager for enrollment; an operator approves it there |
 | `--manager-restore latest\|<id>` | With a token: restores a backup kept by the manager |
 | `--channel stable\|candidate` | Releases accepted from a repository. `candidate` only for test instances |
+
+An automation that goes on after the install can wait until MADMIN has been up for 5 minutes without a
+restart (update, reboot): until then `/api/health` answers `"status": "warmup"`, with HTTP 200.
+
+```bash
+until curl -sk https://<address>:7443/api/health | grep -q '"status":"healthy"'; do sleep 10; done
+```
 
 ### Coming from 1.x
 
@@ -325,7 +332,7 @@ the step still missing in `token_type`:
 | `/api/settings`, `/api/backup`, `/api/files` | Settings, backups, uploads |
 | `/api/manager`, `/api/provisioning` | Manager, managed LAN |
 | `/api/modules`, `/api/modules/<id>/...` | Module lifecycle, API of each module |
-| `/api/health` | 200, or 503 without the database; no login |
+| `/api/health` | 200, or 503 without the database; no login. `status` is `warmup` for the first 5 minutes after a start, then `healthy` |
 
 The full list is in Swagger, at `/api/docs` with `DEBUG=true`. Remember that firewall changes made
 through the API must be confirmed too: `POST /api/firewall/commit/confirm`.

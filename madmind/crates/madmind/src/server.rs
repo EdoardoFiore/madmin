@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use madmind_api::openvpn::{OvpnAuthDecideReply, OvpnAuthWaitReply};
 use madmind_api::pki::OvpnProfileReply;
 use madmind_api::secrets::{SecretInfoReply, SecretKeyReply, WgClientConfigReply};
 use madmind_api::{
@@ -161,7 +162,8 @@ async fn serve(
             }
             Some(LineRead::Line) => match std::str::from_utf8(&line) {
                 Ok(text) => {
-                    handle(text.trim_end_matches(['\r', '\n']), &mut greeted, uid, firewall, svc, started).await
+                    let text = text.trim_end_matches(['\r', '\n']);
+                    handle(text, &mut greeted, uid, firewall, svc, started, &mut reader).await
                 }
                 Err(_) => Response::err(0, ErrorCode::BadRequest, "not UTF-8"),
             },
@@ -207,13 +209,21 @@ async fn send<W: AsyncWriteExt + Unpin>(write: &mut W, response: &Response) -> R
     Ok(())
 }
 
-async fn handle(
+/// The client closed its side. A line sent meanwhile is left to be read.
+async fn closed<R: AsyncBufReadExt + Unpin>(reader: &mut R) {
+    if reader.fill_buf().await.is_ok_and(|b| !b.is_empty()) {
+        std::future::pending::<()>().await;
+    }
+}
+
+async fn handle<R: AsyncBufReadExt + Unpin>(
     text: &str,
     greeted: &mut bool,
     uid: u32,
     firewall: &Firewall,
     svc: &Services,
     started: Instant,
+    reader: &mut R,
 ) -> Response {
     // Sealed secrets opened here: the subsystems see plain values only
     let opened = match crate::vault::open_request(text) {
@@ -458,6 +468,25 @@ async fn handle(
             },
         },
         Call::OvpnStatus => Response::ok(request.id, &svc.ovpn.status().await),
+        Call::OvpnAuthWait(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => {
+                // Each login is handed out once: a backend that restarted must
+                // not leave behind a wait that takes the next one for nobody
+                tokio::select! {
+                    biased;
+                    () = closed(reader) => Response::err(request.id, ErrorCode::Failed, "the client is gone"),
+                    requests = svc.ovpn.auth.wait(Duration::from_secs(req.timeout_s.into())) => {
+                        Response::ok(request.id, &OvpnAuthWaitReply { requests })
+                    }
+                }
+            }
+        },
+        Call::OvpnAuthDecide(req) => {
+            let verdict = if req.allow { Ok(()) } else { Err(req.reason.as_str()) };
+            let delivered = svc.ovpn.auth.decide(req.id, verdict).await;
+            Response::ok(request.id, &OvpnAuthDecideReply { delivered })
+        }
         Call::DnsApply(req) => match req.check() {
             Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
             Ok(()) => match svc.dns.apply(req).await {
@@ -726,6 +755,25 @@ mod tests {
         assert_eq!(r[0]["result"]["protocol"], 1);
         assert_eq!(r[1]["id"], 2);
         assert_eq!(r[1]["result"]["status"], "ok");
+    }
+
+    /// The wait for logins ends with its client; a line sent meanwhile does not end it.
+    #[tokio::test]
+    async fn closed_only_at_the_end() {
+        let (near, far) = UnixStream::pair().unwrap_or_else(|e| panic!("{e}"));
+        let mut reader = BufReader::new(near);
+        let short = Duration::from_millis(50);
+        assert!(tokio::time::timeout(short, closed(&mut reader)).await.is_err());
+        drop(far);
+        assert!(tokio::time::timeout(Duration::from_secs(5), closed(&mut reader)).await.is_ok());
+
+        let (near, mut far) = UnixStream::pair().unwrap_or_else(|e| panic!("{e}"));
+        let mut reader = BufReader::new(near);
+        let _ = far.write_all(b"next\n").await;
+        assert!(tokio::time::timeout(short, closed(&mut reader)).await.is_err());
+        let mut line = Vec::new();
+        assert!(matches!(read_line(&mut reader, &mut line).await, Ok(Some(LineRead::Line))));
+        assert_eq!(line, b"next");
     }
 
     #[tokio::test]

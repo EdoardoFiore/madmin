@@ -186,7 +186,7 @@ fi
 
 # --- Step 5: Remove sysctl drop-in ---
 log_info "Step 5/7: Removing IP-forwarding sysctl drop-in..."
-rm -f /etc/sysctl.d/99-madmin.conf
+rm -f /etc/sysctl.d/99-madmin.conf /etc/sysctl.d/98-madmin-arp.conf
 # Reload sysctl so ip_forward reverts (unless another drop-in sets it).
 sysctl --system >/dev/null 2>&1 || true
 log_success "sysctl drop-in removed."

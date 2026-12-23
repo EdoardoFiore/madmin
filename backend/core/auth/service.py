@@ -55,6 +55,50 @@ def get_password_hash(password: str) -> str:
     return bcrypt.hashpw(bcrypt_input(password), bcrypt.gensalt()).decode()
 
 
+# hashed_password of a directory user: no password matches it
+NO_PASSWORD = "!"
+
+
+def is_directory_user(user) -> bool:
+    """Whether the user's password is checked by the directory."""
+    return getattr(user, "identity_account_id", None) is not None
+
+
+async def check_password(session: AsyncSession, user, password: str) -> bool:
+    """The user's password, wherever it is kept. The only way to verify the
+    password of an existing user: at login and to confirm an action."""
+    if not is_directory_user(user):
+        return await asyncio.to_thread(verify_password, password, user.hashed_password)
+    from core.identity import api as identity
+    # bcrypt alongside: the time taken does not tell who is in the directory
+    verdict, _ = await asyncio.gather(identity.verify_password(session, user.identity_account_id, password),
+                                      asyncio.to_thread(verify_password, password, _dummy_hash()))
+    if not verdict.ok:
+        logger.info(f"directory login of {user.username} refused: {verdict.code}")
+        if verdict.code != "credentials":
+            from core.events import service as events
+            events.user("auth.directory_refused", f"{user.username} refused by the directory: {verdict.message}",
+                        level="warning", actor=user.username, data={"reason": verdict.code})
+    return verdict.ok
+
+
+async def login_username(session: AsyncSession, typed: str) -> str:
+    """The user name behind what was typed at login: directory users may write
+    it as they do elsewhere (ACME\\mrossi, mrossi@acme.local). Unchanged when
+    it is nobody's."""
+    from sqlalchemy import func
+    from core.identity.models import IdentityAccount
+    typed = (typed or "").strip()
+    if (await session.execute(select(User.id).where(User.username == typed))).first():
+        return typed
+    name = typed.lower()
+    rows = (await session.execute(
+        select(User.username).join(IdentityAccount, IdentityAccount.id == User.identity_account_id)
+        .where((func.lower(IdentityAccount.upn) == name)
+               | (func.lower(IdentityAccount.login) == name.rsplit("\\", 1)[-1])))).scalars().all()
+    return rows[0] if len(rows) == 1 else typed
+
+
 _DUMMY_HASH: Optional[str] = None
 
 
@@ -73,6 +117,8 @@ def is_password_expired(user: User) -> bool:
 
 def password_change_required(user: User) -> bool:
     """True if the user must change password before getting a full session."""
+    if is_directory_user(user):
+        return False  # the directory has its own rules, and refuses the login
     return user.must_change_password or is_password_expired(user)
 
 
@@ -208,8 +254,10 @@ async def authenticate_user(session: AsyncSession, username: str, password: str)
     # bcrypt takes ~0.25 s of CPU: in a thread, so logins do not stall every
     # other request. An unknown username is checked against a dummy hash, or
     # the response time would tell which usernames exist.
-    hashed = user.hashed_password if user else _dummy_hash()
-    if not await asyncio.to_thread(verify_password, password, hashed) or not user:
+    if not user:
+        await asyncio.to_thread(verify_password, password, _dummy_hash())
+        return None
+    if not await check_password(session, user, password):
         return None
     if not user.is_active or user.is_manager_support:
         return None
@@ -299,6 +347,40 @@ async def create_user(session: AsyncSession, user_data: UserCreate) -> User:
     return user
 
 
+async def create_directory_user(session: AsyncSession, account, username: Optional[str] = None,
+                                totp_enforced: bool = False) -> User:
+    """
+    A panel user for a person of the directory, with no permission. Raises
+    ValueError when the name is not usable or taken (never joined to the user
+    that has it). Caller commits.
+    """
+    if not username:
+        username = re.sub(r"[^a-zA-Z0-9._-]+", "-", account.login).strip("-")[:50]
+    ok, msg = validate_username(username)
+    if not ok:
+        raise ValueError(msg)
+    if await get_user_by_username(session, username, include_manager_support=True):
+        raise ValueError(f"Esiste già un utente '{username}': indicare un altro nome")
+    user = User(username=username, email=account.email, hashed_password=NO_PASSWORD, totp_enforced=totp_enforced,
+                identity_account_id=account.id)
+    session.add(user)
+    await session.flush()
+    return user
+
+
+async def is_last_local_superuser(session: AsyncSession, user: User) -> bool:
+    """
+    Whether this is the only active superuser with a password kept here: the
+    one way in when the directory does not answer, so it cannot be given up.
+    """
+    if not user.is_superuser or not user.is_active or is_directory_user(user):
+        return False
+    others = await session.execute(select(User.id).where(
+        User.id != user.id, User.is_superuser == True, User.is_active == True,  # noqa: E712
+        User.is_manager_support == False, User.identity_account_id.is_(None)).limit(1))  # noqa: E712
+    return others.first() is None
+
+
 async def update_user(session: AsyncSession, user_id: uuid.UUID, user_data: UserUpdate) -> User:
     """
     Update an existing user.
@@ -309,6 +391,13 @@ async def update_user(session: AsyncSession, user_id: uuid.UUID, user_data: User
     user = await get_user_by_id(session, user_id)
     if not user:
         raise ValueError("User not found")
+
+    if is_directory_user(user) and (user_data.password is not None or user_data.must_change_password
+                                    or user_data.password_expires_at is not None):
+        raise ValueError("La password di questo utente si cambia nella directory")
+    if ((user_data.is_active is False or user_data.is_superuser is False)
+            and await is_last_local_superuser(session, user)):
+        raise ValueError("È l'ultimo superuser locale attivo: senza, non si entra se la directory non risponde")
 
     if user_data.password is not None:
         ok, msg = validate_password_strength(user_data.password)
@@ -429,7 +518,8 @@ async def apply_password_expiry_policy(session: AsyncSession, max_age_days: int)
     now = utcnow()
     delta = timedelta(days=max_age_days)
 
-    result = await session.execute(select(User).where(User.password_expires_at == None))
+    result = await session.execute(select(User).where(
+        User.password_expires_at == None, User.identity_account_id.is_(None)))  # noqa: E711
     users_to_update = result.scalars().all()
 
     for user in users_to_update:

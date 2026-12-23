@@ -201,7 +201,7 @@ export function renderDnsTestTab() {
             <p class="text-muted">${t('dns.testQueryDesc')}</p>
             <div class="row align-items-end">
                 <div class="col-md-5 mb-3">
-                    <label class="form-label">${t('dns.domain')}</label>
+                    <label class="form-label required">${t('dns.domain')}</label>
                     <input type="text" class="form-control" id="test-domain" placeholder="es. www.lab.local">
                 </div>
                 <div class="col-md-3 mb-3">
