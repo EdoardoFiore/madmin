@@ -1,17 +1,17 @@
 # Identity: Active Directory
 
-> **State (2.57.0)**: OpenVPN and the panel work with Active Directory. What is different from the design below:
+> **State (2.58.0)**: OpenVPN and the panel work with Active Directory. What is different from the design below:
 >
-> - **People are picked one by one by searching the directory** (by name or by group), not admitted by group.
->   Access profiles, and with them permissions and firewall groups that follow the directory's groups, are
->   **not built yet**.
-> - Panel permissions are given by hand in the user editor, after giving panel access to a person.
+> - People are picked one by one by searching the directory, or follow its groups with an **access profile**
+>   (2.58.0). Profiles give OpenVPN servers and their firewall groups, **not panel permissions**: those are
+>   given by hand in the user editor, after giving panel access to a person.
+> - Who leaves a group has the client suspended, not revoked: coming back needs no new profile file.
 > - Local VPN accounts are verified by the backend too, so they do not work while it is stopped.
-> - The hook is `identity_hook` in the manifest; there is no `resources` hook, which only the profiles need.
+> - The hooks are `identity_hook` (sessions to close) and `identity_access_hook` (what profiles give).
 > - The library is `ldap3`.
 > - A password reset in the directory does not end an open VPN session; disabling the account does.
 >
-> Still to do: access profiles, reverse proxy (block 5), self-service page (block 6),
+> Still to do: panel permissions by group, reverse proxy (block 5), self-service page (block 6),
 > [a domain controller at a remote site](#later-a-domain-controller-at-a-remote-site), and the manual test on a
 > real Windows domain: CI uses Samba AD.
 

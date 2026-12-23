@@ -7,6 +7,8 @@ disabled, expired or gone has its sessions closed: the panel's here, the
 modules' through their `identity_hook`, retried until every module did. A
 directory that does not answer is not a "no": open sessions stay for
 GRACE, new logins are refused meanwhile.
+
+The same check reads the groups of the access profiles (access.py).
 """
 import asyncio
 import logging
@@ -24,7 +26,7 @@ from core.timeutil import utcnow
 
 from . import ldap_client
 from .ldap_client import Config, DirectoryError, Person
-from .models import AccountRead, IdentityAccount, IdentityProvider
+from .models import AccessMember, AccessProfile, AccountRead, IdentityAccount, IdentityProvider
 
 logger = logging.getLogger(__name__)
 
@@ -117,13 +119,22 @@ async def read_accounts(session: AsyncSession, accounts: Iterable[IdentityAccoun
         rows = await session.execute(select(User.identity_account_id, User.username).where(
             User.identity_account_id.in_([a.id for a in accounts])))
         users = dict(rows.all())
+    profiles: dict = {}
+    if accounts:
+        rows = await session.execute(
+            select(AccessMember.account_id, AccessProfile.name).join(
+                AccessProfile, AccessProfile.id == AccessMember.profile_id)
+            .where(AccessMember.account_id.in_([a.id for a in accounts])).order_by(AccessProfile.name))
+        for account_id, name in rows.all():
+            profiles.setdefault(account_id, []).append(name)
     out = []
     for a in accounts:
         p = providers.get(a.provider_id)
         out.append(AccountRead(
             id=a.id, provider_id=a.provider_id, provider=p.name if p else None, login=a.login, upn=a.upn,
             display_name=a.display_name or a.login, email=a.email, enabled=a.enabled, state=state_of(a, p),
-            last_login=a.last_login, last_check=a.last_check, panel_user=users.get(a.id)))
+            last_login=a.last_login, last_check=a.last_check, panel_user=users.get(a.id),
+            profiles=profiles.get(a.id, [])))
     return out
 
 
@@ -229,12 +240,14 @@ async def lapse(session: AsyncSession, provider: IdentityProvider) -> None:
 
 async def run_checks() -> None:
     """The background loop."""
+    from . import access
     from core.database import async_session_maker
     due: dict = {}
     while True:
         try:
             async with async_session_maker() as session:
                 await close_pending(session)
+                await access.retry(session)
                 ids = (await session.execute(
                     select(IdentityProvider.id).where(IdentityProvider.enabled == True))).scalars().all()  # noqa: E712
             for pid in ids:
@@ -247,6 +260,7 @@ async def run_checks() -> None:
                         continue
                     try:
                         await check(session, provider)
+                        await access.sync(session, provider)
                     except DirectoryError:
                         await lapse(session, provider)
         except asyncio.CancelledError:

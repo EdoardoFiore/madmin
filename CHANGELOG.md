@@ -8,6 +8,28 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.58.0] - 2026-12-23
+
+VPN access that follows the groups of Active Directory.
+
+### Added
+
+- **Users → Access profiles** (superusers): the members of some directory groups, nested ones included, get the
+  OpenVPN servers chosen, each with an optional firewall group. The number of people is shown before
+  saving. Groups are read again every 5 minutes.
+- **OpenVPN 1.15.0**: who joins a group gets a client, and the download link by email if wanted. Who leaves is
+  disconnected and the client is suspended, not deleted: back in the group, the same profile file works.
+  A suspended client can be kept by hand.
+- Profiles and their members are in the configuration backup.
+- Modules: `identity_access_hook` in the manifest, for what a module lets profiles give.
+
+### Changed
+
+- A server given by a profile, or with suspended clients, cannot go back to the certificate alone.
+- An account that is in a profile cannot be deleted: it would come back at the next check. It can be blocked.
+
+Profiles do not give permissions on the panel.
+
 ## [2.57.1] - 2026-12-23
 
 Fixes from the tests on two real machines, with a Samba domain controller.

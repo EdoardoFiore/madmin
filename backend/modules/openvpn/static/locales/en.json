@@ -199,7 +199,6 @@
   "selectClientFirst": "Select a client",
   "interfaceLabel": "Interface",
   "manage": "Manage",
-  "loading": "Loading...",
   "loadError": "Unable to load data",
   "wActiveInstances": "Active instances",
   "wConfiguredClients": "Configured clients",
@@ -283,5 +282,18 @@
   "fromDirectory": "Search the directory",
   "fromDirectoryTitle": "Create clients from the directory",
   "fromDirectoryDone": "Clients created: {n}",
-  "fromDirectorySkipped": "Already had a client: {names}"
+  "fromDirectorySkipped": "Already had a client: {names}",
+  "access": {
+    "title": "OpenVPN server",
+    "notify": "Email the link to the VPN profile",
+    "notifyHint": "Once, to whoever gets a new client. Needs SMTP and the public URL in the settings; the link lasts 72 hours.",
+    "needsPassword": "The server must require user name and password first.",
+    "managed": "From group",
+    "managedHint": "Follows an access profile: who leaves the directory group loses access.",
+    "suspended": "Suspended",
+    "suspendedHint": "This person is no longer in a group this server is given to: they cannot connect. Back in the group, it works again by itself.",
+    "keep": "Keep by hand",
+    "keepConfirm": "{name} will be able to connect again and will no longer follow the directory groups. Continue?",
+    "kept": "Client kept by hand"
+  }
 }

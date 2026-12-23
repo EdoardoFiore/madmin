@@ -76,7 +76,7 @@ async def init_db() -> None:
         from core.traffic.models import TrafficRecord, TrafficSettings, TrafficCursor
         from core.provisioning.models import ManagedLanSettings
         from core.versions.models import ConfigVersion
-        from core.identity.models import IdentityProvider, IdentityAccount
+        from core.identity.models import IdentityProvider, IdentityAccount, AccessProfile, AccessMember
         
         await conn.run_sync(SQLModel.metadata.create_all)
         logger.info("Database tables created successfully")

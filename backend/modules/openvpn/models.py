@@ -131,6 +131,10 @@ class OvpnClient(SQLModel, table=True):
 
     # Whose client this is (core.identity account; no foreign key: core table)
     account_id: Optional[uuid.UUID] = Field(default=None, index=True)
+    # Follows the core's access profiles (access.py); suspended = the person is
+    # no longer given this server
+    managed: bool = Field(default=False)
+    suspended: bool = Field(default=False)
 
     # Status
     revoked: bool = Field(default=False)
@@ -175,6 +179,7 @@ class OvpnGroupMember(SQLModel, table=True):
     
     group_id: str = Field(foreign_key="ovpn_group.id", primary_key=True)
     client_id: uuid.UUID = Field(foreign_key="ovpn_client.id", primary_key=True)
+    managed: bool = Field(default=False)  # from an access profile, not by hand
     
     group: "OvpnGroup" = Relationship(back_populates="client_links")
     client: "OvpnClient" = Relationship(back_populates="group_links")
@@ -320,6 +325,8 @@ class OvpnClientRead(SQLModel):
     last_connection: Optional[datetime]
     remote_lans: List[str] = []
     account: Optional[AccountRead] = None
+    managed: bool = False
+    suspended: bool = False
     # Live status fields (from management interface)
     is_connected: Optional[bool] = None
     bytes_received: Optional[int] = None
@@ -376,6 +383,7 @@ class OvpnGroupMemberRead(SQLModel):
     client_id: uuid.UUID
     client_name: str
     client_ip: str
+    managed: bool = False
 
 
 # --- Rule Schemas ---

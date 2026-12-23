@@ -316,7 +316,8 @@ function renderMembers(members) {
             ${members.map(m => `
                 <span class="badge bg-primary-lt d-inline-flex align-items-center gap-2">
                     ${escapeHtml(m.client_name)} <small class="opacity-75">(${escapeHtml(m.client_ip)})</small>
-                    ${canManageGroups ? `
+                    ${m.managed ? `<i class="ti ti-users-group" title="${escapeHtml(t('openvpn.access.managedHint'))}"></i>` : ''}
+                    ${canManageGroups && !m.managed ? `
                     <button class="btn btn-ghost-danger btn-sm p-0" ${actionAttrs('removeMember', m.client_id)}>
                         <i class="ti ti-x"></i>
                     </button>` : ''}

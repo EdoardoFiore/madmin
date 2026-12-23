@@ -7,9 +7,14 @@ What modules (and the panel login) may ask about people.
     sources, search_users, search_groups, import_accounts, list_accounts
                       the directory picker, behind the module's own permission
 
+    granted, users_of, forget, give_soon
+                      access profiles: whether one gives this, which ones do,
+                      something was deleted, tell the module again
+
 A module reacts to accounts that stop being valid with `identity_hook` in its
 manifest: `async def run(session, account_ids)` closes their sessions and
-raises when it could not.
+raises when it could not. What profiles give it follows with
+`identity_access_hook` (access.py).
 """
 import asyncio
 import logging
@@ -24,13 +29,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.timeutil import utcnow
 
 from . import service
+from .access import Grant, forget, give_soon, granted, users_of
 from .ldap_client import DirectoryError, Refused
 from .models import AccountRead, IdentityAccount, IdentityProvider, ImportRequest, SourceRead
 
 logger = logging.getLogger(__name__)
 
 __all__ = ["IdentityAccount", "Verdict", "MESSAGES", "matches", "verify_password", "still_valid", "sources",
-           "search_users", "search_groups", "import_accounts", "list_accounts"]
+           "search_users", "search_groups", "import_accounts", "list_accounts", "Grant",
+           "granted", "users_of", "forget", "give_soon"]
 
 # Told to who is signing in (English, plain ASCII: VPN clients show it as it is)
 MESSAGES = {

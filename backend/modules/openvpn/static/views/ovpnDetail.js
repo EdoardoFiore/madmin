@@ -114,6 +114,8 @@ function renderClientRows(clients, canClients) {
             <td>
                 <strong>${escapeHtml(c.name)}</strong>
                 ${c.revoked ? `<span class="badge bg-danger-lt ms-1">${t('openvpn.revoked')}</span>` : ''}
+                ${c.suspended ? `<span class="badge bg-orange-lt ms-1" title="${escapeHtml(t('openvpn.access.suspendedHint'))}">${t('openvpn.access.suspended')}</span>`
+                    : c.managed ? `<span class="badge bg-azure-lt ms-1" title="${escapeHtml(t('openvpn.access.managedHint'))}">${t('openvpn.access.managed')}</span>` : ''}
                 ${renderClientAccount(c)}
             </td>
             <td><code>${escapeHtml(c.allocated_ip)}</code></td>
@@ -133,6 +135,10 @@ function renderClientRows(clients, canClients) {
             </td>
             <td>
                 <div class="btn-group">
+                    ${c.suspended && !c.revoked && canClients ? `
+                    <button class="btn btn-sm btn-outline-success" ${actionAttrs('ovpnKeepClient', c.name)} title="${t('openvpn.access.keep')}">
+                        <i class="ti ti-user-check"></i>
+                    </button>` : ''}
                     ${!c.revoked && canClients ? `
                     <button class="btn btn-sm btn-outline-primary" ${actionAttrs('downloadConfig', c.name)} title="${t('openvpn.downloadConfig')}">
                         <i class="ti ti-download"></i>
@@ -1298,6 +1304,17 @@ function setClientAccount(name) {
     fillAccounts(el.querySelector('#client-account'), client.account?.id);
 }
 
+async function keepClient(name) {
+    if (!await confirmDialog(t('openvpn.access.keep'), t('openvpn.access.keepConfirm', { name }), t('common.confirm'))) return;
+    try {
+        await apiPost(`${MODULE_API}/instances/${currentInstanceId}/clients/${encodeURIComponent(name)}/keep`);
+        showToast(t('openvpn.access.kept'), 'success');
+    } catch (err) {
+        showToast(err.message, 'error');
+    }
+    await refreshClients();
+}
+
 async function clientsFromDirectory(rerender) {
     let groups = [];
     try {
@@ -1401,6 +1418,7 @@ registerActions({
     deleteInstance: (...a) => window.deleteInstance(...a),
     downloadConfig: (...a) => window.downloadConfig(...a),
     ovpnClientAccount: setClientAccount,
+    ovpnKeepClient: keepClient,
     openSendEmailModal: (...a) => window.openSendEmailModal(...a),
     renewClientCert: (...a) => window.renewClientCert(...a),
     renewServerCert: (...a) => window.renewServerCert(...a),

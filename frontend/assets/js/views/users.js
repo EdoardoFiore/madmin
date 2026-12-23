@@ -10,6 +10,7 @@ import {
 import { setPageActions, checkPermission, getUser } from '../app.js';
 import { t } from '../i18n.js';
 import { renderPeople, renderDirectories } from './users-identity.js';
+import { renderAccessProfiles } from './users-access.js';
 
 let users = [];
 let permissions = [];
@@ -107,6 +108,10 @@ export async function render(container) {
             </li>
             ${getUser()?.is_superuser ? `
             <li class="nav-item" role="presentation">
+                <button type="button" class="nav-link" data-bs-toggle="tab" data-bs-target="#pane-access" id="tab-access">
+                    <i class="ti ti-users-group me-1"></i>${t('identity.access.title')}</button>
+            </li>
+            <li class="nav-item" role="presentation">
                 <button type="button" class="nav-link" data-bs-toggle="tab" data-bs-target="#pane-directories" id="tab-directories">
                     <i class="ti ti-server-2 me-1"></i>${t('identity.directories')}</button>
             </li>` : ''}
@@ -114,6 +119,7 @@ export async function render(container) {
 
         <div class="tab-content">
         <div class="tab-pane" id="pane-people" role="tabpanel"></div>
+        <div class="tab-pane" id="pane-access" role="tabpanel"></div>
         <div class="tab-pane" id="pane-directories" role="tabpanel"></div>
         <!-- Users Table Card -->
         <div class="tab-pane active show" id="pane-users" role="tabpanel">
@@ -425,6 +431,8 @@ function setupEventListeners() {
     // Read again each time they are opened: the checks change them meanwhile
     document.getElementById('tab-people')?.addEventListener('shown.bs.tab',
         () => renderPeople(document.getElementById('pane-people'), showNewPanelUser));
+    document.getElementById('tab-access')?.addEventListener('shown.bs.tab',
+        () => renderAccessProfiles(document.getElementById('pane-access')));
     document.getElementById('tab-directories')?.addEventListener('shown.bs.tab',
         () => renderDirectories(document.getElementById('pane-directories')));
 

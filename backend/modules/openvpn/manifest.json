@@ -1,7 +1,7 @@
 {
     "id": "openvpn",
     "name": "OpenVPN Manager",
-    "version": "1.14.0",
+    "version": "1.15.0",
     "description": "OpenVPN server and client management with PKI, certificate generation, and multi-instance support",
     "author": "MADMIN Team",
     "openapi_tag_description": "OpenVPN server — multi-instance management, PKI and certificates made by madmind, client profiles and groups.",
@@ -70,6 +70,7 @@
     ],
     "firewall_ir_hook": "hooks/firewall_ir.py",
     "identity_hook": "hooks/identity_changed.py",
+    "identity_access_hook": "hooks/identity_access.py",
     "config_export": {
         "tables": [
             "ovpn_instance",

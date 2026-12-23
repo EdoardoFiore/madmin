@@ -373,6 +373,13 @@ the core calls it again until it succeeds. OpenVPN logins reach madmind on the s
 backend takes them with a long call (`ovpn_auth_wait`) and answers with `ovpn_auth_decide`, because madmind has
 no network and cannot ask a directory. No answer = refused.
 
+**Access profiles (2.58.0, `core/identity/access.py`)**: directory groups → what their members get in the modules.
+The core reads the members at every check and never knows what it is giving. A module that can be given has
+`identity_access_hook` in its manifest, a script with `async def resources(session)` (what the editor offers, texts
+as keys of the module's translations) and `async def sync(session, grants)`. `sync` receives everything every time, makes
+its rows match and returns `{resource: error}`; if it raises it is called again. A module that deletes a resource
+calls `identity.forget`, so that a new one with the same id is not given to the old people.
+
 **NAT of VPN servers (2.32.0, WireGuard and OpenVPN, `core/firewall/ir_vpn.py`)**: client traffic to
 internal networks (RFC 1918 and 100.64.0.0/10 among the instance's routes or a client's AllowedIPs)
 leaves with the VPN client's address; MASQUERADE applies only towards the WAN. `nat_lan` (per

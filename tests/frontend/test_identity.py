@@ -31,6 +31,17 @@ def test_local_person(app, errors, api_token):
     assert not errors, errors
 
 
+def test_access_profiles_empty(app, errors):
+    """No directory: the list is there, a new profile says what is missing."""
+    app.goto(BASE + "/#users")
+    app.click("#tab-access")
+    app.wait_for_selector("#access-body .empty-state")
+    app.click("[data-action=accessNew]")
+    app.wait_for_selector(".toast")
+    assert app.locator("#access-modal").count() == 0
+    assert not errors, errors
+
+
 def test_directory_form(app, errors):
     app.goto(BASE + "/#users")
     app.click("#tab-directories")

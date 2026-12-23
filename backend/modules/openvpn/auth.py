@@ -6,6 +6,7 @@ and takes the answer back (`ovpn_auth_decide`). A client gets in when
 
 - its certificate is one of the server's clients, not revoked,
 - the client belongs to an account and the name typed is that account's,
+- it is not suspended (the person left the directory's group, access.py),
 - the password is right (core.identity: local or directory).
 
 The certificate comes first, so without one nobody can try passwords. After
@@ -43,13 +44,15 @@ _loop_started = False
 async def decide(session, req: dict) -> tuple[bool, str, str]:
     """(allowed, reason for the client, reason for the log)."""
     row = (await session.execute(
-        select(OvpnClient.account_id).join(OvpnInstance, OvpnInstance.id == OvpnClient.instance_id)
+        select(OvpnClient.account_id, OvpnClient.suspended).join(OvpnInstance, OvpnInstance.id == OvpnClient.instance_id)
         .where(OvpnClient.instance_id == req["instance"], OvpnClient.name == req["common_name"],
                OvpnClient.revoked == False, OvpnInstance.auth_mode == "cert_password"))).first()  # noqa: E712
     if row is None:
         return False, "unknown client", "unknown client"
     if row[0] is None:
         return False, "no account for this client: ask the administrator", "client without account"
+    if row[1]:
+        return False, "access to this VPN removed: ask the administrator", "suspended"
     account = await session.get(identity.IdentityAccount, row[0])
     if account is None:
         return False, "account disabled", "account removed"

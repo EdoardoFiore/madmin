@@ -1132,7 +1132,16 @@
                 "openvpn.login": "{instance}: {actor} signed in with client {client}",
                 "openvpn.login_refused": "{instance}: login of {actor} refused ({reason})",
                 "openvpn.auth_mode": "{instance}: sign-in mode changed ({mode})",
-                "openvpn.client_account": "{instance}: account of client {object} changed"
+                "openvpn.client_account": "{instance}: account of client {object} changed",
+                "identity.profile_created": "Access profile {object} created: {groups} → {grants}",
+                "identity.profile_updated": "Access profile {object} changed: {groups} → {grants}",
+                "identity.profile_deleted": "Access profile {object} deleted",
+                "identity.access_given": "Profile {object}: access given to {count} people ({accounts})",
+                "identity.access_removed": "Profile {object}: access removed from {count} people ({accounts})",
+                "openvpn.clients_created": "{instance}: clients created by the access profiles ({clients})",
+                "openvpn.clients_suspended": "{instance}: clients suspended ({clients})",
+                "openvpn.client_kept": "{instance}: client {object} kept by hand",
+                "openvpn.links_not_sent": "VPN profile link not sent to {count} clients ({clients})"
             }
         },
         "blocked": {
@@ -1797,6 +1806,31 @@
             "selectAll": "Select all",
             "known": "Already added",
             "truncated": "Partial list: refine the search."
+        },
+        "access": {
+            "title": "Access profiles",
+            "hint": "Who is in the directory group gets access automatically; who leaves loses it. Checked every 5 minutes.",
+            "new": "New profile",
+            "groups": "Directory groups",
+            "gives": "Gives access to",
+            "none": "No access profiles",
+            "noneHint": "Link a directory group to what its members may use.",
+            "syncing": "Updating…",
+            "synced": "Up to date",
+            "problem": "Problem",
+            "waiting": "Waiting",
+            "gone": "No longer available",
+            "nothing": "No access",
+            "nothingToGive": "No active module has anything to give: for example, create an OpenVPN server with user name and password.",
+            "noRole": "None",
+            "needGroup": "choose at least one group",
+            "needGrant": "choose at least one access",
+            "explain": "Once saved, the members of the groups (nested ones too) get access within moments. Who leaves the group or the profile is suspended and disconnected: if they come back, everything works as before.",
+            "previewCount": "People in the groups: {n}",
+            "previewInactive": "Disabled or expired in the directory, left out: {n}",
+            "previewNoEmail": "Without an email in the directory: {n}",
+            "tooMany": "Too many people: at most 2000 per profile.",
+            "deleteConfirm": "Delete the profile {name}? Its {n} people lose at once the access it gave."
         }
     }
 }

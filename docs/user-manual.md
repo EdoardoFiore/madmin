@@ -148,7 +148,7 @@ directory does not answer.
 no access to the panel. It needs `users.view`, and `users.manage` to change it.
 
 - **Add from directory**: search by name, user name or email, or open **Groups** and pick from the members of
-  one. The group is only a way to find people: who joins it later is not added by itself.
+  one. Here the group is only a way to find people: to follow a group, use an [access profile](#access-profiles).
 - **New local account**: a name and a password kept on this machine, for people who are not in the directory.
 - **Give panel access** (people of a directory only): creates a panel user who signs in with the domain
   password, as `name`, `DOMAIN\name` or `name@domain`. It has no permission until you assign some; the user
@@ -166,6 +166,32 @@ the panel cannot lock a person out of the domain. Meanwhile they see "too many a
 
 > A password changed in the directory does not close a VPN session already open. To cut someone off, disable
 > the account in the directory or **Block** it here.
+
+---
+
+### Access profiles
+
+**Users → Access profiles**, for superusers only, gives VPN access to the members of directory groups. A
+profile names one or more groups of a directory, nested ones included, and the OpenVPN servers their
+members can use, with an optional firewall group for each server.
+
+1. Press **New profile**, search the groups and pick them. The number of people they contain is shown before
+   saving.
+2. Choose the servers. Only servers that require user name and password can be given.
+3. Turn on **Email the link to the VPN profile** if each new client should receive its download link. It needs
+   the mail server and the public URL in the settings; the link lasts 72 hours.
+
+The groups are read again every 5 minutes, or at once with **Check now** on the directory:
+
+- Who joins a group gets a client. Who has one already, even revoked, gets no other.
+- Who leaves the group is disconnected and the client is **Suspended**, not deleted. Back in the group, the same
+  profile file works again.
+- From then on all the clients of those people on that server follow the group, the ones made by hand too. To let a
+  suspended client connect anyway, press **Keep by hand** on its row.
+- If the directory does not answer, nothing changes. If a group no longer exists, it counts as empty.
+
+Deleting a profile takes away the access it gave. A profile holds at most 2000 people. It does not give panel
+permissions: those are assigned in the user editor.
 
 ---
 
@@ -643,6 +669,7 @@ also asks for the password of the account it belongs to, local or from
 - Turning the option on or off restarts the server and drops the open sessions.
 - Only the account the client belongs to can use it; one person can have several clients.
 - After the first login the session renews itself without asking for the password again.
+- To give the server to whole groups of the directory, use [access profiles](#access-profiles).
 - Site-to-site routers cannot type a password: keep them on an instance with the certificate alone.
 - While the MADMIN service is stopped, new logins are refused and open sessions stay.
 - When an account is blocked or disabled its traffic stops at once; the client on the person's computer may show

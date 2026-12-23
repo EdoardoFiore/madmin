@@ -30,6 +30,8 @@ RECEIVE_TIMEOUT = 8
 # (search result code) sizeLimitExceeded: the entries that came are good
 SIZE_LIMIT = 4
 NEVER = 0x7FFFFFFFFFFFFFFF
+PAGE = 500  # a controller gives at most 1000 entries per answer
+PAGED_RESULTS = "1.2.840.113556.1.4.319"
 IN_CHAIN = "1.2.840.113556.1.4.1941"  # members of nested groups too
 USERS = "(objectCategory=person)(objectClass=user)"
 USER_ATTRS = ["objectGUID", "sAMAccountName", "userPrincipalName", "displayName", "mail",
@@ -381,17 +383,47 @@ class Directory:
         """People by name, or the members of a group (nested ones too)."""
         member = ""
         if group:
-            entries, _ = self._search(self.base, f"(&(objectCategory=group){guid_filter(group)})", GROUP_ATTRS)
-            if not entries:
+            member = self._member_filter(group)
+            if member is None:
                 raise DirectoryError("search", "gruppo non trovato")
-            member = f"(memberOf:{IN_CHAIN}:={escape_filter_chars(entries[0]['dn'])})"
-            sid = _one(entries[0].get("raw_attributes") or {}, "objectSid")
-            if sid and len(sid) >= 12:
-                # the primary group (usually Domain Users) is not in memberOf
-                member = f"(|{member}(primaryGroupID={int.from_bytes(sid[-4:], 'little')}))"
         entries, truncated = self._search(self.base, f"(&{USERS}{member}{text_filter(text)})", USER_ATTRS, limit=limit)
         people = [p for p in map(person, entries) if p]
         return sorted(people, key=lambda p: (p.display_name.casefold(), p.login)), truncated
+
+    def _member_filter(self, group: str) -> Optional[str]:
+        """Who is in a group, nested ones too. None = no such group."""
+        entries, _ = self._search(self.base, f"(&(objectCategory=group){guid_filter(group)})", GROUP_ATTRS)
+        if not entries:
+            return None
+        member = f"(memberOf:{IN_CHAIN}:={escape_filter_chars(entries[0]['dn'])})"
+        sid = _one(entries[0].get("raw_attributes") or {}, "objectSid")
+        if sid and len(sid) >= 12:
+            # the primary group (usually Domain Users) is not in memberOf
+            member = f"(|{member}(primaryGroupID={int.from_bytes(sid[-4:], 'little')}))"
+        return member
+
+    def members(self, group: str, limit: int) -> Optional[dict]:
+        """{subject: Person}, everybody in a group: None = no such group. Raises
+        rather than giving a partial answer. Stops above `limit` people."""
+        member = self._member_filter(group)
+        if member is None:
+            return None
+        found, cookie = {}, None
+        while True:
+            try:
+                self._conn.search(self.base, f"(&{USERS}{member})", search_scope=SUBTREE, attributes=USER_ATTRS,
+                                  paged_size=PAGE, paged_cookie=cookie, time_limit=RECEIVE_TIMEOUT - 1)
+            except (LDAPException, OSError) as e:
+                raise DirectoryError("search", f"{self.host}: {_reason(e)}") from e
+            result = self._conn.result or {}
+            if result.get("result") != 0:
+                raise DirectoryError("search", f"{self.host}: ricerca: {result.get('description')}")
+            entries = [e for e in self._conn.response or [] if e.get("type") == "searchResEntry"]
+            found.update((p.subject, p) for p in map(person, entries) if p)
+            control = (result.get("controls") or {}).get(PAGED_RESULTS) or {}
+            cookie = (control.get("value") or {}).get("cookie")
+            if not cookie or len(found) > limit:
+                return found
 
     def groups(self, text: str = "", limit: int = 50) -> tuple:
         t = escape_filter_chars(text.strip())

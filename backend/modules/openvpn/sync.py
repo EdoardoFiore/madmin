@@ -415,15 +415,17 @@ async def kill(instance_id: str, common_name: str) -> bool:
     return bool(r.get("killed"))
 
 
-async def disconnect(clients: list[tuple[str, str]]) -> None:
+async def disconnect(clients: list[tuple[str, str]], connected_only: bool = False) -> None:
     """Close the sessions of these (instance, client). Unlike `kill`, raises
-    when madmind did not answer: the caller must know they are closed."""
+    when madmind did not answer: the caller must know they are closed.
+    `connected_only`: only the ones the status shows, for a list checked often."""
     if not clients:
         return
     live = await get_client().call("ovpn_status", timeout=30)
-    active = {i.get("id") for i in live.get("instances", []) if i.get("active")}
+    active = {i.get("id"): {c.get("common_name") for c in i.get("connected", [])}
+              for i in live.get("instances", []) if i.get("active")}
     for instance_id, common_name in clients:
-        if instance_id in active:
+        if instance_id in active and (not connected_only or common_name in active[instance_id]):
             await get_client().call("ovpn_kill", {"id": instance_id, "common_name": common_name}, timeout=20)
 
 

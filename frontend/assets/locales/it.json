@@ -1132,7 +1132,16 @@
                 "openvpn.login": "{instance}: {actor} ha eseguito l'accesso con il client {client}",
                 "openvpn.login_refused": "{instance}: accesso di {actor} rifiutato ({reason})",
                 "openvpn.auth_mode": "{instance}: modalità di accesso cambiata ({mode})",
-                "openvpn.client_account": "{instance}: account del client {object} cambiato"
+                "openvpn.client_account": "{instance}: account del client {object} cambiato",
+                "identity.profile_created": "Profilo di accesso {object} creato: {groups} → {grants}",
+                "identity.profile_updated": "Profilo di accesso {object} modificato: {groups} → {grants}",
+                "identity.profile_deleted": "Profilo di accesso {object} eliminato",
+                "identity.access_given": "Profilo {object}: accesso dato a {count} persone ({accounts})",
+                "identity.access_removed": "Profilo {object}: accesso tolto a {count} persone ({accounts})",
+                "openvpn.clients_created": "{instance}: client creati dai profili di accesso ({clients})",
+                "openvpn.clients_suspended": "{instance}: client sospesi ({clients})",
+                "openvpn.client_kept": "{instance}: client {object} mantenuto a mano",
+                "openvpn.links_not_sent": "Link del profilo VPN non inviato a {count} client ({clients})"
             }
         },
         "blocked": {
@@ -1797,6 +1806,31 @@
             "selectAll": "Seleziona tutti",
             "known": "Già presente",
             "truncated": "Elenco parziale: affina la ricerca."
+        },
+        "access": {
+            "title": "Profili di accesso",
+            "hint": "Chi è nel gruppo della directory riceve l'accesso da solo; chi esce lo perde. Controllo ogni 5 minuti.",
+            "new": "Nuovo profilo",
+            "groups": "Gruppi della directory",
+            "gives": "Dà accesso a",
+            "none": "Nessun profilo di accesso",
+            "noneHint": "Collega un gruppo della directory a quello che i suoi membri possono usare.",
+            "syncing": "Aggiornamento…",
+            "synced": "Aggiornato",
+            "problem": "Problema",
+            "waiting": "In attesa",
+            "gone": "Non più disponibile",
+            "nothing": "Nessun accesso",
+            "nothingToGive": "Nessun modulo attivo ha accessi da dare: ad esempio, crea un server OpenVPN con nome utente e password.",
+            "noRole": "Nessuno",
+            "needGroup": "scegli almeno un gruppo",
+            "needGrant": "scegli almeno un accesso",
+            "explain": "Salvando, i membri dei gruppi (anche annidati) ricevono l'accesso in pochi istanti. Chi esce dal gruppo o dal profilo viene sospeso e disconnesso: se rientra, tutto torna come prima.",
+            "previewCount": "Persone nei gruppi: {n}",
+            "previewInactive": "Disabilitate o scadute nella directory, escluse: {n}",
+            "previewNoEmail": "Senza email nella directory: {n}",
+            "tooMany": "Troppe persone: al massimo 2000 per profilo.",
+            "deleteConfirm": "Eliminare il profilo {name}? Le sue {n} persone perdono subito gli accessi che dava."
         }
     }
 }

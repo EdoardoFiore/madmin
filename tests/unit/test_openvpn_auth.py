@@ -16,7 +16,7 @@ ACCOUNT = IdentityAccount(subject="s", login="mrossi", provider_id=uuid.uuid4())
 
 
 class Session:
-    """One client row: (account_id,) or None."""
+    """One client row: (account_id, suspended) or None."""
 
     def __init__(self, row):
         self.row = row
@@ -55,7 +55,7 @@ def verdicts(monkeypatch):
     return v
 
 
-def decide(row=(ACCOUNT.id,), **kw):
+def decide(row=(ACCOUNT.id, False), **kw):
     return asyncio.run(auth.decide(Session(row), req(**kw)))
 
 
@@ -71,8 +71,10 @@ def test_password(verdicts):
 def test_the_certificate_comes_first(verdicts):
     """No password is tried for a client that is not this account's."""
     assert decide(row=None)[0] is False
-    assert decide(row=(None,))[0] is False
-    assert decide(row=(uuid.uuid4(),))[0] is False
+    assert decide(row=(None, False))[0] is False
+    assert decide(row=(uuid.uuid4(), False))[0] is False
+    for state in ("password", "token"):  # left the directory's group
+        assert decide(row=(ACCOUNT.id, True), state=state)[::2] == (False, "suspended")
     assert decide(username="bob")[0] is False
     assert decide(username="")[0] is False
     assert verdicts["asked"] == []
@@ -95,7 +97,7 @@ def test_answer_and_errors(monkeypatch, caplog):
     from core.events import service as events
     client, seen = MockMadmindClient(), []
     monkeypatch.setattr(auth, "get_client", lambda: client)
-    monkeypatch.setattr(database, "async_session_maker", lambda: Session((ACCOUNT.id,)))
+    monkeypatch.setattr(database, "async_session_maker", lambda: Session((ACCOUNT.id, False)))
     monkeypatch.setattr(events, "emit", lambda *a, **k: seen.append((a, k)))
     asyncio.run(auth.handle(req()))
     assert client.ovpn_answers == [{"id": 7, "allow": True, "reason": ""}]
@@ -157,4 +159,8 @@ def test_disconnect_tells_when_it_could_not(monkeypatch):
     monkeypatch.setattr(sync, "get_client", lambda: NS(call=off))
     with pytest.raises(MadmindError):
         asyncio.run(sync.disconnect([("office", "laptop")]))
+    monkeypatch.setattr(sync, "get_client", lambda: NS(call=call))
+    killed.clear()
+    asyncio.run(sync.disconnect([("office", "laptop")], connected_only=True))
+    assert killed == []  # not connected: nothing asked
     asyncio.run(sync.disconnect([]))  # nothing to close: madmind not needed

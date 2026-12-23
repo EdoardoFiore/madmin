@@ -13,6 +13,7 @@ import {
 } from '../utils.js';
 import { checkPermission, getUser } from '../app.js';
 import { t } from '../i18n.js';
+import { formModal } from '../form-modal.js';
 import { pickFromDirectory, accountStateBadge } from '../directory-picker.js';
 
 const PATHS = {
@@ -33,47 +34,6 @@ async function attempt(fn, done = null) {
         showToast(t('common.errorPrefix') + error.message, 'error');
         return false;
     }
-}
-
-/** A modal of its own, removed when closed. `submit(form)` closes it unless it throws. */
-function formModal({ id, title, body, submitLabel, size = '', submit }) {
-    document.getElementById(id)?.remove();
-    const el = document.createElement('div');
-    el.className = 'modal modal-blur fade';
-    el.id = id;
-    el.tabIndex = -1;
-    el.innerHTML = `
-        <div class="modal-dialog ${size}">
-            <form class="modal-content" autocomplete="off">
-                <div class="modal-header">
-                    <h5 class="modal-title">${escapeHtml(title)}</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="${escapeHtml(t('common.close'))}"></button>
-                </div>
-                <div class="modal-body">${body}</div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-link" data-bs-dismiss="modal">${escapeHtml(t('common.cancel'))}</button>
-                    <button type="submit" class="btn btn-primary">${escapeHtml(submitLabel)}</button>
-                </div>
-            </form>
-        </div>`;
-    document.body.appendChild(el);
-    const modal = new bootstrap.Modal(el);
-    el.querySelector('form').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const button = el.querySelector('button[type="submit"]');
-        button.disabled = true;
-        try {
-            await submit(el);
-            modal.hide();
-        } catch (error) {
-            showToast(t('common.errorPrefix') + error.message, 'error');
-        } finally {
-            button.disabled = false;
-        }
-    });
-    el.addEventListener('hidden.bs.modal', () => el.remove());
-    modal.show();
-    return el;
 }
 
 const value = (el, selector) => el.querySelector(selector).value.trim();
@@ -141,7 +101,9 @@ function personRow(a) {
     return `
         <tr>
             <td><div>${escapeHtml(a.display_name || a.login)}</div>
-                ${a.email ? `<div class="text-muted small">${escapeHtml(a.email)}</div>` : ''}</td>
+                ${a.email ? `<div class="text-muted small">${escapeHtml(a.email)}</div>` : ''}
+                ${(a.profiles || []).map(p => `<span class="badge bg-azure-lt me-1" title="${escapeHtml(t('identity.access.title'))}">
+                    <i class="ti ti-users-group me-1"></i>${escapeHtml(p)}</span>`).join('')}</td>
             <td><code>${escapeHtml(a.login)}</code></td>
             <td>${directory ? `<span class="badge bg-blue-lt">${escapeHtml(a.provider || '')}</span>`
                 : `<span class="badge bg-secondary-lt">${escapeHtml(t('identity.local'))}</span>`}</td>

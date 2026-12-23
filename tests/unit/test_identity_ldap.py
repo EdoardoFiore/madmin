@@ -218,6 +218,19 @@ def test_group_members_include_nested_and_primary(dc, pki):
     assert b"primaryGroupID" in asked and b"513" in asked
 
 
+def test_members_all_or_an_error(dc, pki):
+    """An access profile takes access away: a partial answer is not an answer."""
+    with Directory(cfg(pki)) as d:
+        assert list(d.members(str(GUID), 10)) == [str(GUID)]
+        assert b"1.2.840.113556.1.4.319" in dc.searches[-1] or b"1.2.840.113556.1.4.1941" in dc.searches[-1]
+        for code in (1, 4, 51):
+            dc.search_code = code
+            with pytest.raises(DirectoryError):
+                d.members(str(GUID), 10)
+        dc.search_code, dc.found = 0, False
+        assert d.members(str(GUID), 10) is None  # no such group
+
+
 @pytest.mark.parametrize("dc", [True], indirect=True)
 def test_start_tls_before_any_password(dc, pki):
     with Directory(cfg(pki, tls="starttls")) as d:

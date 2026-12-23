@@ -1021,23 +1021,29 @@ async def _export_identity(session: AsyncSession) -> dict:
     """Directories and people. The service account's password travels as it is
     stored, encrypted with this installation's SECRET_KEY: elsewhere it is
     typed again, like the SMTP one."""
-    from core.identity.models import IdentityAccount, IdentityProvider
+    from core.identity.models import AccessMember, AccessProfile, IdentityAccount, IdentityProvider
+    profiles = (await session.execute(select(AccessProfile))).scalars().all()
+    members = (await session.execute(select(AccessMember))).scalars().all()
     providers = (await session.execute(select(IdentityProvider))).scalars().all()
     accounts = (await session.execute(select(IdentityAccount))).scalars().all()
     return {
         "providers": [p.model_dump(mode="json", exclude={"last_ok", "last_error", "lapsed"}) for p in providers],
         "accounts": [a.model_dump(mode="json", exclude={"password_ok_at", "last_check", "close_pending"})
                      for a in accounts],
+        "profiles": [p.model_dump(mode="json", exclude={"last_sync", "last_error"}) for p in profiles],
+        "members": [m.model_dump(mode="json") for m in members],
     }
 
 
 async def _import_identity(session: AsyncSession, identity_file: str) -> None:
     """Replace directories and people with the archive's, same ids: users and
     module rows refer to them."""
-    from core.identity.models import IdentityAccount, IdentityProvider
+    from core.identity.models import AccessMember, AccessProfile, IdentityAccount, IdentityProvider
 
     with open(identity_file) as f:
         data = json.load(f)
+    await session.execute(delete(AccessMember))
+    await session.execute(delete(AccessProfile))
     await session.execute(delete(IdentityAccount))
     await session.execute(delete(IdentityProvider))
     now = utcnow()
@@ -1047,6 +1053,11 @@ async def _import_identity(session: AsyncSession, identity_file: str) -> None:
     await session.flush()
     for row in data.get("accounts", []):
         session.add(IdentityAccount(**_identity_row(IdentityAccount, row)))
+    for row in data.get("profiles", []):
+        session.add(AccessProfile(**_identity_row(AccessProfile, row)))
+    await session.flush()
+    for row in data.get("members", []):
+        session.add(AccessMember(**_identity_row(AccessMember, row)))
     await session.flush()
 
 

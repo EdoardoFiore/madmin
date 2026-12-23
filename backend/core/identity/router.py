@@ -20,11 +20,12 @@ from core.events import service as events
 from core.secrets import encrypt_setting
 from core.timeutil import utcnow
 
-from . import api, ldap_client, service
+from . import access, api, ldap_client, service
 from .ldap_client import DirectoryError
 from .models import (
-    AccountRead, AccountUpdate, CertificateRequest, DiscoverRequest, IdentityAccount, IdentityProvider,
-    ImportRequest, LocalAccountCreate, PanelAccessRequest, ProviderRead, ProviderWrite, SourceRead,
+    AccessMember, AccessProfile, AccountRead, AccountUpdate, CertificateRequest, DiscoverRequest, IdentityAccount, IdentityProvider,
+    ImportRequest, LocalAccountCreate, PanelAccessRequest, ProfileMembers, ProfileRead, ProfileWrite,
+    ProviderRead, ProviderWrite, SourceRead,
 )
 
 logger = logging.getLogger(__name__)
@@ -172,9 +173,13 @@ async def update_provider(provider_id: uuid.UUID, data: ProviderWrite, user: Use
 @router.delete("/providers/{provider_id}", status_code=204)
 async def delete_provider(provider_id: uuid.UUID, user: User = Depends(require_superuser()),
                           session: AsyncSession = Depends(get_session)):
-    """The directory and its accounts; what they had open is closed first."""
+    """The directory, its accounts and its access profiles; what they had
+    open is closed first."""
     _refuse_support(user)
     p = await _get_provider(session, provider_id)
+    await _refuse_linked(session, (await session.execute(
+        select(IdentityAccount).where(IdentityAccount.provider_id == p.id))).scalars().all())
+    await access.remove(session, await access.of_provider(session, p.id))
     rows = (await session.execute(
         select(IdentityAccount).where(IdentityAccount.provider_id == p.id))).scalars().all()
     await _delete_accounts(session, rows)
@@ -191,9 +196,75 @@ async def check_provider(provider_id: uuid.UUID, _user: User = Depends(require_s
     p = await _get_provider(session, provider_id)
     try:
         await service.check(session, p)
+        await access.sync(session, p)
     except DirectoryError as e:
         raise _bad_gateway(e)
     return _provider_read(p, (await service.count_accounts(session)).get(p.id, 0))
+
+
+# --- Access profiles ------------------------------------------------------------------
+# Superuser: they decide who gets in, and with what
+
+@router.get("/profiles", response_model=List[ProfileRead])
+async def list_profiles(_user: User = Depends(require_superuser()), session: AsyncSession = Depends(get_session)):
+    return await access.read(session)
+
+
+@router.get("/profiles/resources")
+async def profile_resources(_user: User = Depends(require_superuser()), session: AsyncSession = Depends(get_session)):
+    """What the active modules can give."""
+    return await access.resources(session)
+
+
+@router.post("/profiles/preview")
+async def preview_profile(data: ProfileMembers, _user: User = Depends(require_superuser()),
+                          session: AsyncSession = Depends(get_session)):
+    """How many people are in these groups now."""
+    return await access.preview(session, data)
+
+
+async def _get_profile(session: AsyncSession, profile_id: uuid.UUID) -> AccessProfile:
+    p = await session.get(AccessProfile, profile_id)
+    if p is None:
+        raise HTTPException(404, "Profilo non trovato")
+    return p
+
+
+def _describe(p: AccessProfile) -> dict:
+    return {"groups": ", ".join(g["name"] or g["subject"] for g in p.groups)[:300],
+            "grants": ", ".join(f"{g['module']}/{g['resource']}" for g in p.grants)[:300]}
+
+
+@router.post("/profiles", response_model=ProfileRead, status_code=201)
+async def create_profile(data: ProfileWrite, user: User = Depends(require_superuser()),
+                         session: AsyncSession = Depends(get_session)):
+    """Saved now; people and modules follow in the background (`syncing`)."""
+    _refuse_support(user)
+    p = await access.save(session, data)
+    events.user("identity.profile_created", f"access profile {p.name} created", obj=p.name, level="warning",
+                data=_describe(p))
+    return (await access.read(session, p.id))[0]
+
+
+@router.put("/profiles/{profile_id}", response_model=ProfileRead)
+async def update_profile(profile_id: uuid.UUID, data: ProfileWrite, user: User = Depends(require_superuser()),
+                         session: AsyncSession = Depends(get_session)):
+    _refuse_support(user)
+    p = await access.save(session, data, await _get_profile(session, profile_id))
+    events.user("identity.profile_updated", f"access profile {p.name} changed", obj=p.name, level="warning",
+                data=_describe(p))
+    return (await access.read(session, p.id))[0]
+
+
+@router.delete("/profiles/{profile_id}", status_code=204)
+async def delete_profile(profile_id: uuid.UUID, user: User = Depends(require_superuser()),
+                         session: AsyncSession = Depends(get_session)):
+    """Its people lose what it gave them."""
+    _refuse_support(user)
+    p = await _get_profile(session, profile_id)
+    name = p.name
+    await access.remove(session, [p])
+    events.user("identity.profile_deleted", f"access profile {name} removed", obj=name, level="warning")
 
 
 # --- Directory picker ---------------------------------------------------------------
@@ -320,10 +391,7 @@ async def _delete_accounts(session: AsyncSession, accounts) -> None:
     accounts = list(accounts)
     if not accounts:
         return
-    linked = [a.login for a in accounts if await _panel_user(session, a)]
-    if linked:
-        raise HTTPException(409, "Hanno accesso al pannello, eliminare prima il loro utente: "
-                                 + ", ".join(linked[:10]))
+    await _refuse_linked(session, accounts)
     if not await service.close_sessions(session, accounts, "deleted"):
         raise HTTPException(503, "Le sessioni aperte non sono state chiuse: riprovare tra poco")
     for a in accounts:
@@ -331,11 +399,24 @@ async def _delete_accounts(session: AsyncSession, accounts) -> None:
     await session.commit()
 
 
+async def _refuse_linked(session: AsyncSession, accounts) -> None:
+    linked = [a.login for a in accounts if await _panel_user(session, a)]
+    if linked:
+        raise HTTPException(409, "Hanno accesso al pannello, eliminare prima il loro utente: "
+                                 + ", ".join(linked[:10]))
+
+
 @router.delete("/accounts/{account_id}", status_code=204)
 async def delete_account(account_id: uuid.UUID, user: User = Depends(require_permission("users.manage")),
                          session: AsyncSession = Depends(get_session)):
     a = await _get_account(session, account_id)
     await _may_change(session, user, a)
+    names = (await session.execute(select(AccessProfile.name).join(
+        AccessMember, AccessMember.profile_id == AccessProfile.id)
+        .where(AccessMember.account_id == a.id))).scalars().all()
+    if names:
+        raise HTTPException(409, f"Fa parte del profilo di accesso {', '.join(names)} e tornerebbe da solo: toglierlo dal "
+                                 "gruppo nella directory, oppure bloccarlo")
     await _delete_accounts(session, [a])
     events.user("identity.deleted", f"account {a.login} removed", obj=a.login, level="warning")
 

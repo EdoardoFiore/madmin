@@ -2,7 +2,7 @@
 import re
 import uuid
 from datetime import datetime
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from pydantic import field_validator
 from sqlalchemy import JSON, Column, Text, UniqueConstraint
@@ -68,6 +68,30 @@ class IdentityAccount(SQLModel, table=True):
     # Its sessions still have to be closed (retried until every module did)
     close_pending: bool = Field(default=False)
     created_at: datetime = Field(default_factory=utcnow)
+
+
+class AccessProfile(SQLModel, table=True):
+    """What the members of some directory groups get in the modules. Members and
+    access follow the directory at every check."""
+    __tablename__ = "identity_profile"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    provider_id: uuid.UUID = Field(foreign_key="identity_provider.id", index=True)
+    name: str = Field(max_length=100)
+    groups: List[Dict] = Field(default=[], sa_column=Column(JSON))  # [{"subject": objectGUID, "name"}]
+    # [{"module", "resource", "role", "options"}]: ids of the module's hook (GrantWrite)
+    grants: List[Dict] = Field(default=[], sa_column=Column(JSON))
+    last_sync: Optional[datetime] = Field(default=None)
+    last_error: Optional[str] = Field(default=None, max_length=500)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class AccessMember(SQLModel, table=True):
+    """Who is in a profile, as of the last check."""
+    __tablename__ = "identity_profile_member"
+
+    profile_id: uuid.UUID = Field(foreign_key="identity_profile.id", primary_key=True)
+    account_id: uuid.UUID = Field(foreign_key="identity_account.id", primary_key=True, index=True)
 
 
 # --- API schemas ----------------------------------------------------------------
@@ -212,6 +236,7 @@ class AccountRead(SQLModel):
     last_login: Optional[datetime]
     last_check: Optional[datetime]
     panel_user: Optional[str] = None
+    profiles: List[str] = []  # names of the access profiles they are in
 
 
 class LocalAccountCreate(SQLModel):
@@ -266,3 +291,67 @@ class PanelAccessRequest(SQLModel):
     # None = made from the login name
     username: Optional[str] = None
     totp_enforced: bool = False
+
+
+class GroupRef(SQLModel):
+    """A directory group: the id decides, the name is only shown."""
+    subject: uuid.UUID
+    name: str = ""
+
+    @field_validator("name")
+    @classmethod
+    def _v_name(cls, v):
+        return _text(v) or ""
+
+
+class GrantWrite(SQLModel):
+    """Something of a module: which one, in which role, with which options."""
+    module: str = Field(max_length=50)
+    resource: str = Field(max_length=100)
+    role: Optional[str] = Field(default=None, max_length=100)
+    options: Dict[str, bool] = {}
+
+
+class ProfileMembers(SQLModel):
+    provider_id: uuid.UUID
+    groups: List[GroupRef]
+
+    @field_validator("groups")
+    @classmethod
+    def _v_groups(cls, v):
+        v = list({g.subject: g for g in v}.values())
+        if not 1 <= len(v) <= 20:
+            raise ValueError("servono da 1 a 20 gruppi")
+        return v
+
+
+class ProfileWrite(ProfileMembers):
+    name: str
+    grants: List[GrantWrite]
+
+    @field_validator("name")
+    @classmethod
+    def _v_name(cls, v):
+        return _required(_text(v, 100))
+
+    @field_validator("grants")
+    @classmethod
+    def _v_grants(cls, v):
+        if not 1 <= len(v) <= 50:
+            raise ValueError("servono da 1 a 50 accessi")
+        if len({(g.module, g.resource) for g in v}) != len(v):
+            raise ValueError("lo stesso accesso è indicato due volte")
+        return v
+
+
+class ProfileRead(SQLModel):
+    id: uuid.UUID
+    provider_id: uuid.UUID
+    provider: str
+    name: str
+    groups: List[Dict]
+    grants: List[Dict]
+    members: int = 0
+    last_sync: Optional[datetime]
+    last_error: Optional[str]
+    syncing: bool = False

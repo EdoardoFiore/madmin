@@ -199,7 +199,6 @@
   "selectClientFirst": "Seleziona un client",
   "interfaceLabel": "Interfaccia",
   "manage": "Gestisci",
-  "loading": "Caricamento...",
   "loadError": "Impossibile caricare i dati",
   "wActiveInstances": "Istanze attive",
   "wConfiguredClients": "Client configurati",
@@ -283,5 +282,18 @@
   "fromDirectory": "Cerca nella directory",
   "fromDirectoryTitle": "Crea client dalla directory",
   "fromDirectoryDone": "Client creati: {n}",
-  "fromDirectorySkipped": "Avevano già un client: {names}"
+  "fromDirectorySkipped": "Avevano già un client: {names}",
+  "access": {
+    "title": "Server OpenVPN",
+    "notify": "Invia per email il link del profilo VPN",
+    "notifyHint": "Una volta, a chi riceve un nuovo client. Servono SMTP e URL pubblico nelle impostazioni; il link vale 72 ore.",
+    "needsPassword": "Il server deve prima richiedere nome utente e password.",
+    "managed": "Da gruppo",
+    "managedHint": "Segue un profilo di accesso: chi esce dal gruppo della directory perde l'accesso.",
+    "suspended": "Sospeso",
+    "suspendedHint": "La persona non è più in un gruppo a cui è dato questo server: non può collegarsi. Se rientra nel gruppo, torna attivo da solo.",
+    "keep": "Mantieni a mano",
+    "keepConfirm": "{name} potrà collegarsi di nuovo e non seguirà più i gruppi della directory. Continuare?",
+    "kept": "Client mantenuto a mano"
+  }
 }

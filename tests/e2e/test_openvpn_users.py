@@ -330,6 +330,94 @@ def test_directory_people_on_the_vpn(token, provider, server):
     peer.stop()
 
 
+def test_access_profile(token, provider, server):
+    """Who is in the group gets a client and its firewall group; who leaves is
+    out at once, and coming back needs nothing new."""
+    status, group = request("POST", f"{BASE}/{server}/groups", {"name": "acc"}, token=token)
+    assert status in (200, 201), group
+    q = f"/api/identity/directory/groups?provider_id={provider['id']}&q=VPN"
+    vpn = request("GET", q, token=token)[1]["groups"][0]
+    members = {"provider_id": provider["id"], "groups": [{"subject": vpn["subject"], "name": vpn["name"]}]}
+    offered = request("GET", "/api/identity/profiles/resources", token=token)[1]
+    item = next(i for o in offered if o["module"] == "openvpn" for i in o["items"] if i["id"] == server)
+    assert item["unavailable"] is None and [r["id"] for r in item["roles"]] == [group["id"]], offered
+    status, seen = request("POST", "/api/identity/profiles/preview", members, token=token)
+    assert status == 200 and seen["count"] == 1 and not seen["too_many"], seen
+
+    def clients():
+        return {c["name"]: c for c in request("GET", f"{BASE}/{server}/clients", token=token)[1]}
+
+    def check():
+        status, out = request("POST", f"/api/identity/providers/{provider['id']}/check", token=token, timeout=120)
+        assert status == 200, out
+
+    def in_group():
+        return [(m["client_name"], m["managed"])
+                for m in request("GET", f"{BASE}/{server}/groups/{group['id']}/members", token=token)[1]]
+
+    body = {**members, "name": "e2e vpn", "grants": [{"module": "openvpn", "resource": server, "role": group["id"]}]}
+    status, p = request("POST", "/api/identity/profiles", body, token=token)
+    assert status == 201, p
+    peer = Peer(server, "mrossi", token)
+    try:
+        assert request("POST", "/api/identity/profiles", body, token=token)[0] == 409  # same name
+        wait_for(lambda: "mrossi" in clients() and in_group(), timeout=60, what="the client of mrossi")
+        assert set(clients()) == {"mrossi"} and clients()["mrossi"]["managed"] and in_group() == [("mrossi", True)]
+        account = clients()["mrossi"]["account"]["id"]
+        # what would come back by itself, or open a hole, is refused
+        cid = clients()["mrossi"]["id"]
+        assert request("DELETE", f"{BASE}/{server}/groups/{group['id']}/members/{cid}", token=token)[0] == 409
+        assert request("DELETE", f"/api/identity/accounts/{account}", token=token)[0] == 409
+        assert request("PATCH", f"{BASE}/{server}", {"auth_mode": "cert"}, token=token)[0] == 409
+        peer.connect("mrossi", USER_PW)
+        peer.wait_up()
+
+        # out of the group (a nested one)
+        samba("group", "removemembers", "Accounting", "mrossi")
+        check()
+        assert clients()["mrossi"]["suspended"] and in_group() == []
+        wait_for(lambda: not peer.connected(), timeout=20, what="mrossi disconnected")
+        peer.connect("mrossi", USER_PW)
+        peer.wait_refused("access to this VPN removed", was_up=True)
+
+        # the directory does not answer: nothing changes
+        samba("group", "addmembers", "Accounting", "mrossi")
+        sh("systemctl", "stop", "e2e-samba")
+        try:
+            status, out = request("POST", f"/api/identity/providers/{provider['id']}/check", token=token, timeout=120)
+            assert status == 502 and clients()["mrossi"]["suspended"], out
+        finally:
+            _ad_start()
+
+        # back in: the same client
+        check()
+        assert set(clients()) == {"mrossi"} and not clients()["mrossi"]["suspended"]
+        assert clients()["mrossi"]["id"] == cid and in_group() == [("mrossi", True)]
+        peer.connect("mrossi", USER_PW)
+        peer.wait_up()
+
+        # the profile goes: suspended; kept by hand: in again
+        assert request("DELETE", f"/api/identity/profiles/{p['id']}", token=token, timeout=120)[0] == 204
+        assert clients()["mrossi"]["suspended"]
+        assert request("PATCH", f"{BASE}/{server}", {"auth_mode": "cert"}, token=token)[0] == 409
+        assert request("POST", f"{BASE}/{server}/clients/mrossi/keep", token=token)[0] == 200
+        assert not clients()["mrossi"]["managed"]
+        peer.connect("mrossi", USER_PW)
+        peer.wait_up()
+
+        # a revoked client is not made again
+        assert request("DELETE", f"{BASE}/{server}/clients/mrossi", token=token, timeout=120)[0] in (200, 204)
+        status, p = request("POST", "/api/identity/profiles", body, token=token)
+        assert status == 201, p
+        check()
+        assert set(clients()) <= {"mrossi"} and all(c["revoked"] for c in clients().values()), clients()
+    finally:
+        peer.stop()
+        samba("group", "addmembers", "Accounting", "mrossi", check=False)
+        for x in request("GET", "/api/identity/profiles", token=token)[1]:
+            request("DELETE", f"/api/identity/profiles/{x['id']}", token=token, timeout=120)
+
+
 def _token(username, password):
     return request("POST", "/api/auth/token", {"username": username, "password": password}, form=True)
 
