@@ -75,13 +75,14 @@ class Peer:
             raise
 
     def wait_refused(self, text, was_up=False):
-        """`was_up`: the session before was open; the server drops it later (ping)."""
+        """`was_up`: a session was open before. The client keeps its interface while
+        it tries again, and the server may still list that session (ping timeout)."""
         try:
             wait_for(lambda: text in self.log(), timeout=60, what=f"{text!r} in the client's log")
         except AssertionError:
             print(self.log())
             raise
-        assert "10.194.0." not in sh("ip", "-n", "ovc", "-4", "addr").stdout, self.log()
+        assert was_up or "10.194.0." not in sh("ip", "-n", "ovc", "-4", "addr").stdout, self.log()
         assert was_up or not self.connected(), self.log()
 
 
@@ -153,7 +154,8 @@ def test_local_account(token, server):
         wait_for(lambda: not peer.connected(), timeout=20, what="anna-pc disconnected")
         # (the client is not told and would try again after its ping timeout)
         peer.signal("USR1")
-        peer.wait_refused("AUTH_FAILED")
+        peer.wait_refused("AUTH_FAILED", was_up=True)
+        assert not peer.connected()
 
         # allowed again: with the password, not with what was open before
         request("PATCH", f"/api/identity/accounts/{person['id']}", {"enabled": True}, token=token)
