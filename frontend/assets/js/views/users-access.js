@@ -231,7 +231,7 @@ async function profileForm(profile) {
         }
         if (mine !== previewed) return;
         const lines = [t('identity.access.previewCount', { n: found.count })
-            + (found.count ? `: ${found.names.join(', ')}${found.count > found.names.length ? '…' : ''}` : '')];
+            + (found.count ? ` (${found.names.join(' · ')}${found.count > found.names.length ? ' · …' : ''})` : '')];
         if (found.inactive) lines.push(t('identity.access.previewInactive', { n: found.inactive }));
         if (found.no_email) lines.push(t('identity.access.previewNoEmail', { n: found.no_email }));
         box.innerHTML = `<div class="${found.too_many ? 'text-danger' : 'text-muted'} small">

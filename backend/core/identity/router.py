@@ -7,7 +7,7 @@ import logging
 import uuid
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +20,7 @@ from core.events import service as events
 from core.secrets import encrypt_setting
 from core.timeutil import utcnow
 
-from . import access, api, ldap_client, service
+from . import access, api, ldap_client, service, totp
 from .ldap_client import DirectoryError
 from .models import (
     AccessMember, AccessProfile, AccountRead, AccountUpdate, CertificateRequest, DiscoverRequest, IdentityAccount, IdentityProvider,
@@ -434,6 +434,31 @@ async def check_account(account_id: uuid.UUID, _user: User = Depends(require_per
     except DirectoryError as e:
         raise _bad_gateway(e)
     return (await service.read_accounts(session, [a]))[0]
+
+
+@router.post("/accounts/{account_id}/totp")
+async def new_totp(account_id: uuid.UUID, response: Response, user: User = Depends(require_permission("users.manage")),
+                   session: AsyncSession = Depends(get_session)):
+    """New one-time codes for a person: {"secret", "qr"}, shown only now. The
+    old ones stop working and the open sessions are closed."""
+    a = await _get_account(session, account_id)
+    await _may_change(session, user, a)
+    shown = await totp.renew(session, a)
+    await service.close_sessions(session, [a], "new one-time codes")
+    events.user("identity.totp_created", f"new one-time codes for {a.login}", obj=a.login, level="warning")
+    response.headers["Cache-Control"] = "no-store"
+    return shown
+
+
+@router.delete("/accounts/{account_id}/totp", status_code=204)
+async def remove_totp(account_id: uuid.UUID, user: User = Depends(require_permission("users.manage")),
+                      session: AsyncSession = Depends(get_session)):
+    """The phone was lost: set up again from the next download link."""
+    a = await _get_account(session, account_id)
+    await _may_change(session, user, a)
+    await totp.remove(session, a)
+    await service.close_sessions(session, [a], "one-time codes removed")
+    events.user("identity.totp_removed", f"one-time codes of {a.login} removed", obj=a.login, level="warning")
 
 
 @router.post("/accounts/{account_id}/panel", response_model=AccountRead, status_code=201)

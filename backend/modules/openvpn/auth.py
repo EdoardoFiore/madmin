@@ -7,7 +7,9 @@ and takes the answer back (`ovpn_auth_decide`). A client gets in when
 - its certificate is one of the server's clients, not revoked,
 - the client belongs to an account and the name typed is that account's,
 - it is not suspended (the person left the directory's group, access.py),
-- the password is right (core.identity: local or directory).
+- the password is right (core.identity: local or directory), and so is the
+  one-time code when the server asks for it. The profile's `static-challenge`
+  makes the client send both in the password: `SCRV1:<password>:<code>`.
 
 The certificate comes first, so without one nobody can try passwords. After
 the first login OpenVPN gives the client a token: renewals and reconnections
@@ -17,7 +19,10 @@ Nobody answering means nobody gets in: madmind refuses after 45 seconds. The
 sessions already open are not touched. The password is never logged.
 """
 import asyncio
+import base64
+import binascii
 import logging
+import re
 
 from sqlalchemy import select
 
@@ -41,10 +46,23 @@ UNAVAILABLE = TEMP + identity.MESSAGES["unreachable"]
 _loop_started = False
 
 
+def split_code(password: str) -> tuple[str, str]:
+    """(password, one-time code or ""). Whatever the server asks: a profile
+    downloaded before the codes were turned off still sends both."""
+    m = re.fullmatch(r"SCRV1:([A-Za-z0-9+/=]+):([A-Za-z0-9+/=]*)", password)
+    if not m:
+        return password, ""
+    try:
+        return tuple(base64.b64decode(v, validate=True).decode() for v in m.groups())
+    except (binascii.Error, UnicodeDecodeError):
+        return password, ""
+
+
 async def decide(session, req: dict) -> tuple[bool, str, str]:
     """(allowed, reason for the client, reason for the log)."""
     row = (await session.execute(
-        select(OvpnClient.account_id, OvpnClient.suspended).join(OvpnInstance, OvpnInstance.id == OvpnClient.instance_id)
+        select(OvpnClient.account_id, OvpnClient.suspended, OvpnInstance.require_totp)
+        .join(OvpnInstance, OvpnInstance.id == OvpnClient.instance_id)
         .where(OvpnClient.instance_id == req["instance"], OvpnClient.name == req["common_name"],
                OvpnClient.revoked == False, OvpnInstance.auth_mode == "cert_password"))).first()  # noqa: E712
     if row is None:
@@ -59,13 +77,20 @@ async def decide(session, req: dict) -> tuple[bool, str, str]:
     if not identity.matches(account, req["username"]):
         return False, identity.MESSAGES["credentials"], "not the account of this client"
     state = req.get("state")
+    if state == "token" and row[2] and not identity.totp_ready(account):
+        # connected before the codes were asked for
+        return False, SESSION + "one-time code required", "one-time codes not set up"
     if state == "token":
         verdict = await identity.still_valid(session, account.id)
         # the token is no use any more: the client asks for the password
         prefix = SESSION if verdict.code == "credentials" else ""
     elif state == "password":
-        verdict = await identity.verify_password(session, account.id, req.get("password") or "", use="vpn")
+        password, code = split_code(req.get("password") or "")
+        verdict = await identity.verify_password(session, account.id, password, use="vpn",
+                                                 second_factor=row[2], code=code)
         prefix = ""
+        if row[2] and verdict.code == "credentials":
+            return False, identity.MESSAGES["code"], verdict.code
     else:
         return False, SESSION + "session expired", "session expired"
     if verdict.ok:

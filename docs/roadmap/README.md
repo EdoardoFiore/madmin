@@ -6,7 +6,7 @@ the work starts: decisions still open are listed at the end of each one.
 
 | Plan | What | Size | Depends on |
 |---|---|---|---|
-| [OpenVPN user authentication](openvpn-user-auth.md) | Local username/password for OpenVPN clients, on top of the certificate. **Done in 2.57.0**, except TOTP | S-M (2-3 blocks) | Block 1 of identity providers (core accounts) |
+| [OpenVPN user authentication](openvpn-user-auth.md) | Local username/password for OpenVPN clients, on top of the certificate. **Done** (2.57.0, TOTP in 2.59.0) | S-M (2-3 blocks) | Block 1 of identity providers (core accounts) |
 | [Identity providers](identity-providers.md) | Active Directory for OpenVPN, panel and reverse proxy; accounts and access profiles in the core, shown in *Users*. **OpenVPN and panel done in 2.57.0, access profiles for OpenVPN in 2.58.0**; panel permissions by group, reverse proxy, self-service and a DC at a remote site to do | L-XL (6 blocks, useful from the 3rd) | OpenVPN user authentication (developed together) |
 | [Multi-WAN](multi-wan.md) | Several WANs, gateway health checks, failover and load balancing, policy routing per firewall rule | L (5-6 blocks) | [Shared prerequisites](#shared-prerequisites) |
 | [Suricata IDS/IPS](suricata-ids-ips.md) | `suricata` module: IDS on interfaces, inline IPS through NFQUEUE, alerts in the Log view, automatic blocking | L (5-6 blocks) | [Shared prerequisites](#shared-prerequisites) |

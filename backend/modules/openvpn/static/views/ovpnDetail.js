@@ -19,6 +19,7 @@ let networkInterfaces = [];
 let clientsInterval = null;
 let currentCanClients = false;
 let currentAuthMode = 'cert';
+let currentTotp = false;
 let currentClients = [];
 
 const IDENTITY_PATHS = {
@@ -96,7 +97,9 @@ function renderCertStatus(daysRemaining, revoked) {
 function renderClientAccount(c) {
     if (c.account) {
         return `<div class="text-muted small"><i class="ti ti-user me-1"></i>${escapeHtml(c.account.display_name || c.account.login)}
-            (${escapeHtml(c.account.login)}) ${accountStateBadge(c.account.state)}</div>`;
+            (${escapeHtml(c.account.login)}) ${accountStateBadge(c.account.state)}
+            ${currentTotp && !c.revoked && c.account.totp !== 'on'
+                ? `<span class="badge bg-orange-lt" title="${escapeHtml(t('openvpn.totp.notReadyHint'))}">${t('openvpn.totp.notReady')}</span>` : ''}</div>`;
     }
     return currentAuthMode === 'cert_password' && !c.revoked
         ? `<div><span class="badge bg-orange-lt" title="${escapeHtml(t('openvpn.noAccountHint'))}">${t('openvpn.noAccount')}</span></div>` : '';
@@ -211,6 +214,7 @@ async function renderInstanceDetail(container, canManage, canClients) {
         }
 
         currentAuthMode = instance.auth_mode;
+        currentTotp = instance.require_totp;
         const clients = await apiGet(`${MODULE_API}/instances/${currentInstanceId}/clients`);
         currentClients = clients;
 
@@ -1198,6 +1202,16 @@ function createAuthPanel(instance, canManage) {
                     ${escapeHtml(t('openvpn.userAuthMissing', { names: nameList(without) }))}</div>` : ''}
             </div>
         </div>
+        ${on ? `
+        <div class="card-body d-flex align-items-start">
+            <div class="form-check form-switch me-3 mt-1">
+                <input class="form-check-input" type="checkbox" id="user-totp-required" ${instance.require_totp ? 'checked' : ''} ${!canManage ? 'disabled' : ''}>
+            </div>
+            <div>
+                <label for="user-totp-required"><strong>${t('openvpn.totp.label')}</strong></label><br>
+                <small class="text-muted">${t('openvpn.totp.desc')}</small>
+            </div>
+        </div>` : ''}
     `;
     return panel;
 }
@@ -1206,6 +1220,24 @@ const clientsWithoutAccount = () => currentClients.filter(c => !c.revoked && !c.
 const nameList = (names) => names.slice(0, 10).join(', ') + (names.length > 10 ? ` (+${names.length - 10})` : '');
 
 function setupAuthHandler(instance, rerender) {
+    document.getElementById('user-totp-required')?.addEventListener('change', async (e) => {
+        const box = e.currentTarget;
+        const on = box.checked;
+        box.disabled = true;
+        if (await confirmDialog(t('openvpn.totp.label'), t(on ? 'openvpn.totp.onConfirm' : 'openvpn.totp.offConfirm'),
+            t('common.confirm'), on ? 'btn-primary' : 'btn-danger', false, '')) {
+            try {
+                await apiPatch(`${MODULE_API}/instances/${instance.id}`, { require_totp: on });
+                showToast(t('openvpn.userAuthUpdated'), 'success');
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+            rerender();
+            return;
+        }
+        box.checked = !on;
+        box.disabled = false;
+    });
     document.getElementById('user-auth-enabled')?.addEventListener('change', async (e) => {
         const box = e.currentTarget;
         const on = box.checked;

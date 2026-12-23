@@ -8,6 +8,19 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.59.0] - 2026-12-23
+
+A second factor on the VPN.
+
+### Added
+
+- **OpenVPN 1.16.0**: a server with user name and password can also require the one-time code of an authenticator app
+  (`static-challenge`). Each person sets it up from the page of their profile's download link, which shows the QR code
+  until the first login with it. Profiles must be handed out again.
+- **Users → People → One-time codes**: create them and show the QR code, or remove them when the phone is lost.
+- The code is checked before the password: with a wrong one the directory is not asked. A code works once,
+  and the client is not told whether the password or the code was wrong.
+
 ## [2.58.0] - 2026-12-23
 
 VPN access that follows the groups of Active Directory.

@@ -437,7 +437,8 @@ class MockMadmindClient(MadmindClient):
             return {"config": f"# Client: {p['name']}\nclient\ndev tun\nproto {p['proto']}\n"
                               f"remote {p['remote']} {p['port']}\nremote-cert-tls server\ncipher {p['cipher']}\n"
                               f"auth {p['auth']}\ntls-version-min {p['tls_version_min']}\n"
-                              f"{'auth-user-pass' + chr(10) if p.get('auth_user_pass') else ''}{blocks}"}
+                              f"{'auth-user-pass' + chr(10) if p.get('auth_user_pass') else ''}"
+                              f"{'static-challenge x 1' + chr(10) if p.get('static_challenge') else ''}{blocks}"}
         if method == "wg_client_config":
             p = params or {}
             c = f"[Interface]\nPrivateKey = {p['private_key']}\nAddress = {p['address']}\n"

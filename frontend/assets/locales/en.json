@@ -1141,7 +1141,11 @@
                 "openvpn.clients_created": "{instance}: clients created by the access profiles ({clients})",
                 "openvpn.clients_suspended": "{instance}: clients suspended ({clients})",
                 "openvpn.client_kept": "{instance}: client {object} kept by hand",
-                "openvpn.links_not_sent": "VPN profile link not sent to {count} clients ({clients})"
+                "openvpn.links_not_sent": "VPN profile link not sent to {count} clients ({clients})",
+                "identity.totp_created": "New one-time codes for {object}",
+                "identity.totp_removed": "One-time codes of {object} removed",
+                "openvpn.totp_required": "{instance}: one-time code required",
+                "openvpn.totp_not_required": "{instance}: one-time code no longer required"
             }
         },
         "blocked": {
@@ -1831,6 +1835,19 @@
             "previewNoEmail": "Without an email in the directory: {n}",
             "tooMany": "Too many people: at most 2000 per profile.",
             "deleteConfirm": "Delete the profile {name}? Its {n} people lose at once the access it gave."
+        },
+        "totp": {
+            "title": "One-time codes",
+            "on": "2FA on",
+            "pending": "2FA to confirm",
+            "create": "Create",
+            "renew": "Create new ones",
+            "remove": "Remove",
+            "noneHint": "For the VPN servers that ask for a one-time code. People usually set it up by themselves, on the page of the link to download the VPN profile. Here you can create it and show them the QR. Their open sessions are closed.",
+            "pendingHint": "The codes were created but never used: the page of the profile's download link still shows the QR. With new ones, the old ones stop working and open sessions are closed.",
+            "onHint": "This person already uses the codes. With new ones, the old ones stop working and open sessions are closed.",
+            "removeHint": "Phone lost: remove them and send a new link to the VPN profile, the page it opens sets them up again. Open sessions are closed.",
+            "scan": "To be scanned with an authenticator app. The key is shown only now."
         }
     }
 }

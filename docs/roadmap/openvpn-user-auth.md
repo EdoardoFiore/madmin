@@ -1,6 +1,7 @@
 # OpenVPN: user authentication with local credentials
 
-> **State (2.57.0)**: blocks 1 and 2 are done; TOTP and the self-service link (block 3) are not. One
+> **State (2.59.0)**: blocks 1 and 2 are done, and TOTP (set up from the profile's download link); the
+> self-service page is not. The code is checked in the core (`core/identity/totp.py`), before the password. One
 > difference from the design below: **the backend decides every login, local accounts included**, instead of
 > madmind verifying local hashes. There is one path instead of two and the hashes never leave the core;
 > the price is that new logins are refused while the backend is stopped (open sessions stay). The

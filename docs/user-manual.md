@@ -669,12 +669,33 @@ also asks for the password of the account it belongs to, local or from
 - Turning the option on or off restarts the server and drops the open sessions.
 - Only the account the client belongs to can use it; one person can have several clients.
 - After the first login the session renews itself without asking for the password again.
+- To ask for a one-time code too, see [below](#one-time-code-2fa).
 - To give the server to whole groups of the directory, use [access profiles](#access-profiles).
 - Site-to-site routers cannot type a password: keep them on an instance with the certificate alone.
 - While the MADMIN service is stopped, new logins are refused and open sessions stay.
 - When an account is blocked or disabled its traffic stops at once; the client on the person's computer may show
   "connected" for up to 2 minutes, until it notices.
 - Logins and refusals, with the reason, are in **Logs → Events**.
+
+#### One-time code (2FA)
+
+**Also require a one-time code**, on the same page, adds the 6-digit code of an authenticator app to name and
+password. It is separate from the 2FA of the panel.
+
+1. Turn it on and send everybody the link to their profile (email or QR code on the client's row). Profiles
+   downloaded before do not ask for the code and are refused.
+2. The page of the link shows a QR code to scan with the app. It is shown until the first login with a code,
+   then never again.
+3. When connecting, the VPN client asks for user name, password and code. The code is not asked again when the
+   connection drops and comes back, for up to 12 hours.
+
+- **Phone lost**: **Users → People → One-time codes → Remove**, then send a new link. Open sessions are closed.
+- In the same window you can create the codes yourself and show the QR code, for example without a public
+  download address.
+- Clients whose person has not used a code yet are marked **2FA not set up**.
+- Each code works once. Phone and gateway must have the right time: 30 seconds of difference are accepted.
+- Who was connected without a code is stopped at the next renewal of the session, within about an hour.
+- With a wrong code the directory is not asked, so nobody can lock a domain account from here.
 
 #### Firewall ("Firewall" tab of the instance)
 

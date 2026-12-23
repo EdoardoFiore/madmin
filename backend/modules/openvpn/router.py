@@ -233,6 +233,7 @@ class OvpnInstanceUpdate(VpnInstanceValidators):
     endpoint: Optional[str] = None
     nat_lan: Optional[bool] = None  # the firewall follows the commit
     auth_mode: Optional[Literal["cert", "cert_password"]] = None  # restarts the server
+    require_totp: Optional[bool] = None
 
 
 @router.patch("/instances/{instance_id}")
@@ -263,11 +264,22 @@ async def update_instance(
             raise HTTPException(400, "Autenticazione utenti valida solo per istanze in modalità server")
         if data.auth_mode == "cert":
             await _may_drop_passwords(db, instance)
+            instance.require_totp = False
         instance.auth_mode = data.auth_mode
+    changed_totp = data.require_totp is not None and data.require_totp != instance.require_totp
+    if changed_totp:
+        if data.require_totp and (instance.direction != "server" or instance.auth_mode == "cert"):
+            raise HTTPException(400, "Il codice temporaneo si può chiedere solo insieme a nome utente e password")
+        instance.require_totp = data.require_totp
     
     instance.updated_at = utcnow()
     await db.commit()
 
+    if changed_totp:
+        # nothing for madmind: the logins are decided here (auth.py)
+        events.user("openvpn.totp_required" if instance.require_totp else "openvpn.totp_not_required",
+                    f"{instance.name}: one-time code {'required' if instance.require_totp else 'not required'}",
+                    module="openvpn", obj=instance_id, data={"instance": instance_id}, level="warning")
     if changed_auth:
         events.user("openvpn.auth_mode", f"{instance.name}: sign-in with {instance.auth_mode}", module="openvpn",
                     obj=instance_id, data={"instance": instance_id, "mode": instance.auth_mode}, level="warning")
@@ -1449,8 +1461,29 @@ async def download_landing_page(
     html_content = html_content.replace("{client_name}", html.escape(client.name))
     html_content = html_content.replace("{expires_at}", html.escape(expires_str))
     html_content = html_content.replace("{download_url}", html.escape(f"{base_path}/file"))
+    html_content = html_content.replace("{totp}", await _totp_card(db, instance, client))
     
-    return HTMLResponse(content=html_content)
+    # it may show the secret of the one-time codes
+    return HTMLResponse(content=html_content, headers={"Cache-Control": "no-store"})
+
+
+async def _totp_card(db: AsyncSession, instance: OvpnInstance, client: OvpnClient) -> str:
+    """How to set up the one-time codes, for a server that asks for them."""
+    if not instance.require_totp or client.account_id is None:
+        return ""
+    shown = await identity.totp_enrolment(db, client.account_id)
+    if shown is None:
+        body = ('<p class="mb-0">Per collegarti servono nome utente, password e il codice della tua app di autenticazione, '
+                "già configurata. Se non hai più l'app, contatta l'amministratore.</p>")
+    else:
+        body = ('<p>Per collegarti, oltre a nome utente e password, serve un codice temporaneo. Apri un\'app di '
+                'autenticazione (Google Authenticator, Microsoft Authenticator, Aegis...) e inquadra il QR prima di '
+                'collegarti. Dopo il primo collegamento il QR non viene più mostrato.</p>'
+                f'<div class="text-center"><img src="data:image/png;base64,{shown["qr"]}" alt="QR" width="220" height="220">'
+                f'<div class="mt-2 small">Oppure inserisci la chiave: <code id="totp-secret">{html.escape(shown["secret"])}</code>'
+                "</div></div>")
+    return ('<div class="card shadow-lg mb-4"><div class="card-body"><h4 class="mb-3"><i class="ti ti-shield-lock me-2"></i>'
+            f"Codice temporaneo</h4>{body}</div></div>")
 
 
 @router.get("/download/{token}/file")

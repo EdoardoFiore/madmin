@@ -16,7 +16,7 @@ ACCOUNT = IdentityAccount(subject="s", login="mrossi", provider_id=uuid.uuid4())
 
 
 class Session:
-    """One client row: (account_id, suspended) or None."""
+    """One client row: (account_id, suspended, require_totp) or None."""
 
     def __init__(self, row):
         self.row = row
@@ -43,8 +43,8 @@ def req(**kw):
 def verdicts(monkeypatch):
     v = {"password": "ok", "token": "ok", "asked": []}
 
-    async def verify_password(_s, account_id, password, use=None):
-        v["asked"].append(("password", password, use))
+    async def verify_password(_s, account_id, password, use=None, second_factor=False, code=None):
+        v["asked"].append(("password", password, use) + ((code,) if second_factor else ()))
         return identity.Verdict(v["password"])
 
     async def still_valid(_s, account_id):
@@ -55,7 +55,7 @@ def verdicts(monkeypatch):
     return v
 
 
-def decide(row=(ACCOUNT.id, False), **kw):
+def decide(row=(ACCOUNT.id, False, False), **kw):
     return asyncio.run(auth.decide(Session(row), req(**kw)))
 
 
@@ -71,10 +71,10 @@ def test_password(verdicts):
 def test_the_certificate_comes_first(verdicts):
     """No password is tried for a client that is not this account's."""
     assert decide(row=None)[0] is False
-    assert decide(row=(None, False))[0] is False
-    assert decide(row=(uuid.uuid4(), False))[0] is False
+    assert decide(row=(None, False, False))[0] is False
+    assert decide(row=(uuid.uuid4(), False, False))[0] is False
     for state in ("password", "token"):  # left the directory's group
-        assert decide(row=(ACCOUNT.id, True), state=state)[::2] == (False, "suspended")
+        assert decide(row=(ACCOUNT.id, True, False), state=state)[::2] == (False, "suspended")
     assert decide(username="bob")[0] is False
     assert decide(username="")[0] is False
     assert verdicts["asked"] == []
@@ -92,12 +92,31 @@ def test_token(verdicts):
         assert not ok and reason.startswith("SESSION:")
 
 
+def test_one_time_code(verdicts):
+    asks = (ACCOUNT.id, False, True)
+    both = "SCRV1:czNjcmV0:MTIzNDU2"  # s3cret, 123456
+    assert decide(row=asks, password=both)[0] is True
+    assert decide(row=asks)[0] is True  # an old profile: no code, core.identity refuses it
+    assert decide(password=both)[0] is True  # no longer asked for: ignored
+    assert verdicts["asked"] == [("password", "s3cret", "vpn", "123456"), ("password", "s3cret", "vpn", ""),
+                                 ("password", "s3cret", "vpn")]
+    # not said which one was wrong
+    verdicts["password"] = "credentials"
+    wrong = decide(row=asks, password=both)
+    verdicts["password"] = "code"
+    assert wrong[1] == decide(row=asks, password=both)[1] == identity.MESSAGES["code"]
+    # connected before the codes were asked for
+    assert decide(row=asks, state="token")[1].startswith("SESSION:")
+    for odd in ("SCRV1:", "SCRV1:a:b", "SCRV1:/w==:MQ==", "p:SCRV1:YQ==:MQ=="):
+        assert auth.split_code(odd) == (odd, "")
+
+
 def test_answer_and_errors(monkeypatch, caplog):
     from core import database
     from core.events import service as events
     client, seen = MockMadmindClient(), []
     monkeypatch.setattr(auth, "get_client", lambda: client)
-    monkeypatch.setattr(database, "async_session_maker", lambda: Session((ACCOUNT.id, False)))
+    monkeypatch.setattr(database, "async_session_maker", lambda: Session((ACCOUNT.id, False, False)))
     monkeypatch.setattr(events, "emit", lambda *a, **k: seen.append((a, k)))
     asyncio.run(auth.handle(req()))
     assert client.ovpn_answers == [{"id": 7, "allow": True, "reason": ""}]

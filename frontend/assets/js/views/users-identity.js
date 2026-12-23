@@ -9,7 +9,7 @@
 import { apiGet, apiPost, apiPatch, apiPut, apiDelete } from '../api.js';
 import {
     showToast, confirmDialog, formatDate, emptyState, escapeHtml, actionAttrs, registerActions, debounce,
-    strengthMeter,
+    strengthMeter, copyButton,
 } from '../utils.js';
 import { checkPermission, getUser } from '../app.js';
 import { t } from '../i18n.js';
@@ -107,7 +107,8 @@ function personRow(a) {
             <td><code>${escapeHtml(a.login)}</code></td>
             <td>${directory ? `<span class="badge bg-blue-lt">${escapeHtml(a.provider || '')}</span>`
                 : `<span class="badge bg-secondary-lt">${escapeHtml(t('identity.local'))}</span>`}</td>
-            <td>${accountStateBadge(a.state, { showOk: true })}</td>
+            <td>${accountStateBadge(a.state, { showOk: true })}
+                ${a.totp === 'none' ? '' : `<span class="badge ${a.totp === 'on' ? 'bg-green-lt' : 'bg-orange-lt'}">${escapeHtml(t(`identity.totp.${a.totp}`))}</span>`}</td>
             <td>${a.panel_user ? `<span class="badge bg-purple-lt">${escapeHtml(a.panel_user)}</span>`
                 : '<span class="text-muted">-</span>'}</td>
             <td>${a.last_login ? escapeHtml(formatDate(a.last_login)) : `<span class="text-muted">${escapeHtml(t('users.never'))}</span>`}</td>
@@ -115,6 +116,7 @@ function personRow(a) {
                 ${directory && !a.panel_user ? iconButton('ti-layout-dashboard', 'identity.givePanel', 'identityPanel', a.id) : ''}
                 ${directory ? iconButton('ti-refresh', 'identity.checkNow', 'identityCheck', a.id)
                     : iconButton('ti-edit', 'common.edit', 'identityEditLocal', a.id)}
+                ${iconButton('ti-device-mobile', 'identity.totp.title', 'identityTotp', a.id)}
                 ${a.enabled ? iconButton('ti-ban', 'identity.block', 'identityBlock', a.id, 'warning')
                     : iconButton('ti-lock-open', 'identity.unblock', 'identityUnblock', a.id, 'success')}
                 ${iconButton('ti-trash', 'common.delete', 'identityDelete', a.id, 'danger')}` : ''}</td>
@@ -189,6 +191,46 @@ function panelForm(account) {
             await loadPeople();
             await onPanelUser(done.panel_user);
         },
+    });
+}
+
+function totpForm(account) {
+    const el = formModal({
+        id: 'totp-modal',
+        title: `${t('identity.totp.title')}: ${account.login}`,
+        submitLabel: t(account.totp === 'none' ? 'identity.totp.create' : 'identity.totp.renew'),
+        body: `
+            <p>${escapeHtml(t(`identity.totp.${account.totp}Hint`))}</p>
+            ${account.totp === 'none' ? '' : `
+            <button type="button" class="btn btn-outline-danger" id="totp-remove">
+                <i class="ti ti-trash me-1"></i>${escapeHtml(t('identity.totp.remove'))}</button>
+            <small class="form-hint">${escapeHtml(t('identity.totp.removeHint'))}</small>`}`,
+        submit: async () => {
+            const shown = await apiPost(`/identity/accounts/${account.id}/totp`);
+            await loadPeople();
+            showTotp(account, shown);
+        },
+    });
+    el.querySelector('#totp-remove')?.addEventListener('click', async () => {
+        if (!await attempt(() => apiDelete(`/identity/accounts/${account.id}/totp`), t('identity.saved'))) return;
+        bootstrap.Modal.getInstance(el).hide();
+        await loadPeople();
+    });
+}
+
+/** The secret, shown only now. */
+function showTotp(account, shown) {
+    formModal({
+        id: 'totp-shown-modal',
+        title: `${t('identity.totp.title')}: ${account.login}`,
+        submitLabel: t('common.close'),
+        body: `
+            <p>${escapeHtml(t('identity.totp.scan'))}</p>
+            <div class="text-center">
+                <img src="data:image/png;base64,${escapeHtml(shown.qr)}" alt="QR" width="220" height="220">
+                <div class="mt-2"><code id="totp-secret">${escapeHtml(shown.secret)}</code> ${copyButton('#totp-secret')}</div>
+            </div>`,
+        submit: async () => {},
     });
 }
 
@@ -409,6 +451,7 @@ function providerForm(p) {
 // --------------------------------------------------------------- actions
 
 registerActions({
+    identityTotp: (id) => totpForm(person(id)),
     identityPick: () => pickFromDirectory({
         paths: PATHS, title: t('identity.fromDirectory'), submitLabel: t('identity.addPeople'),
         submit: async (choice) => {

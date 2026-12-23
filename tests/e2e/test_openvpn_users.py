@@ -2,6 +2,10 @@
 OpenVPN client in a namespace, a real domain controller (Samba AD) in another.
 The accounts blocked here or disabled in the directory lose the VPN and the
 panel at once."""
+import base64
+import hashlib
+import hmac
+import re
 import time
 
 import pytest
@@ -42,12 +46,17 @@ class Peer:
     def __init__(self, iid, name, token):
         self.iid, self.name, self.token = iid, name, token
 
-    def connect(self, user, password):
+    def connect(self, user, password, code=None):
+        """`code`: sent as the client does after asking for it (static-challenge)."""
         self.stop()
         status, profile = request("GET", f"{BASE}/{self.iid}/clients/{self.name}/config", token=self.token)
         assert status == 200 and "\nauth-user-pass" in profile and "auth-nocache" in profile, profile
+        if code is not None:
+            assert '\nstatic-challenge "Authenticator code" 1\n' in profile, profile
+            password = "SCRV1:" + ":".join(base64.b64encode(v.encode()).decode() for v in (password, code))
         _write(CREDS, f"{user}\n{password}\n")
-        _write(OVPN_PEER_CONF, profile)
+        # without the directive: there is nobody to type
+        _write(OVPN_PEER_CONF, "".join(li for li in profile.splitlines(True) if not li.startswith("static-challenge")))
         sh("rm", "-f", LOG)
         sh("ip", "netns", "exec", "ovc", "openvpn", "--config", OVPN_PEER_CONF, "--auth-user-pass", CREDS,
            "--connect-retry", "1", "2", "--daemon", "e2e-peer", "--writepid", OVPN_PEER_PID, "--log", LOG)
@@ -177,6 +186,83 @@ def test_local_account(token, server):
     finally:
         status, out = request("DELETE", f"/api/identity/accounts/{person['id']}", token=token)
         assert status == 204, out
+
+
+def _code(secret, offset=0):
+    mac = hmac.new(base64.b32decode(secret), (int(time.time()) // 30 + offset).to_bytes(8, "big"), hashlib.sha1).digest()
+    at = mac[-1] & 15
+    return f"{(int.from_bytes(mac[at:at + 4], 'big') & 0x7FFFFFFF) % 10**6:06d}"
+
+
+def test_one_time_codes(token, server):
+    """The code of an authenticator app besides the password: set up from the
+    download link, asked at the login, not at the reconnections."""
+    status, person = request("POST", "/api/identity/accounts", {"login": "e2e.totp", "password": LOCAL_PW}, token=token)
+    assert status == 201 and person["totp"] == "none", person
+    account = f"/api/identity/accounts/{person['id']}"
+    peer = Peer(server, "totp-pc", token)
+
+    def state():
+        return next(a["totp"] for a in request("GET", "/api/identity/accounts?q=e2e.totp", token=token)[1])
+
+    def page():
+        status, text = request("GET", "/api/modules/openvpn/download/e2e-totp")
+        assert status == 200, text
+        found = re.search(r'id="totp-secret">([A-Z2-7]+)<', text)
+        return found and found.group(1)
+    try:
+        status, client = request("POST", f"{BASE}/{server}/clients",
+                                 {"name": "totp-pc", "account_id": person["id"]}, token=token, timeout=300)
+        assert status == 201, client
+        _db("INSERT INTO ovpn_magic_token (token, client_id, created_at, expires_at) "
+            f"VALUES ('e2e-totp', '{client['id']}', now(), now() + interval '1 day') RETURNING token")
+        assert page() is None  # not asked for
+        status, out = request("PATCH", f"{BASE}/{server}", {"require_totp": True}, token=token)
+        assert status == 200, out
+        peer.connect("e2e.totp", LOCAL_PW)
+        peer.wait_refused("one-time codes not set up")
+        secret = page()
+        assert secret and page() == secret and state() == "pending"
+        peer.connect("e2e.totp", LOCAL_PW)  # an old profile
+        peer.wait_refused("one-time code required")
+        peer.connect("e2e.totp", LOCAL_PW, _code(secret, 9))
+        peer.wait_refused("wrong user name, password or code")
+        peer.connect("e2e.totp", "wrong", _code(secret))
+        peer.wait_refused("wrong user name, password or code")
+        used = _code(secret)
+        peer.connect("e2e.totp", LOCAL_PW, used)
+        peer.wait_up()
+        assert state() == "on" and page() is None
+
+        peer.signal("USR1")  # with the token
+        time.sleep(3)
+        peer.wait_up()
+        peer.connect("e2e.totp", LOCAL_PW, used)
+        peer.wait_refused("wrong user name, password or code", was_up=True)
+        time.sleep(31)
+        peer.connect("e2e.totp", LOCAL_PW, _code(secret))
+        peer.wait_up()
+
+        # phone lost: out, and set up again
+        assert request("DELETE", f"{account}/totp", token=token)[0] == 204
+        wait_for(lambda: not peer.connected(), timeout=20, what="totp-pc disconnected")
+        assert state() == "none" and page() not in (None, secret)
+        status, shown = request("POST", f"{account}/totp", token=token)
+        assert status == 200 and shown["secret"] == page(), shown
+
+        # no longer asked: the profile that asks for it still works
+        peer.stop()
+        status, profile = request("GET", f"{BASE}/{server}/clients/totp-pc/config", token=token)
+        assert status == 200 and "static-challenge" in profile
+        assert request("PATCH", f"{BASE}/{server}", {"require_totp": False}, token=token)[0] == 200
+        assert "static-challenge" not in request("GET", f"{BASE}/{server}/clients/totp-pc/config", token=token)[1]
+        peer.connect("e2e.totp", LOCAL_PW)
+        peer.wait_up()
+        for unit in ("madmin", "madmind", f"openvpn-server@{server}"):
+            assert shown["secret"] not in sh("journalctl", "-u", unit, "--no-pager", "-o", "cat").stdout, unit
+    finally:
+        peer.stop()
+        request("DELETE", account, token=token)
 
 
 # --- Active Directory ----------------------------------------------------------------

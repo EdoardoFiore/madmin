@@ -23,6 +23,13 @@ def test_local_person(app, errors, api_token):
         row.wait_for()
         assert "Ui <b>Person</b>" in row.inner_text()
 
+        row.locator("[data-action=identityTotp]").click()
+        app.click("#totp-modal button[type=submit]")
+        app.wait_for_selector("#totp-shown-modal.show #totp-secret")
+        app.click("#totp-shown-modal button[type=submit]")
+        app.wait_for_selector("#totp-shown-modal", state="detached")
+        assert "2FA da confermare" in row.inner_text()
+
         row.locator("[data-action=identityBlock]").click()
         app.locator("[id^=confirm-modal].show [id$=-confirm]").click()
         row.locator("[data-action=identityUnblock]").wait_for()

@@ -60,6 +60,11 @@ class IdentityAccount(SQLModel, table=True):
     directory_state: str = Field(default="ok", max_length=20)  # ok | disabled | expired | missing
     password_hash: Optional[str] = Field(default=None, max_length=255)  # local accounts only
 
+    # One-time codes (totp.py): encrypted secret, whether a login used it, last step used
+    totp_secret: Optional[str] = Field(default=None, max_length=255)
+    totp_confirmed: bool = Field(default=False)
+    totp_last_step: Optional[int] = Field(default=None)
+
     # When a password was last accepted; emptied when the account's sessions are
     # closed, so an OpenVPN token issued before opens nothing any more
     password_ok_at: Optional[datetime] = Field(default=None)
@@ -236,6 +241,7 @@ class AccountRead(SQLModel):
     last_login: Optional[datetime]
     last_check: Optional[datetime]
     panel_user: Optional[str] = None
+    totp: str = "none"  # one-time codes: none | pending | on
     profiles: List[str] = []  # names of the access profiles they are in
 
 

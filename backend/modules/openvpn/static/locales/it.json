@@ -295,5 +295,13 @@
     "keep": "Mantieni a mano",
     "keepConfirm": "{name} potrà collegarsi di nuovo e non seguirà più i gruppi della directory. Continuare?",
     "kept": "Client mantenuto a mano"
+  },
+  "totp": {
+    "label": "Richiedi anche il codice temporaneo (2FA)",
+    "desc": "Con la password serve il codice di un'app di autenticazione. Ogni persona lo configura dalla pagina del link del suo profilo VPN (email o QR), oppure lo crei tu in Utenti → Persone.",
+    "onConfirm": "I profili già distribuiti vanno scaricati di nuovo: quelli vecchi non chiedono il codice e vengono rifiutati. Manda a ogni persona il link del profilo: la pagina mostra anche il QR per l'app. Chi è collegato senza codice viene fermato al prossimo rinnovo della sessione, entro un'ora circa.",
+    "offConfirm": "Da ora basteranno certificato e password. I profili già distribuiti continuano a funzionare: il codice verrà chiesto ma ignorato.",
+    "notReady": "2FA non configurata",
+    "notReadyHint": "Questa persona non ha ancora usato un codice temporaneo: mandale il link del profilo, la pagina mostra il QR per l'app."
   }
 }

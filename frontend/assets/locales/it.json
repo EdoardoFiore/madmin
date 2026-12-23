@@ -1141,7 +1141,11 @@
                 "openvpn.clients_created": "{instance}: client creati dai profili di accesso ({clients})",
                 "openvpn.clients_suspended": "{instance}: client sospesi ({clients})",
                 "openvpn.client_kept": "{instance}: client {object} mantenuto a mano",
-                "openvpn.links_not_sent": "Link del profilo VPN non inviato a {count} client ({clients})"
+                "openvpn.links_not_sent": "Link del profilo VPN non inviato a {count} client ({clients})",
+                "identity.totp_created": "Nuovo codice temporaneo per {object}",
+                "identity.totp_removed": "Codice temporaneo di {object} rimosso",
+                "openvpn.totp_required": "{instance}: codice temporaneo richiesto",
+                "openvpn.totp_not_required": "{instance}: codice temporaneo non più richiesto"
             }
         },
         "blocked": {
@@ -1831,6 +1835,19 @@
             "previewNoEmail": "Senza email nella directory: {n}",
             "tooMany": "Troppe persone: al massimo 2000 per profilo.",
             "deleteConfirm": "Eliminare il profilo {name}? Le sue {n} persone perdono subito gli accessi che dava."
+        },
+        "totp": {
+            "title": "Codice temporaneo",
+            "on": "2FA attiva",
+            "pending": "2FA da confermare",
+            "create": "Crea",
+            "renew": "Crea nuovo",
+            "remove": "Rimuovi",
+            "noneHint": "Per i server VPN che chiedono il codice temporaneo. Di solito la persona lo configura da sé, dalla pagina del link per scaricare il profilo VPN. Qui puoi crearlo tu e mostrarle il QR. Le sue sessioni aperte vengono chiuse.",
+            "pendingHint": "Il codice è stato creato ma non ancora usato: la pagina del link per scaricare il profilo mostra ancora il QR. Con uno nuovo, quello vecchio smette di funzionare e le sessioni aperte vengono chiuse.",
+            "onHint": "La persona usa già i codici. Con uno nuovo, quello vecchio smette di funzionare e le sessioni aperte vengono chiuse.",
+            "removeHint": "Telefono perso: rimuovilo e mandale un nuovo link del profilo VPN, dalla pagina che si apre lo configura di nuovo. Le sessioni aperte vengono chiuse.",
+            "scan": "Da inquadrare con un'app di autenticazione. La chiave viene mostrata solo ora."
         }
     }
 }

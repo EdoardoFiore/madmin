@@ -7,6 +7,10 @@ What modules (and the panel login) may ask about people.
     sources, search_users, search_groups, import_accounts, list_accounts
                       the directory picker, behind the module's own permission
 
+    totp_ready, totp_enrolment
+                      one-time codes: whether a login has used them, what to
+                      show to set them up
+
     granted, users_of, forget, give_soon
                       access profiles: whether one gives this, which ones do,
                       something was deleted, tell the module again
@@ -28,7 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.timeutil import utcnow
 
-from . import service
+from . import service, totp
 from .access import Grant, forget, give_soon, granted, users_of
 from .ldap_client import DirectoryError, Refused
 from .models import AccountRead, IdentityAccount, IdentityProvider, ImportRequest, SourceRead
@@ -37,11 +41,15 @@ logger = logging.getLogger(__name__)
 
 __all__ = ["IdentityAccount", "Verdict", "MESSAGES", "matches", "verify_password", "still_valid", "sources",
            "search_users", "search_groups", "import_accounts", "list_accounts", "Grant",
-           "granted", "users_of", "forget", "give_soon"]
+           "granted", "users_of", "forget", "give_soon", "totp_ready", "totp_enrolment"]
 
 # Told to who is signing in (English, plain ASCII: VPN clients show it as it is)
 MESSAGES = {
     "credentials": "wrong user name or password",
+    # (the same for a wrong password when a code is asked: it does not say which)
+    "code": "wrong user name, password or code",
+    "code_missing": "one-time code required: download the profile again",
+    "code_not_set_up": "one-time codes not set up: ask for the download link",
     "blocked": "account disabled",
     "disabled": "account disabled",
     "expired": "account expired",
@@ -89,8 +97,11 @@ def matches(account: IdentityAccount, typed: str) -> bool:
 
 
 async def verify_password(session: AsyncSession, account_id: uuid.UUID, password: str,
-                          use: Optional[str] = None) -> Verdict:
-    """The account's password, and that it may sign in. `use` names who asks
+                          use: Optional[str] = None, second_factor: bool = False,
+                          code: Optional[str] = None) -> Verdict:
+    """The account's password, and that it may sign in. `second_factor`: also
+    the one-time code, looked at first, so that with a wrong one the directory
+    is not asked and no attempt is spent in the domain. `use` names who asks
     and counts the failures under MADMIN's own login limits, so guessing here
     does not lock the account in the domain; without it the caller does. Commits."""
     from core.auth.rate_limiter import login_rate_limiter
@@ -98,13 +109,23 @@ async def verify_password(session: AsyncSession, account_id: uuid.UUID, password
     account = await session.get(IdentityAccount, account_id)
     if account is None:
         return Verdict("missing")
+    if second_factor and totp.state(account) == "none":
+        return Verdict("code_not_set_up")
+    if second_factor and not code:
+        return Verdict("code_missing")
     key = f"{use}:{account.id}"[:64] if use else None
     if key:
         try:
             login_rate_limiter.begin_attempt(key)
         except HTTPException:
             return Verdict("limited")
-    verdict = await _verify(session, account, password)
+    step = totp.match(account, code) if second_factor else None
+    if second_factor and step is None:
+        verdict = Verdict("code")
+    else:
+        verdict = await _verify(session, account, password)
+        if verdict.ok and second_factor and not await totp.consume(session, account, step):
+            verdict = Verdict("code")
     if key and verdict.code in ("ok", "unreachable"):
         await login_rate_limiter.record_success(session, key)
     elif key:
@@ -160,6 +181,16 @@ async def still_valid(session: AsyncSession, account_id: uuid.UUID) -> Verdict:
     if state == "ok" and account.password_ok_at is None:
         state = "credentials"  # its sessions were closed: the password again
     return Verdict(state)
+
+
+def totp_ready(account: IdentityAccount) -> bool:
+    return totp.state(account) == "on"
+
+
+async def totp_enrolment(session: AsyncSession, account_id: uuid.UUID) -> Optional[dict]:
+    """{"secret", "qr": base64 PNG} for this person's authenticator app, or
+    None when it is in use already. Only for a page reserved to them."""
+    return await totp.enrolment(session, account_id)
 
 
 # --- Directory picker ----------------------------------------------------------------

@@ -9,6 +9,7 @@ A comprehensive OpenVPN server management module with PKI, certificate renewal, 
 - **Certificate Renewal** - Renew server and client certificates via UI
 - **TCP & UDP Support** - Choose protocol per instance
 - **User Logins** - User name and password besides the certificate, local or Active Directory accounts
+- **One-Time Codes** - Optional TOTP besides the password, set up from the download page
 - **Access by Directory Group** - Clients made and suspended following the groups (core access profiles)
 - **Client Management** - Create, revoke clients with QR code and config download
 - **Firewall Groups** - Group clients and apply specific firewall rules

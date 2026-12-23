@@ -295,5 +295,13 @@
     "keep": "Keep by hand",
     "keepConfirm": "{name} will be able to connect again and will no longer follow the directory groups. Continue?",
     "kept": "Client kept by hand"
+  },
+  "totp": {
+    "label": "Also require a one-time code (2FA)",
+    "desc": "Besides the password, the code of an authenticator app. Each person sets it up on the page of their VPN profile link (email or QR), or you create it in Users → People.",
+    "onConfirm": "Profiles already handed out must be downloaded again: the old ones do not ask for the code and are refused. Send everybody the profile link: its page also shows the QR for the app. Who is connected without a code is stopped at the next session renewal, within about an hour.",
+    "offConfirm": "From now on certificate and password are enough. Profiles already handed out keep working: the code is asked for but ignored.",
+    "notReady": "2FA not set up",
+    "notReadyHint": "This person has not used a one-time code yet: send them the profile link, its page shows the QR for the app."
   }
 }

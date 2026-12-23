@@ -73,6 +73,8 @@ class OvpnInstance(SQLModel, table=True):
     # Server-only: who may connect. "cert" = whoever has a client's certificate;
     # "cert_password" = also the password of the account the client belongs to
     auth_mode: str = Field(default="cert", max_length=20)
+    # and the one-time code of that account (only with "cert_password")
+    require_totp: bool = Field(default=False)
 
     # Status
     status: str = Field(default="stopped")  # "stopped", "running"
@@ -253,6 +255,7 @@ class OvpnInstanceRead(SQLModel):
     site_to_site_lans: List[str] = []
     nat_lan: Optional[bool] = None
     auth_mode: str = "cert"
+    require_totp: bool = False
     status: str
     endpoint: Optional[str] = None
     ca_cert_expiry: Optional[datetime] = None

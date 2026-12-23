@@ -24,7 +24,7 @@ from core.concurrency import spawn_background
 from core.secrets import decrypt_setting
 from core.timeutil import utcnow
 
-from . import ldap_client
+from . import ldap_client, totp
 from .ldap_client import Config, DirectoryError, Person
 from .models import AccessMember, AccessProfile, AccountRead, IdentityAccount, IdentityProvider
 
@@ -134,7 +134,7 @@ async def read_accounts(session: AsyncSession, accounts: Iterable[IdentityAccoun
             id=a.id, provider_id=a.provider_id, provider=p.name if p else None, login=a.login, upn=a.upn,
             display_name=a.display_name or a.login, email=a.email, enabled=a.enabled, state=state_of(a, p),
             last_login=a.last_login, last_check=a.last_check, panel_user=users.get(a.id),
-            profiles=profiles.get(a.id, [])))
+            totp=totp.state(a), profiles=profiles.get(a.id, [])))
     return out
 
 
