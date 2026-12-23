@@ -14,6 +14,10 @@
 //! configuration again and reloads Kea when it changed (an interface came
 //! up, the file was edited) or starts it when it should run and does not.
 //! The last configuration is kept and applied again when madmind starts.
+//!
+//! Requests of this machine's own cards are dropped: Ubuntu asks for an
+//! address on every card netplan does not mention, and one on the same bridge
+//! as the LAN would get a second address of the network served here.
 
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::net::UnixStream;
@@ -113,8 +117,8 @@ fn subnet(s: &DhcpSubnet, present: bool) -> Value {
 }
 
 /// The configuration as Kea takes it, and the interfaces left out because
-/// they are not present.
-pub fn config(spec: &DhcpApply, present: &dyn Fn(&str) -> bool) -> (Value, Vec<String>) {
+/// they are not present. `own`: this machine's MAC addresses, not served.
+pub fn config(spec: &DhcpApply, present: &dyn Fn(&str) -> bool, own: &[String]) -> (Value, Vec<String>) {
     let mut interfaces: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     for s in &spec.subnets {
@@ -124,7 +128,7 @@ pub fn config(spec: &DhcpApply, present: &dyn Fn(&str) -> bool) -> (Value, Vec<S
         }
     }
     let subnets: Vec<Value> = spec.subnets.iter().map(|s| subnet(s, present(&s.interface))).collect();
-    let v = json!({"Dhcp4": {
+    let mut v = json!({"Dhcp4": {
         "interfaces-config": {
             "interfaces": interfaces,
             // an address not assigned yet: retried rather than given up
@@ -139,6 +143,11 @@ pub fn config(spec: &DhcpApply, present: &dyn Fn(&str) -> bool) -> (Value, Vec<S
         "subnet4": subnets,
         "loggers": [{"name": "kea-dhcp4", "output-options": [{"output": "stdout"}], "severity": "INFO"}],
     }});
+    if !own.is_empty() {
+        let test: Vec<String> = own.iter().map(|m| format!("pkt4.mac == 0x{}", m.replace(':', ""))).collect();
+        // the class Kea drops the packets of
+        v["Dhcp4"]["client-classes"] = json!([{"name": "DROP", "test": test.join(" or ")}]);
+    }
     (v, missing)
 }
 
@@ -149,6 +158,24 @@ pub fn render(v: &Value) -> String {
 
 fn present_in(net: &Path) -> impl Fn(&str) -> bool + '_ {
     move |name: &str| net.join(name).exists()
+}
+
+/// MAC addresses of the physical cards, sorted. Virtual interfaces come and
+/// go, and Ubuntu asks for no address on them.
+fn own_macs(net: &Path) -> Vec<String> {
+    let Ok(dir) = std::fs::read_dir(net) else { return Vec::new() };
+    let mut macs: Vec<String> = dir
+        .flatten()
+        .filter(|e| e.path().join("device").exists())
+        .filter_map(|e| std::fs::read_to_string(e.path().join("address")).ok())
+        .map(|m| m.trim().to_ascii_lowercase())
+        .filter(|m| {
+            m.len() == 17 && m != "00:00:00:00:00:00" && m.split(':').all(|b| u8::from_str_radix(b, 16).is_ok())
+        })
+        .collect();
+    macs.sort();
+    macs.dedup();
+    macs
 }
 
 // --- Kea ---------------------------------------------------------------------------
@@ -228,7 +255,7 @@ fn put_back(p: &Paths, old: Option<&str>) {
 
 pub fn apply_blocking(p: &Paths, spec: &DhcpApply) -> DhcpApplyReply {
     let mut reply = DhcpApplyReply::default();
-    let (v, missing) = config(spec, &present_in(&p.net));
+    let (v, missing) = config(spec, &present_in(&p.net), &own_macs(&p.net));
     reply.missing_interfaces = missing;
     let text = render(&v);
     // Read the previous config only when it is a real file. If a lower-privileged
@@ -420,7 +447,7 @@ impl Dhcp {
         let p = self.paths.clone();
         let running = spec.running;
         let needed = tokio::task::spawn_blocking(move || {
-            let (v, _) = config(&spec, &present_in(&p.net));
+            let (v, _) = config(&spec, &present_in(&p.net), &own_macs(&p.net));
             let text = render(&v);
             if failed.as_deref() == Some(text.as_str()) {
                 return None;
@@ -450,7 +477,7 @@ impl Dhcp {
         let p = self.paths.clone();
         let (reply, spec, text) = tokio::task::spawn_blocking(move || {
             let r = apply_blocking(&p, &spec);
-            let text = render(&config(&spec, &present_in(&p.net)).0);
+            let text = render(&config(&spec, &present_in(&p.net), &own_macs(&p.net)).0);
             (r, spec, text)
         })
         .await
@@ -478,9 +505,12 @@ impl Dhcp {
 
     pub async fn render(&self, spec: DhcpApply) -> DhcpRenderReply {
         let p = self.paths.clone();
-        tokio::task::spawn_blocking(move || DhcpRenderReply { config: render(&config(&spec, &present_in(&p.net)).0) })
-            .await
-            .unwrap_or_default()
+        tokio::task::spawn_blocking(move || {
+            let (v, _) = config(&spec, &present_in(&p.net), &own_macs(&p.net));
+            DhcpRenderReply { config: render(&v) }
+        })
+        .await
+        .unwrap_or_default()
     }
 
     pub async fn status(&self) -> DhcpStatusReply {
@@ -548,7 +578,7 @@ mod tests {
 
     #[test]
     fn configuration() {
-        let (v, missing) = config(&spec(), &|_| true);
+        let (v, missing) = config(&spec(), &|_| true, &[]);
         assert!(missing.is_empty());
         let d = &v["Dhcp4"];
         assert_eq!(d["interfaces-config"]["interfaces"], json!(["lan0"]));
@@ -575,10 +605,36 @@ mod tests {
         assert!(text.starts_with(HEADER), "{text}");
 
         // an interface not present: left out, its subnet kept without it
-        let (v, missing) = config(&spec(), &|_| false);
+        let (v, missing) = config(&spec(), &|_| false, &[]);
         assert_eq!(missing, vec!["lan0".to_string()]);
         assert_eq!(v["Dhcp4"]["interfaces-config"]["interfaces"], json!([]));
         assert!(v["Dhcp4"]["subnet4"][0].get("interface").is_none());
+        assert!(v["Dhcp4"].get("client-classes").is_none());
+    }
+
+    /// The cards of this machine are not served.
+    #[test]
+    fn own_cards_dropped() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        for (name, mac, physical) in [
+            ("ens19", "bc:24:11:6a:3b:64\n", true),
+            ("ens18", "02:BC:E9:6F:7A:D0\n", true),
+            ("ens20", "00:00:00:00:00:00\n", true),
+            ("veth0", "02:00:00:00:00:01\n", false),
+        ] {
+            let card = dir.path().join(name);
+            std::fs::create_dir_all(if physical { card.join("device") } else { card.clone() })
+                .and_then(|()| std::fs::write(card.join("address"), mac))
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        let macs = own_macs(dir.path());
+        assert_eq!(macs, ["02:bc:e9:6f:7a:d0", "bc:24:11:6a:3b:64"]);
+        let (v, _) = config(&spec(), &|_| true, &macs);
+        assert_eq!(
+            v["Dhcp4"]["client-classes"],
+            json!([{"name": "DROP", "test": "pkt4.mac == 0x02bce96f7ad0 or pkt4.mac == 0xbc24116a3b64"}])
+        );
+        assert!(own_macs(Path::new("/nonexistent")).is_empty());
     }
 
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {

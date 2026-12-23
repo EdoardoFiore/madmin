@@ -8,6 +8,19 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.61.1] - 2026-12-23
+
+A MADMIN with more than one card on the bridge of its LAN.
+
+### Fixed
+
+- **DHCP**: the server no longer gives addresses to MADMIN's own cards. Ubuntu asks for one on every card netplan does
+  not mention: those on the same bridge as the LAN got addresses of the network MADMIN itself serves. An address
+  already taken this way goes at the next reboot, or when its lease ends.
+- Each card answers ARP only for its own addresses (`arp_ignore=1`, `arp_announce=2`, in
+  `/etc/sysctl.d/98-madmin-arp.conf`). With two cards in the same network the clients could send their traffic to the
+  wrong one, where the firewall drops it: no DNS and no Internet. Applied by the update, without a reboot.
+
 ## [2.61.0] - 2026-12-23
 
 An automation can tell a machine that has just started from one that is stable.

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -66,6 +67,14 @@ def browses(dev):
     """The client opens a connection to the Internet through this machine."""
     return sh("ip", "netns", "exec", f"c-{dev}", "curl", "-s", "-o", "/dev/null", "--max-time", "10", "-w",
               "%{http_code}", "http://1.1.1.1/", check=False).stdout.strip() not in ("", "000")
+
+
+def resolves(dev=None):
+    """A name asked over UDP to the servers the DHCP gives; from the client
+    behind `dev`, or from this machine."""
+    inside = ["ip", "netns", "exec", f"c-{dev}"] if dev else []
+    return [s for s in ("8.8.8.8", "1.1.1.1")
+            if sh(*inside, "timeout", "8", "busybox", "nslookup", "github.com", s, check=False).returncode == 0]
 
 
 def managed(token):
@@ -160,6 +169,56 @@ def test_client_gets_an_address_and_browses(token):
     assert got and got["router"] == "10.77.0.1" and got["dns"].split() == ["8.8.8.8", "1.1.1.1"], got
     assert 100 <= int(got["ip"].rsplit(".", 1)[1]) <= 200, got
     assert browses(dev)
+    here = resolves()
+    assert here, "no DNS from the runner itself"
+    assert resolves(dev) == here
+
+
+@only("auto", "list")
+def test_own_cards_get_no_address(token):
+    """A request with the MAC of one of this machine's cards is not answered."""
+    dev = managed(token)["interface"]
+    mac = json.loads(sh("ip", "-j", "link", "show", wan()).stdout)[0]["address"]
+    ns = ("ip", "-n", f"c-{dev}", "link", "set", "eth0", "address")
+    before = json.loads(sh("ip", "-n", f"c-{dev}", "-j", "link", "show", "eth0").stdout)[0]["address"]
+    sh(*ns, mac)
+    try:
+        assert lease(dev, attempts=3) is None
+    finally:
+        sh(*ns, before)
+    assert lease(dev)
+
+
+@only("auto", "list")
+def test_second_card_on_the_bridge_of_the_lan(token):
+    """Another card of this machine, with an address of the same network: the
+    client still reaches the gateway through the right one."""
+    dev = managed(token)["interface"]
+    ns = f"c-{dev}"
+    inside = ("ip", "-n", ns)
+    sh(*inside, "addr", "flush", "dev", "eth0")
+    sh("ip", "link", "add", "lan-x", "type", "veth", "peer", "name", "port-x", "netns", ns)
+    try:
+        sh(*inside, "link", "add", "br0", "type", "bridge")
+        for port in ("eth0", "port-x"):
+            sh(*inside, "link", "set", port, "master", "br0", "up")
+        sh(*inside, "link", "set", "br0", "up")
+        sh(*inside, "addr", "add", "10.77.0.240/24", "dev", "br0")
+        sh(*inside, "route", "replace", "default", "via", "10.77.0.1")
+        sh("ip", "addr", "add", "10.77.0.241/24", "dev", "lan-x")
+        sh("ip", "link", "set", "lan-x", "up")
+        time.sleep(2)
+        right = json.loads(sh("ip", "-j", "link", "show", dev).stdout)[0]["address"]
+        for _ in range(8):
+            sh(*inside, "neigh", "flush", "dev", "br0")
+            assert browses(dev)
+            seen = json.loads(sh(*inside, "-j", "neigh", "show", "10.77.0.1").stdout)
+            assert [n.get("lladdr") for n in seen] == [right], seen
+        assert resolves(dev)
+    finally:
+        sh("ip", "link", "del", "lan-x", check=False)
+        sh(*inside, "link", "del", "br0", check=False)
+        sh(*inside, "addr", "flush", "dev", "eth0", check=False)
 
 
 @only("auto", "list")

@@ -77,3 +77,20 @@ def test_owner_changed_without_following_links(prepare, tmp_path, monkeypatch):
     done.clear()
     prepare.own(str(top), 0o750, os.getuid(), os.getgid())
     assert done == []
+
+
+def test_arp_settings_once(prepare, tmp_path, monkeypatch):
+    path = tmp_path / "98-madmin-arp.conf"
+    monkeypatch.setattr(prepare, "SYSCTL", str(path))
+    prepare.arp()
+    assert "all.arp_ignore = 1" in path.read_text() and "all.arp_announce = 2" in path.read_text()
+    prepare.arp()
+    assert prepare.commands == [("sysctl", "-q", "-p", str(path))]
+
+    # a kernel that refuses them does not keep MADMIN down
+    def refuse(*cmd):
+        raise prepare.PrepareError("bad")
+    monkeypatch.setattr(prepare, "run", refuse)
+    path.unlink()
+    prepare.arp()
+    assert path.exists()

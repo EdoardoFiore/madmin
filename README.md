@@ -74,7 +74,7 @@ browser ──HTTPS :7443──> nginx ──unix socket──> madmin ──typ
 |---|---|---|---|
 | `madmin` | Python, FastAPI | user `madmin`, no capabilities | UI and API, database, users and permissions, agent of the manager |
 | `madmind` | Rust | root, systemd sandbox, no network port | The only one that changes the system. Checks every value it receives again and keeps the last applied state |
-| `madmin-prepare` | Python | root, before every start | User, directories and nginx's way to the backend |
+| `madmin-prepare` | Python | root, before every start | User, directories, nginx's way to the backend, ARP settings |
 | `madmin-firewall-boot` | shell, madmind | root, before the network | Loads the last confirmed ruleset, or one that drops all inbound and forwarded traffic |
 
 The backend asks for a desired state ("these WireGuard interfaces", "this ruleset"); `madmind` writes
