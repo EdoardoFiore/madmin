@@ -130,6 +130,10 @@ pub struct OvpnServer {
     /// Every client that may connect (one CCD file each).
     #[serde(default)]
     pub clients: Vec<OvpnCcd>,
+    /// Clients give a username and a password besides their certificate; the
+    /// backend answers each login ([`OvpnAuthWait`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub user_auth: bool,
     /// The server's PKI, written into `/etc/openvpn/server/<id>/`.
     pub pki: OvpnServerPki,
 }
@@ -424,6 +428,91 @@ pub struct OvpnKillReply {
     pub killed: bool,
 }
 
+// --- User authentication --------------------------------------------------------------
+
+/// Longest `ovpn_auth_wait`, in seconds.
+pub const AUTH_WAIT_MAX: u32 = 60;
+
+/// Take the logins waiting for an answer; with none, wait for the first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OvpnAuthWait {
+    pub timeout_s: u32,
+}
+
+impl OvpnAuthWait {
+    pub fn check(&self) -> Result<(), String> {
+        if self.timeout_s > AUTH_WAIT_MAX {
+            return Err(format!("timeout_s: at most {AUTH_WAIT_MAX}"));
+        }
+        Ok(())
+    }
+}
+
+/// What the client proved itself with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OvpnAuthState {
+    /// `password` is what the user typed.
+    #[default]
+    Password,
+    /// A token this server gave after a login, checked by OpenVPN: only the
+    /// account is left to check.
+    Token,
+    /// A token that is no longer good: the user must type the password again.
+    Expired,
+}
+
+/// A login (or a renegotiation) waiting for an answer. Debug never shows the password.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OvpnAuthRequest {
+    pub id: u64,
+    /// The server instance.
+    pub instance: String,
+    /// Of the client's certificate, already verified.
+    pub common_name: String,
+    pub username: String,
+    pub password: String,
+    pub state: OvpnAuthState,
+    /// Where the client connects from.
+    pub address: String,
+    /// The session is up: a renegotiation, not a new login.
+    pub reauth: bool,
+}
+
+impl fmt::Debug for OvpnAuthRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OvpnAuthRequest")
+            .field("id", &self.id)
+            .field("instance", &self.instance)
+            .field("common_name", &self.common_name)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Each login is handed out once.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OvpnAuthWaitReply {
+    pub requests: Vec<OvpnAuthRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OvpnAuthDecide {
+    pub id: u64,
+    pub allow: bool,
+    /// Told to the client when refused.
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OvpnAuthDecideReply {
+    /// False when the login was no longer waiting (gone, already refused).
+    pub delivered: bool,
+}
+
 // --- Instances from before 2.27.0 ------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -510,6 +599,7 @@ mod tests {
                     address: "10.8.0.2".parse().unwrap_or_else(|e| panic!("{e}")),
                     iroutes: vec![net("192.168.50.0/24")],
                 }],
+                user_auth: false,
                 pki: OvpnServerPki {
                     ca: "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----".into(),
                     cert: "-----BEGIN CERTIFICATE-----\nSRV\n-----END CERTIFICATE-----".into(),

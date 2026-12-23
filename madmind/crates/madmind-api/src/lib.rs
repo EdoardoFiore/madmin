@@ -118,6 +118,10 @@ pub enum Call {
     OvpnStatus,
     /// Disconnect a client of an OpenVPN server.
     OvpnKill(openvpn::OvpnKill),
+    /// Logins of the OpenVPN servers with user authentication, to be answered.
+    OvpnAuthWait(openvpn::OvpnAuthWait),
+    /// The answer to one of them.
+    OvpnAuthDecide(openvpn::OvpnAuthDecide),
     /// Bring the DNS server (BIND9) to the given configuration ([`dns`]).
     DnsApply(dns::DnsApply),
     /// Check a DNS configuration as `dns_apply` would, changing nothing.

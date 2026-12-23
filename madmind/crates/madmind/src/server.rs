@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use madmind_api::openvpn::{OvpnAuthDecideReply, OvpnAuthWaitReply};
 use madmind_api::pki::OvpnProfileReply;
 use madmind_api::secrets::{SecretInfoReply, SecretKeyReply, WgClientConfigReply};
 use madmind_api::{
@@ -458,6 +459,18 @@ async fn handle(
             },
         },
         Call::OvpnStatus => Response::ok(request.id, &svc.ovpn.status().await),
+        Call::OvpnAuthWait(req) => match req.check() {
+            Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
+            Ok(()) => {
+                let requests = svc.ovpn.auth.wait(Duration::from_secs(req.timeout_s.into())).await;
+                Response::ok(request.id, &OvpnAuthWaitReply { requests })
+            }
+        },
+        Call::OvpnAuthDecide(req) => {
+            let verdict = if req.allow { Ok(()) } else { Err(req.reason.as_str()) };
+            let delivered = svc.ovpn.auth.decide(req.id, verdict).await;
+            Response::ok(request.id, &OvpnAuthDecideReply { delivered })
+        }
         Call::DnsApply(req) => match req.check() {
             Err(e) => Response::err(request.id, ErrorCode::Invalid, e),
             Ok(()) => match svc.dns.apply(req).await {

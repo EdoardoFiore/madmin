@@ -23,6 +23,7 @@ mod network;
 mod nflog;
 mod nl;
 mod ovpn;
+mod ovpn_auth;
 mod panel;
 mod pki;
 mod revproxy;
