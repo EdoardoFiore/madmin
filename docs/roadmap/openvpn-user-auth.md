@@ -7,9 +7,8 @@ certificate. A stolen `.ovpn` profile alone is then not enough to connect, and a
 by disabling the user without revoking the certificate. TOTP is a second step.
 
 The accounts belong to the core, not to this module: they are the `local` provider of
-[identity providers](identity-providers.md), so Active Directory and Entra ID plug into the same
-mechanism later. This plan covers the management channel and local accounts; the directory logins
-are in that plan.
+[identity providers](identity-providers.md), so Active Directory plugs into the same mechanism.
+This plan covers the management channel and local accounts; the directory login is in that plan.
 
 Not in scope: RADIUS; panel accounts for VPN users (a VPN account gives no access to the panel).
 

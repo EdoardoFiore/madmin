@@ -35,4 +35,4 @@ what cannot be tried there. To create a test VM on Windows: [VM with Multipass](
 
 - [MADMIN 2 architecture](madmin2/architecture.md): processes, subsystems, design choices.
 - [Roadmap after GA](roadmap/README.md): plans for OpenVPN user authentication, identity providers
-  (Active Directory, Entra ID), multi-WAN, Suricata IDS/IPS and high availability.
+  (Active Directory), multi-WAN, Suricata IDS/IPS and high availability.
