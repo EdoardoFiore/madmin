@@ -9,7 +9,7 @@ import tarfile
 import pytest
 
 from madmin_client import confirm_pending, login, request, sh, upload, wait_for, wait_healthy
-from test_reverseproxy import API as PROXY, LIVE, _tls, certbot  # noqa: F401  (fixture)
+from test_reverseproxy import API as PROXY, LIVE, _tls, certbot, port_443  # noqa: F401  (fixtures)
 
 SWANCTL = "/etc/swanctl"
 OVPN = "/api/modules/openvpn/instances"
@@ -52,7 +52,7 @@ def archive_text(path, member):
     return sh("sh", "-c", f"tar -xzOf '{path}' --wildcards '*/{member}'").stdout
 
 
-def test_files_there_and_back(certbot):  # noqa: F811
+def test_files_there_and_back(port_443, certbot):  # noqa: F811
     token = login()
     status, h = request("POST", f"{PROXY}/hosts", {
         "name": "bk.e2e.lab", "domains": ["bk.e2e.lab"], "forward_host": "127.0.0.1", "forward_port": 18081},
