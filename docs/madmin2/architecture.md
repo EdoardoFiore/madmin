@@ -402,6 +402,7 @@ as `madmind module-task`. Outside madmind only unprivileged commands remain (`qr
 
 After GA (plans in [docs/roadmap](../roadmap/README.md)):
 - [OpenVPN user authentication](../roadmap/openvpn-user-auth.md) with local credentials;
+- [identity providers](../roadmap/identity-providers.md): Active Directory and Entra ID;
 - [multi-WAN](../roadmap/multi-wan.md) (FRR/dynamic routing later);
 - [Suricata IDS/IPS](../roadmap/suricata-ids-ips.md);
 - [HA](../roadmap/high-availability.md) (keepalived + conntrackd);

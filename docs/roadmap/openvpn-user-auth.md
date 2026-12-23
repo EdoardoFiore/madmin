@@ -6,9 +6,12 @@ OpenVPN clients authenticate with a **username and password defined in MADMIN**,
 certificate. A stolen `.ovpn` profile alone is then not enough to connect, and access can be taken away
 by disabling the user without revoking the certificate. TOTP is a second step.
 
-Not in scope: LDAP/RADIUS/SSO (a later plan can add them as other "authenticators" behind the same
-mechanism), MADMIN panel users as VPN users (the two populations differ: a VPN user must not get a
-panel account).
+The accounts belong to the core, not to this module: they are the `local` provider of
+[identity providers](identity-providers.md), so Active Directory and Entra ID plug into the same
+mechanism later. This plan covers the management channel and local accounts; the directory logins
+are in that plan.
+
+Not in scope: RADIUS; panel accounts for VPN users (a VPN account gives no access to the panel).
 
 ## Today
 
@@ -60,14 +63,15 @@ server gives the client a token after the first login and renegotiations use the
 | `password` (later, opt-in) | the above + `verify-client-cert none`, `username-as-common-name` | Only if asked: a profile without a per-client certificate is shareable |
 
 In `cert_password` the username **must belong to the certificate's client** (CN ↔ user binding),
-otherwise one person's password could be used with another person's profile. Default: one user per
-client (the client *is* the user); an option allows a user to own several clients (laptop + phone).
+otherwise one person's password could be used with another person's profile. An
+account can own several clients (laptop + phone).
 
 ### Data model (module `openvpn`)
 
 - `ovpn_instance.auth_mode` (`cert` | `cert_password`).
-- `ovpn_client`: `username` (unique per instance), `password_hash` (bcrypt, cost 12, as panel users),
-  `password_changed_at`, `auth_enabled`, `failed_logins`, `locked_until`.
+- `ovpn_client.account_id`: the core account (`identity_account`) the certificate belongs to. Username,
+  bcrypt hash and enabled state are in the core, so the same person can use other modules too.
+- Lockouts are counted by madmind and shown by the backend: no columns for them.
 - Schema step in `modules/openvpn/upgrades/` (existing tables change).
 - Password rules: the same as the panel (`validate_password_strength` in `core/auth/service.py`), so
   one policy for the whole product.
@@ -79,6 +83,9 @@ client (the client *is* the user); an option allows a user to own several client
   `openvpn.json` is already sealed whole (`mms1-state`).
 - New call `ovpn_auth_events` (cursor, like `events_read`): accepted/refused logins with CN, user,
   source address, reason. The backend stores them as events (category `module`, `hooks/describe_event.py`).
+- Only local accounts are verified by madmind, which has no network: they work with the backend down.
+  For accounts of a directory madmind passes the request to the backend
+  ([flow](identity-providers.md#openvpn)); the reply path is designed now, to avoid reworking it.
 - Verification in madmind: `bcrypt` crate, constant-time compare, in a blocking thread (bcrypt cost 12
   is ~250 ms: never on the async loop; a bounded pool so a flood of attempts cannot starve madmind).
 - **Throttling in madmind**: per username and per source address (same idea as the panel's login
@@ -89,16 +96,18 @@ client (the client *is* the user); an option allows a user to own several client
 
 - `.ovpn` profile of a `cert_password` instance: `auth-user-pass` (prompt) and `auth-nocache`; the
   public download link and the email keep working.
-- Client form: username (default: client name), password + confirmation, "generate" button, user
-  enabled; list badge for locked users, "unlock" action.
+- Client form: choice of the account, or a new local one (username, default the client name; password +
+  confirmation, "generate" button); list badge for locked users, "unlock" action. The accounts are
+  managed in *Users → People*.
 - Self-service password change: phase 2, through a magic link like the profile download (the user
   never gets a panel account).
-- Permissions: setting a password needs `openvpn.clients`; changing `auth_mode` needs
+- Permissions: assigning an account to a client needs `openvpn.clients`; creating accounts and setting
+  passwords needs `users.manage`; changing `auth_mode` needs
   `openvpn.manage` (it changes who can connect).
 
 ### Backup / restore
 
-Hashes are part of the module's tables, so they go in the archive; they are not secrets sealed by
+Hashes are part of the core's accounts, so they go in the archive; they are not secrets sealed by
 madmind (bcrypt is one-way), but an archive with them must stay as protected as the rest
 (`backup.restore` already amounts to superuser).
 
@@ -112,7 +121,8 @@ through the magic link (QR). Same throttling.
 
 1. madmind: one management connection per instance, status/kill through it, reconnection; no
    behaviour change (tests: `management_socket`, a real instance in e2e).
-2. `cert_password`: schema step, API, sync, `ovpn_apply` with hashes, verification and throttling,
+2. `cert_password`, on top of block 1 of [identity providers](identity-providers.md#blocks) (core
+   accounts): schema step, API, sync, `ovpn_apply` with hashes, verification and throttling,
    profiles, UI, events. e2e: connection refused without password, with a wrong one, with another
    user's password; renegotiation without a new prompt.
 3. TOTP and self-service link.
@@ -127,7 +137,7 @@ through the magic link (QR). Same throttling.
 ## Open decisions
 
 - Allow `password` mode (no client certificate) at all? Recommendation: no in v1.
-- One user per client or users owning several clients? Recommendation: one per client in v1, with the
-  data model ready for more.
+- One user per client or users owning several clients? Recommendation: several (laptop + phone), since
+  the account is now separate from the client.
 - Lockout policy defaults (e.g. 5 failures → 15 minutes) and whether a locked user also kills its open
   sessions.

@@ -6,15 +6,17 @@ the work starts: decisions still open are listed at the end of each one.
 
 | Plan | What | Size | Depends on |
 |---|---|---|---|
-| [OpenVPN user authentication](openvpn-user-auth.md) | Local username/password for OpenVPN clients, on top of the certificate; TOTP later | S-M (2-3 blocks) | — |
+| [OpenVPN user authentication](openvpn-user-auth.md) | Local username/password for OpenVPN clients, on top of the certificate; TOTP later | S-M (2-3 blocks) | Block 1 of identity providers (core accounts) |
+| [Identity providers](identity-providers.md) | Active Directory and Microsoft Entra ID for OpenVPN, panel and reverse proxy; accounts and access profiles in the core, shown in *Users* | XL (8 blocks, useful from the 3rd) | OpenVPN user authentication (developed together) |
 | [Multi-WAN](multi-wan.md) | Several WANs, gateway health checks, failover and load balancing, policy routing per firewall rule | L (5-6 blocks) | [Shared prerequisites](#shared-prerequisites) |
 | [Suricata IDS/IPS](suricata-ids-ips.md) | `suricata` module: IDS on interfaces, inline IPS through NFQUEUE, alerts in the Log view, automatic blocking | L (5-6 blocks) | [Shared prerequisites](#shared-prerequisites) |
 | [High availability](high-availability.md) | Active/passive pair: VRRP (keepalived), session sync (conntrackd), configuration sync, DHCP HA | XL (7-9 blocks) | Multi-WAN recommended first |
 
 ## Suggested order
 
-1. **OpenVPN user authentication**: self-contained, touches one module and `ovpn.rs`, and is often
-   asked for in remote-access sales.
+1. **OpenVPN user authentication** with blocks 1-3 of **Identity providers** (core accounts, AD, OpenVPN
+   with AD): what customers ask for most in remote access. The other identity blocks (panel, Entra,
+   reverse proxy) do not touch the firewall and can go in parallel with the points below.
 2. **Shared prerequisites**, then **Multi-WAN**: it changes the core assumption "the WAN is the
    interface of the default route", which HA, Suricata and every module read.
 3. **Suricata IDS/IPS**: a module, but it needs the new IR features; a natural candidate for a
