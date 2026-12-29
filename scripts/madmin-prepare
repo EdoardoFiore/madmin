@@ -14,11 +14,14 @@ installer, makes sure of:
 - /run/madmin, where the backend opens its socket, reachable by nginx only;
 - nginx's way to the backend: upstream `madmin_backend` in conf.d, used by the
   panel's proxy snippet and by the public downloads site;
-- ARP answered by the card that holds the address (sysctl).
+- ARP answered by the card that holds the address (sysctl);
+- a card nobody configured takes an address from its network, and nothing else
+  (systemd-networkd).
 
 Idempotent, standard library only, nothing is written when nothing changes.
 """
 import grp
+import json
 import os
 import pwd
 import stat
@@ -57,6 +60,32 @@ SYSCTL_TEXT = """\
 # their traffic to the wrong one, where the firewall drops it.
 net.ipv4.conf.all.arp_ignore = 1
 net.ipv4.conf.all.arp_announce = 2
+"""
+
+# Ubuntu (dracut) leaves this file for the cards netplan does not mention: DHCP
+# on, and all that comes with it accepted
+DEFAULT_NETWORK = "/run/systemd/network/zzzz-dracut-default.network"
+CARDS = f"/etc/systemd/network/{os.path.basename(DEFAULT_NETWORK)}.d/50-madmin.conf"
+LINKS = "/run/systemd/netif/links"
+CARDS_TEXT = """\
+# Written by MADMIN (madmin-prepare): any change here is overwritten.
+# A card that is in no netplan file may take an address, not decide where this
+# machine's traffic goes: with the routes to the DNS servers of a lease, those
+# servers were looked for in the LAN, for the clients behind MADMIN too.
+[Network]
+IPv6AcceptRA=no
+
+[DHCPv4]
+UseRoutes=no
+UseGateway=no
+UseDNS=no
+UseNTP=no
+UseHostname=no
+
+[DHCPv6]
+UseDNS=no
+UseNTP=no
+UseHostname=no
 """
 
 
@@ -205,6 +234,43 @@ def arp() -> None:
         log(f"ARP settings not applied now: {e}")   # not a reason to keep MADMIN down
 
 
+def ip_json(*args) -> list:
+    r = subprocess.run(["ip", "-j", *args], capture_output=True, text=True, timeout=30)
+    return json.loads(r.stdout or "[]") if r.returncode == 0 else []
+
+
+def on_defaults(index: int) -> bool:
+    """Whether networkd configures this card with Ubuntu's file."""
+    return f"NETWORK_FILE={DEFAULT_NETWORK}" in (read(f"{LINKS}/{index}") or "").splitlines()
+
+
+def cards() -> None:
+    """Nothing is done while the way to the Internet is itself one of those
+    cards, or is not known yet: looked at again at the next start."""
+    if read(CARDS) == CARDS_TEXT or not os.path.exists(DEFAULT_NETWORK):
+        return
+    addrs = ip_json("addr", "show")
+    defaults = sorted(ip_json("-4", "route", "show", "default"), key=lambda r: r.get("metric", 0))
+    wan = next((a for a in addrs if defaults and a.get("ifname") == defaults[0].get("dev")), None)
+    if wan is None or on_defaults(wan["ifindex"]):
+        return
+    os.makedirs(os.path.dirname(CARDS), exist_ok=True)
+    write(CARDS, CARDS_TEXT)
+    # A reload configures those cards again and takes away what networkd did not
+    # put there: the address an automation gave to the LAN by hand, for one
+    by_hand = [a["ifname"] for a in addrs if on_defaults(a["ifindex"]) and any(
+        i.get("scope") == "global" and not i.get("dynamic") for i in a.get("addr_info", []))]
+    if by_hand:
+        log(f"cards not configured: no routes nor DNS from their network, from the next reboot "
+            f"({', '.join(by_hand)} has an address given by hand)")
+        return
+    try:
+        run("networkctl", "reload")
+        log("cards not configured: no routes nor DNS from their network")
+    except PrepareError as e:
+        log(f"cards not configured: from the next reboot ({e})")
+
+
 def main() -> None:
     if os.geteuid() != 0:
         sys.exit("madmin-prepare: to be run as root")
@@ -217,6 +283,7 @@ def main() -> None:
     settings(gid)
     socket_dir(uid)
     arp()
+    cards()
     nginx()
 
 

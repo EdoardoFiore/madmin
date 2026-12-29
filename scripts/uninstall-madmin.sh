@@ -190,6 +190,9 @@ rm -f /etc/sysctl.d/99-madmin.conf /etc/sysctl.d/98-madmin-arp.conf
 # Reload sysctl so ip_forward reverts (unless another drop-in sets it).
 sysctl --system >/dev/null 2>&1 || true
 log_success "sysctl drop-in removed."
+# From the next reboot: a reload now could take an address given by hand
+rm -f /etc/systemd/network/zzzz-dracut-default.network.d/50-madmin.conf
+rmdir /etc/systemd/network/zzzz-dracut-default.network.d 2>/dev/null || true
 
 # MADMIN Manager support SSH (core/manager/sshd.py). The manager is not told: a reinstall
 # (the upgrade path) re-enrolls with a re-enroll token and keeps the identity.

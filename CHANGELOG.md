@@ -8,6 +8,23 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.61.6] - 2026-12-29
+
+A network card nobody configured no longer decides where the traffic goes.
+
+### Fixed
+
+- Behind MADMIN `8.8.8.8` and `1.1.1.1` did not answer while other DNS servers did. Ubuntu asks for an address on every
+  card netplan does not mention, and adds a route to each DNS server of the lease: those servers were then looked for
+  in the LAN. 2.61.1 stopped MADMIN's own DHCP server from causing it, but not for a card added while the machine is
+  running (it got its address before MADMIN knew the card), nor when the DHCP server is another one. Such a card may
+  still take an address, but no route, gateway, DNS server or IPv6 router
+  (`/etc/systemd/network/zzzz-dracut-default.network.d/50-madmin.conf`). Applied by the update, without a reboot;
+  from the next reboot when one of these cards has an address given by hand, which applying it would remove.
+
+A secondary card that needs the routes of its network has to be configured in **Network**. Nothing changes when the
+WAN itself is in no netplan file.
+
 ## [2.61.5] - 2026-12-23
 
 Tests only; no change in behaviour.

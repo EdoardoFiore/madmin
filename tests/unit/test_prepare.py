@@ -94,3 +94,53 @@ def test_arp_settings_once(prepare, tmp_path, monkeypatch):
     path.unlink()
     prepare.arp()
     assert path.exists()
+
+
+@pytest.fixture
+def network(prepare, tmp_path, monkeypatch):
+    """ens18 = WAN in netplan, ens19 and ens20 left to Ubuntu's file."""
+    default = tmp_path / "zzzz-dracut-default.network"
+    default.write_text("[Network]\nDHCP=yes\n")
+    links = tmp_path / "links"
+    links.mkdir()
+    monkeypatch.setattr(prepare, "DEFAULT_NETWORK", str(default))
+    monkeypatch.setattr(prepare, "LINKS", str(links))
+    monkeypatch.setattr(prepare, "CARDS", str(tmp_path / "d" / "50-madmin.conf"))
+    net = SimpleNamespace(routes=[{"dst": "default", "dev": "ens20", "metric": 1024}, {"dst": "default", "dev": "ens18"}],
+                          given={"scope": "global", "local": "10.0.0.7", "dynamic": True}, path=Path(prepare.CARDS))
+
+    def files(**by_card):
+        for n, f in enumerate(by_card.values(), 2):
+            (links / str(n)).write_text(f"ADMIN_STATE=configured\nNETWORK_FILE={f}\n")
+    net.files = files
+    files(ens18="/run/systemd/network/10-netplan-ens18.network", ens19=default, ens20=default)
+    monkeypatch.setattr(prepare, "ip_json", lambda *a: net.routes if "route" in a else [
+        {"ifindex": 2, "ifname": "ens18", "addr_info": [{"scope": "global", "local": "192.0.2.2"}]},
+        {"ifindex": 3, "ifname": "ens19", "addr_info": [{"scope": "link", "local": "fe80::1"}]},
+        {"ifindex": 4, "ifname": "ens20", "addr_info": [net.given]}])
+    return net
+
+
+def test_unconfigured_cards_take_no_routes(prepare, network):
+    prepare.cards()
+    text = network.path.read_text()
+    assert "UseRoutes=no" in text and "UseDNS=no" in text and "IPv6AcceptRA=no" in text
+    prepare.cards()
+    assert prepare.commands == [("networkctl", "reload")]
+
+
+def test_address_given_by_hand_is_not_taken_away(prepare, network):
+    del network.given["dynamic"]
+    prepare.cards()
+    assert network.path.exists() and prepare.commands == []
+
+
+def test_wan_left_to_ubuntu_keeps_its_gateway(prepare, network):
+    network.files(ens18=prepare.DEFAULT_NETWORK)
+    prepare.cards()
+    assert not network.path.exists()
+    # not known yet, at boot
+    network.files(ens18="/run/systemd/network/10-netplan-ens18.network")
+    network.routes = []
+    prepare.cards()
+    assert not network.path.exists() and prepare.commands == []

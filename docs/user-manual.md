@@ -545,6 +545,9 @@ interfaces of the LAN managed from outside (`--provision-lan`) are read only too
 > Network configuration changes are saved in `/etc/netplan/` but not activated until "Apply Netplan"
 > is pressed. This operation may briefly interrupt connectivity.
 
+> A card that is not configured here may get an address from a DHCP server of its network, but no
+> routes, gateway or DNS servers. Configure it to use them.
+
 ---
 
 ## 6. Modules
