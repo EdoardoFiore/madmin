@@ -8,6 +8,15 @@ All notable changes to MADMIN. Versions follow [Semantic Versioning](https://sem
 
 Every block of work that is pushed bumps the version (`MADMIN_VERSION` in `backend/config.py`), adds an entry here and is tagged `vX.Y.Z`. Only some versions become a signed release; a release id is `<version>+<git commit>`, so two builds of the same version are told apart by the commit (`-dirty` = uncommitted changes, test builds only).
 
+## [2.61.7] - 2026-12-29
+
+### Fixed
+
+- With 2.61.6 a machine whose WAN stopped being a configured card (a clone with a new MAC address, a card replaced, the
+  WAN taken out of netplan) got an address but no gateway. The restriction on the cards nobody configured is now looked
+  at again at every start of MADMIN, once the network is up, and removed when no configured card leads to the Internet.
+  A configured WAN whose provider does not answer changes nothing.
+
 ## [2.61.6] - 2026-12-29
 
 A network card nobody configured no longer decides where the traffic goes.

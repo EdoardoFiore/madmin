@@ -107,7 +107,8 @@ def network(prepare, tmp_path, monkeypatch):
     monkeypatch.setattr(prepare, "LINKS", str(links))
     monkeypatch.setattr(prepare, "CARDS", str(tmp_path / "d" / "50-madmin.conf"))
     net = SimpleNamespace(routes=[{"dst": "default", "dev": "ens20", "metric": 1024}, {"dst": "default", "dev": "ens18"}],
-                          given={"scope": "global", "local": "10.0.0.7", "dynamic": True}, path=Path(prepare.CARDS))
+                          given={"scope": "global", "local": "10.0.0.7", "dynamic": True}, path=Path(prepare.CARDS),
+                          wan={"scope": "global", "local": "192.0.2.2"})
 
     def files(**by_card):
         for n, f in enumerate(by_card.values(), 2):
@@ -115,7 +116,7 @@ def network(prepare, tmp_path, monkeypatch):
     net.files = files
     files(ens18="/run/systemd/network/10-netplan-ens18.network", ens19=default, ens20=default)
     monkeypatch.setattr(prepare, "ip_json", lambda *a: net.routes if "route" in a else [
-        {"ifindex": 2, "ifname": "ens18", "addr_info": [{"scope": "global", "local": "192.0.2.2"}]},
+        {"ifindex": 2, "ifname": "ens18", "addr_info": [net.wan]},
         {"ifindex": 3, "ifname": "ens19", "addr_info": [{"scope": "link", "local": "fe80::1"}]},
         {"ifindex": 4, "ifname": "ens20", "addr_info": [net.given]}])
     return net
@@ -144,3 +145,43 @@ def test_wan_left_to_ubuntu_keeps_its_gateway(prepare, network):
     network.routes = []
     prepare.cards()
     assert not network.path.exists() and prepare.commands == []
+
+
+STATIC = "[Network]\nAddress=192.0.2.2/24\n\n[Route]\nDestination=0.0.0.0/0\nGateway=192.0.2.1\n"
+LAN = "[Network]\nAddress=10.0.0.1/24\n\n[Route]\nDestination=10.9.0.0/16\nGateway=10.0.0.2\n"
+
+
+@pytest.mark.parametrize("text, out", [
+    (STATIC, True), (LAN, False), ("[Network]\nDHCP=ipv4\n\n[DHCP]\nRouteMetric=100\n", True),
+    ("[Network]\nDHCP=ipv6\n", False), ("[Network]\nDHCP=yes\n\n[DHCP]\nUseRoutes=false\n", False),
+    ("[Network]\nGateway=192.0.2.1\n", True)])
+def test_way_out(prepare, tmp_path, text, out):
+    (tmp_path / "x.network").write_text(text)
+    assert prepare.way_out(str(tmp_path / "x.network")) is out
+
+
+def test_wan_no_longer_configured_gets_its_gateway_back(prepare, network, tmp_path):
+    wan, lan = tmp_path / "10-netplan-wan.network", tmp_path / "10-netplan-lan.network"
+    wan.write_text(STATIC)
+    lan.write_text(LAN)
+    network.files(ens18=wan, ens19=lan, ens20=prepare.DEFAULT_NETWORK)
+    prepare.cards()
+    assert network.path.exists()
+    # the provider does not answer: the WAN is still the configured one
+    network.routes = []
+    prepare.cards()
+    assert network.path.exists()
+    # networkd has not looked at a card yet
+    network.files(ens18=prepare.DEFAULT_NETWORK, ens19=lan, ens20=prepare.DEFAULT_NETWORK)
+    (tmp_path / "links" / "9").write_text("ADMIN_STATE=pending\n")
+    prepare.cards()
+    assert network.path.exists() and len(prepare.commands) == 1
+    (tmp_path / "links" / "9").unlink()
+    # a clone: the WAN's file matches no card, its address is a lease
+    network.wan["dynamic"] = True
+    prepare.cards()
+    assert not network.path.exists() and len(prepare.commands) == 2
+    # its gateway came back through Ubuntu's file: left alone
+    network.routes = [{"dst": "default", "dev": "ens18"}]
+    prepare.cards()
+    assert not network.path.exists() and len(prepare.commands) == 2

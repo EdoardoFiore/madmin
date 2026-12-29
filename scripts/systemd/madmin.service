@@ -26,6 +26,9 @@ Environment="PATH=/opt/madmin/current/venv/bin:/usr/local/sbin:/usr/local/bin:/u
 Environment=PYTHONDONTWRITEBYTECODE=1
 # /run/madmin/uvicorn.sock for nginx, 127.0.0.1:8000 for the health check only
 # (see serve.py; one worker, never more)
+# As root and outside the sandbox (+), after the network is up; never a reason
+# to keep MADMIN down (-)
+ExecStartPre=-+/usr/bin/python3 /opt/madmin/current/scripts/madmin-prepare cards
 ExecStart=/opt/madmin/current/venv/bin/python serve.py
 Restart=always
 RestartSec=5

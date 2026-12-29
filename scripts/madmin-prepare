@@ -16,7 +16,8 @@ installer, makes sure of:
   panel's proxy snippet and by the public downloads site;
 - ARP answered by the card that holds the address (sysctl);
 - a card nobody configured takes an address from its network, and nothing else
-  (systemd-networkd).
+  (systemd-networkd): `madmin-prepare cards`, run by madmin.service itself. At
+  boot the rest runs before the network, when the WAN is not known yet.
 
 Idempotent, standard library only, nothing is written when nothing changes.
 """
@@ -244,37 +245,88 @@ def on_defaults(index: int) -> bool:
     return f"NETWORK_FILE={DEFAULT_NETWORK}" in (read(f"{LINKS}/{index}") or "").splitlines()
 
 
+def way_out(path: str) -> bool:
+    """Whether a card with this networkd file is meant to have a default route
+    (IPv4), whatever the network answers now: a provider that is down is not a
+    card nobody configured."""
+    section, dhcp, use, routes = "", False, True, []
+    for line in (read(path) or "").splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            section = line.strip("[]")
+            if section == "Route":
+                routes.append({})
+            continue
+        key, _, value = line.partition("=")
+        if section == "Network" and key == "DHCP":
+            dhcp = value.lower() in ("yes", "true", "1", "on", "ipv4")
+        elif section == "Network" and key == "Gateway" and "." in value:
+            return True
+        elif section in ("DHCP", "DHCPv4") and key in ("UseRoutes", "UseGateway"):
+            use = use and value.lower() in ("yes", "true", "1", "on")
+        elif section == "Route":
+            routes[-1][key] = value
+    return dhcp and use or any(
+        r.get("Destination", "0.0.0.0/0") == "0.0.0.0/0" and "." in r.get("Gateway", "") for r in routes)
+
+
+def nobody_leads_out() -> bool:
+    """No configured card has a way out, and there is one nobody configured: a
+    cloned machine, a card replaced, the WAN taken out of netplan."""
+    files = []
+    for index in os.listdir(LINKS) if os.path.isdir(LINKS) else []:
+        state = dict(x.partition("=")[::2] for x in (read(f"{LINKS}/{index}") or "").splitlines())
+        if state.get("ADMIN_STATE") in ("pending", "initialized"):
+            return False    # networkd has not chosen its file yet
+        files.append(state.get("NETWORK_FILE", ""))
+    return DEFAULT_NETWORK in files and not any(way_out(f) for f in files if f and f != DEFAULT_NETWORK)
+
+
 def cards() -> None:
-    """Nothing is done while the way to the Internet is itself one of those
-    cards, or is not known yet: looked at again at the next start."""
-    if read(CARDS) == CARDS_TEXT or not os.path.exists(DEFAULT_NETWORK):
+    """The drop-in is there only while the way to the Internet is a card
+    somebody configured: with it, the others cannot become one."""
+    if not os.path.exists(DEFAULT_NETWORK):
         return
     addrs = ip_json("addr", "show")
     defaults = sorted(ip_json("-4", "route", "show", "default"), key=lambda r: r.get("metric", 0))
     wan = next((a for a in addrs if defaults and a.get("ifname") == defaults[0].get("dev")), None)
-    if wan is None or on_defaults(wan["ifindex"]):
+    there = read(CARDS)
+    if wan is None:
+        # Not known: the drop-in is not written, and is removed only if it is the reason
+        if there is None or not nobody_leads_out():
+            return
+        wanted = None
+    else:
+        wanted = None if on_defaults(wan["ifindex"]) else CARDS_TEXT
+    if there == wanted:
         return
-    os.makedirs(os.path.dirname(CARDS), exist_ok=True)
-    write(CARDS, CARDS_TEXT)
+    if wanted is None:
+        os.unlink(CARDS)
+        what = "no configured card leads to the Internet: the others may take routes and DNS from their network"
+    else:
+        os.makedirs(os.path.dirname(CARDS), exist_ok=True)
+        write(CARDS, wanted)
+        what = "cards not configured: no routes nor DNS from their network"
     # A reload configures those cards again and takes away what networkd did not
     # put there: the address an automation gave to the LAN by hand, for one
     by_hand = [a["ifname"] for a in addrs if on_defaults(a["ifindex"]) and any(
         i.get("scope") == "global" and not i.get("dynamic") for i in a.get("addr_info", []))]
     if by_hand:
-        log(f"cards not configured: no routes nor DNS from their network, from the next reboot "
-            f"({', '.join(by_hand)} has an address given by hand)")
+        log(f"{what}, from the next reboot ({', '.join(by_hand)} has an address given by hand)")
         return
     try:
         run("networkctl", "reload")
-        log("cards not configured: no routes nor DNS from their network")
+        log(what)
     except PrepareError as e:
-        log(f"cards not configured: from the next reboot ({e})")
+        log(f"{what}, from the next reboot ({e})")
 
 
 def main() -> None:
     if os.geteuid() != 0:
         sys.exit("madmin-prepare: to be run as root")
     os.umask(0o022)
+    if sys.argv[1:] == ["cards"]:   # madmin.service, once the network is up
+        return cards()
     uid, gid = user()
     for top, mode in OWNED.items():
         n = own(top, mode, uid, gid)
@@ -283,7 +335,6 @@ def main() -> None:
     settings(gid)
     socket_dir(uid)
     arp()
-    cards()
     nginx()
 
 
